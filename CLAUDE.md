@@ -51,7 +51,7 @@ crates/
 ├── halo-core/                  # Pure domain logic — no I/O, no UI, no rodio (queue/shuffle/repeat, play &
 │                               # scrobble thresholds, NowPlayingController trait, RemoteCommand) + tests
 ├── halo-backend/               # Everything except the UI (lib crate)
-│   ├── migrations/*.sql        # 001–012, wired by hand in db/migrations.rs
+│   ├── migrations/*.sql        # 001–013, wired by hand in db/migrations.rs
 │   └── src/
 │       ├── backend.rs          # Backend service container (Arc<Inner>): DB, PlayerHandle, ShuffleState,
 │       │                       # SleepTimer, LastFmState, OpenFilesState, FolderWatcher, media controls,
@@ -108,7 +108,8 @@ crates/
         │                       # play now keeping the queue via `player::insert_next`, recent searches),
         │                       # lyrics (panel), mini (mini-player window),
         │                       # tag_editor/ (bulk tag editor window: browse | songs | edit form,
-        │                       # preview → chunked save → undo; backend commands/tag_editor.rs)
+        │                       # preview → chunked save → undo, name suggestions + merge
+        │                       # (library + MusicBrainz); backend commands/tag_editor.rs)
         └── pages/              # ONE FILE PER PAGE / TAB
             ├── mod.rs          # Pages state, page Msg, route dispatch, load-on-enter, refresh hooks
             ├── common.rs       # virtual list/grid, scroll memory, page header helpers

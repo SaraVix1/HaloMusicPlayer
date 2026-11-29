@@ -60,6 +60,23 @@ impl BrowseField {
         }
     }
 
+    /// The tag field a merge rewrites (Year and Folder can't be merged).
+    pub fn tag_field(self) -> Option<Field> {
+        match self {
+            BrowseField::Composer => Some(Field::Composers),
+            BrowseField::Artist => Some(Field::Artists),
+            BrowseField::AlbumArtist => Some(Field::AlbumArtists),
+            BrowseField::Genre => Some(Field::Genres),
+            BrowseField::Album => Some(Field::Album),
+            BrowseField::Year | BrowseField::Folder => None,
+        }
+    }
+
+    /// Names of people, which MusicBrainz can look up.
+    pub fn is_person(self) -> bool {
+        matches!(self, BrowseField::Composer | BrowseField::Artist | BrowseField::AlbumArtist)
+    }
+
     /// (name table, junction table, junction column) for multi-value fields.
     fn junction(self) -> Option<(&'static str, &'static str, &'static str)> {
         match self {
@@ -274,6 +291,9 @@ pub enum Op {
     /// Set a text / number field on every track (`None` clears it).
     Set(Value),
     List(ListOp),
+    /// Merge names: every value matching (ignoring case) a name in `.0`
+    /// becomes `.1`; other values stay. Works on text and list fields.
+    Rename(Vec<String>, String),
 }
 
 /// The edits the user made in the form: only these fields are touched.
@@ -313,6 +333,21 @@ fn apply_op(old: &Value, op: &Op, delims: &str) -> Option<Value> {
             (clean_text(o) != n).then_some(Value::Text(n))
         }
         (Value::Number(o), Op::Set(Value::Number(n))) => (o != n).then_some(Value::Number(*n)),
+        (Value::Text(o), Op::Rename(from, to)) => {
+            let cur = o.as_deref().map(str::trim).unwrap_or("");
+            (!cur.is_empty() && contains_ci(from, cur) && cur != to.trim()).then(|| Value::Text(Some(to.trim().to_string())))
+        }
+        (Value::List(raw), Op::Rename(from, to)) => {
+            let current = split_multi(raw, delims);
+            let mut new: Vec<String> = Vec::new();
+            for c in &current {
+                let v = if contains_ci(from, c) { to.trim().to_string() } else { c.clone() };
+                if !contains_ci(&new, &v) {
+                    new.push(v);
+                }
+            }
+            (new != current).then_some(Value::List(new))
+        }
         (Value::List(raw), Op::List(lop)) => {
             let current = split_multi(raw, delims);
             let new: Vec<String> = match lop {
@@ -509,6 +544,195 @@ pub fn track_ids_for(conn: &Connection, field: BrowseField, names: &[String]) ->
             .collect(),
     };
     Ok(rows.into_iter().map(|(id, ..)| id).filter(|id| keep.contains(id)).collect())
+}
+
+// ── Similar names and merging ─────────────────────────────────────────────────
+
+/// Fold a name for comparison: lowercase, common Latin accents removed, and
+/// everything but letters and digits dropped ("A.R. Rahman" → "arrahman").
+pub fn name_key(name: &str) -> String {
+    const FOLD: [(&str, char); 7] = [
+        ("àáâãäåāăą", 'a'),
+        ("çćč", 'c'),
+        ("èéêëēėęě", 'e'),
+        ("ìíîïīį", 'i'),
+        ("ñńň", 'n'),
+        ("òóôõöøō", 'o'),
+        ("ùúûüūů", 'u'),
+    ];
+    name.chars()
+        .flat_map(char::to_lowercase)
+        .map(|c| FOLD.iter().find(|(set, _)| set.contains(c)).map_or(c, |(_, to)| *to))
+        .filter(|c| c.is_alphanumeric())
+        .collect()
+}
+
+fn levenshtein(a: &[char], b: &[char]) -> usize {
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.iter().enumerate() {
+        let mut cur = vec![i + 1; b.len() + 1];
+        for (j, cb) in b.iter().enumerate() {
+            cur[j + 1] = (prev[j] + usize::from(ca != cb)).min(prev[j + 1] + 1).min(cur[j] + 1);
+        }
+        prev = cur;
+    }
+    prev[b.len()]
+}
+
+/// 0..=1: how alike two names look once folded (1 = same spelling apart from
+/// dots, spaces, case and accents).
+pub fn similarity(a: &str, b: &str) -> f32 {
+    let (a, b): (Vec<char>, Vec<char>) = (name_key(a).chars().collect(), name_key(b).chars().collect());
+    let longest = a.len().max(b.len());
+    if longest == 0 {
+        return 0.0;
+    }
+    1.0 - levenshtein(&a, &b) as f32 / longest as f32
+}
+
+/// Names at least this alike are suggested.
+pub const SIMILAR_AT: f32 = 0.8;
+
+/// Other names in `names` that look like `target`, most alike first. Only
+/// suggestions: e.g. "Hariharan" / "Haricharan" are different singers.
+pub fn similar_names(names: &[NameCount], target: &str, limit: usize) -> Vec<NameCount> {
+    let mut scored: Vec<(f32, &NameCount)> = names
+        .iter()
+        .filter(|n| !n.name.is_empty() && n.name != target)
+        .map(|n| (similarity(&n.name, target), n))
+        .filter(|(s, _)| *s >= SIMILAR_AT)
+        .collect();
+    scored.sort_by(|a, b| b.0.total_cmp(&a.0).then(b.1.count.cmp(&a.1.count)));
+    scored.into_iter().take(limit).map(|(_, n)| n.clone()).collect()
+}
+
+/// The changes that merge the names `from` into `to` in `field` (only the
+/// matching value changes in each file).
+pub fn merge_changes(db: &Mutex<Connection>, field: BrowseField, from: &[String], to: &str) -> Result<Vec<TrackChange>, String> {
+    let tag_field = field.tag_field().ok_or("This field can't be merged.")?;
+    let to = to.trim();
+    if to.is_empty() {
+        return Err("Type the spelling to keep.".into());
+    }
+    let (ids, delims) = {
+        let conn = db.lock().map_err(|e| e.to_string())?;
+        (track_ids_for(&conn, field, from)?, delimiters(&conn))
+    };
+    let tracks = load_tracks(db, &ids)?;
+    let edit = BulkEdit { ops: vec![(tag_field, Op::Rename(from.to_vec(), to.to_string()))] };
+    Ok(plan(&tracks, &edit, &delims))
+}
+
+// ── Online lookup (MusicBrainz) ───────────────────────────────────────────────
+
+/// An artist MusicBrainz knows, with the other spellings it lists.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OnlineArtist {
+    pub name: String,
+    pub disambiguation: Option<String>,
+    pub aliases: Vec<String>,
+    pub score: u32,
+}
+
+/// Re-fetch cached lookups after this long.
+const LOOKUP_TTL_SECS: i64 = 30 * 24 * 3600;
+/// MusicBrainz allows one request per second per client.
+const MB_GAP: std::time::Duration = std::time::Duration::from_millis(1100);
+
+fn user_agent() -> String {
+    format!("HaloMusicPlayer/{} ( https://github.com/SaraVix1/HaloMusicPlayer )", env!("CARGO_PKG_VERSION"))
+}
+
+/// Wait so MusicBrainz requests are at least `MB_GAP` apart (process-wide).
+fn mb_rate_limit() {
+    static LAST: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(t) = *last {
+        let since = t.elapsed();
+        if since < MB_GAP {
+            std::thread::sleep(MB_GAP - since);
+        }
+    }
+    *last = Some(std::time::Instant::now());
+}
+
+fn fetch_musicbrainz(name: &str) -> Result<String, String> {
+    mb_rate_limit();
+    let query = format!("artist:\"{}\" OR alias:\"{}\"", name.replace('"', ""), name.replace('"', ""));
+    let reply = ureq::get("https://musicbrainz.org/ws/2/artist/")
+        .query("query", &query)
+        .query("limit", "5")
+        .query("fmt", "json")
+        .set("User-Agent", &user_agent())
+        .timeout(std::time::Duration::from_secs(10))
+        .call();
+    match reply {
+        Ok(r) => r.into_string().map_err(|e| e.to_string()),
+        Err(ureq::Error::Status(code, _)) => Err(format!("MusicBrainz answered with HTTP {code}.")),
+        Err(ureq::Error::Transport(_)) => Err("Couldn't reach MusicBrainz. Check your internet connection.".into()),
+    }
+}
+
+/// The artists in a MusicBrainz search reply that match well (score ≥ 85).
+pub fn parse_artists(json: &str) -> Result<Vec<OnlineArtist>, String> {
+    let v: serde_json::Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
+    let artists = v["artists"].as_array().ok_or("MusicBrainz sent no artists.")?;
+    Ok(artists
+        .iter()
+        .filter_map(|a| {
+            let score = a["score"].as_u64().unwrap_or(0) as u32;
+            let name = a["name"].as_str()?.to_string();
+            (score >= 85).then(|| {
+                let mut aliases: Vec<String> = a["aliases"]
+                    .as_array()
+                    .map(|l| l.iter().filter_map(|x| x["name"].as_str().map(String::from)).collect())
+                    .unwrap_or_default();
+                aliases.retain(|x| x != &name);
+                aliases.dedup();
+                OnlineArtist {
+                    name,
+                    disambiguation: a["disambiguation"].as_str().filter(|s| !s.is_empty()).map(String::from),
+                    aliases,
+                    score,
+                }
+            })
+        })
+        .take(3)
+        .collect())
+}
+
+fn lookup_with(
+    db: &Mutex<Connection>,
+    name: &str,
+    fetch: impl FnOnce(&str) -> Result<String, String>,
+) -> Result<Vec<OnlineArtist>, String> {
+    let key = name_key(name);
+    let cached: Option<String> = {
+        let conn = db.lock().map_err(|e| e.to_string())?;
+        conn.query_row(
+            "SELECT result FROM name_lookups WHERE query = ?1 AND fetched_at > ?2",
+            params![key, now_unix() - LOOKUP_TTL_SECS],
+            |r| r.get(0),
+        )
+        .ok()
+    };
+    if let Some(json) = cached {
+        return serde_json::from_str(&json).map_err(|e| e.to_string());
+    }
+    // Fetch without holding the DB lock (it can take seconds).
+    let found = parse_artists(&fetch(name)?)?;
+    let conn = db.lock().map_err(|e| e.to_string())?;
+    conn.execute(
+        "INSERT OR REPLACE INTO name_lookups (query, result, fetched_at) VALUES (?1, ?2, ?3)",
+        params![key, serde_json::to_string(&found).map_err(|e| e.to_string())?, now_unix()],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(found)
+}
+
+/// Look `name` up on MusicBrainz (cached for 30 days; ≤ 1 request/second).
+pub fn lookup_artist(db: &Mutex<Connection>, name: &str) -> Result<Vec<OnlineArtist>, String> {
+    lookup_with(db, name, fetch_musicbrainz)
 }
 
 // ── Reading and writing files ─────────────────────────────────────────────────
@@ -981,6 +1205,87 @@ mod tests {
         let mut ids = track_ids_for(&conn, BrowseField::Composer, &["Deva".into()]).unwrap();
         ids.sort();
         assert_eq!(ids, vec![1, 2, 3]);
+    }
+
+    fn nc(name: &str, count: i64) -> NameCount {
+        NameCount { name: name.into(), count }
+    }
+
+    #[test]
+    fn name_keys_and_similarity() {
+        assert_eq!(name_key("A.R. Rahman"), "arrahman");
+        assert_eq!(name_key("A. R.  Rahman"), name_key("AR rahman"));
+        assert_eq!(name_key("Beyoncé"), "beyonce");
+        assert_eq!(similarity("A.R. Rahman", "AR Rahman"), 1.0);
+        assert!(similarity("Shahul Hameed", "Sahul Hameed") >= SIMILAR_AT);
+        assert!(similarity("Ilaiyaraaja", "Deva") < SIMILAR_AT);
+        assert_eq!(similarity("", "..."), 0.0);
+    }
+
+    #[test]
+    fn similar_names_are_ranked_and_exclude_the_name_itself() {
+        let names = vec![nc("", 3), nc("Sahul Hameed", 4), nc("Shahul Hameed", 2), nc("Shahul H.", 1), nc("Deva", 9)];
+        let got: Vec<String> = similar_names(&names, "Shahul Hameed", 5).into_iter().map(|n| n.name).collect();
+        assert_eq!(got, vec!["Sahul Hameed"]);
+    }
+
+    #[test]
+    fn rename_merges_only_the_matching_name() {
+        let mut t = track(1);
+        t.artists = vec!["Sahul Hameed, Suresh Peters".into()];
+        t.album = Some("bombay".into());
+        let e = edit(vec![
+            (Field::Artists, Op::Rename(vec!["sahul hameed".into()], "Shahul Hameed".into())),
+            (Field::Album, Op::Rename(vec!["Bombay".into()], "Bombay".into())),
+        ]);
+        let p = plan(&[t], &e, D);
+        assert_eq!(p[0].changes.len(), 2);
+        assert_eq!(p[0].changes[0].new, Value::List(vec!["Shahul Hameed".into(), "Suresh Peters".into()]));
+        assert_eq!(p[0].changes[1].new, Value::Text(Some("Bombay".into())));
+        // Merging into a name the song already has doesn't duplicate it.
+        let mut t = track(2);
+        t.artists = vec!["A".into(), "a.".into()];
+        let p = plan(&[t], &edit(vec![(Field::Artists, Op::Rename(vec!["a.".into()], "A".into()))]), D);
+        assert_eq!(p[0].changes[0].new, Value::List(vec!["A".into()]));
+    }
+
+    const MB_REPLY: &str = r#"{"artists":[
+        {"id":"1","score":100,"name":"A. R. Rahman","disambiguation":"Indian composer",
+         "aliases":[{"name":"AR Rahman"},{"name":"A.R. Rahman"},{"name":"A. R. Rahman"}]},
+        {"id":"2","score":40,"name":"Someone Else"}]}"#;
+
+    #[test]
+    fn musicbrainz_reply_is_parsed() {
+        let got = parse_artists(MB_REPLY).unwrap();
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].name, "A. R. Rahman");
+        assert_eq!(got[0].disambiguation.as_deref(), Some("Indian composer"));
+        assert_eq!(got[0].aliases, vec!["AR Rahman", "A.R. Rahman"]);
+    }
+
+    #[test]
+    fn lookups_are_cached() {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::db::migrations::run(&conn).unwrap();
+        let db = Mutex::new(conn);
+        let first = lookup_with(&db, "A.R. Rahman", |_| Ok(MB_REPLY.into())).unwrap();
+        // Same folded name: served from the cache, no fetch.
+        let again = lookup_with(&db, "a r rahman", |_| Err("should not fetch".into())).unwrap();
+        assert_eq!(first, again);
+        // Failures aren't cached.
+        assert!(lookup_with(&db, "Deva", |_| Err("offline".into())).is_err());
+        assert!(lookup_with(&db, "Deva", |_| Ok(r#"{"artists":[]}"#.into())).unwrap().is_empty());
+    }
+
+    /// Real MusicBrainz request (network): `cargo test -p halo-backend -- --ignored musicbrainz_live`.
+    #[test]
+    #[ignore]
+    fn musicbrainz_live() {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::db::migrations::run(&conn).unwrap();
+        let found = lookup_artist(&Mutex::new(conn), "A.R. Rahman").unwrap();
+        println!("{found:#?}");
+        assert!(found.iter().any(|a| name_key(&a.name) == "arrahman"));
     }
 
     /// A tiny valid WAV (0.01 s of silence, no tags).

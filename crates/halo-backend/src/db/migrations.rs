@@ -65,5 +65,10 @@ pub fn run(conn: &Connection) -> Result<()> {
         conn.execute_batch("PRAGMA user_version = 12;")?;
     }
 
+    if version < 13 {
+        conn.execute_batch(include_str!("../../migrations/013_name_lookups.sql"))?;
+        conn.execute_batch("PRAGMA user_version = 13;")?;
+    }
+
     Ok(())
 }

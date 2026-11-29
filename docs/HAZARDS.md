@@ -120,6 +120,16 @@ The per-user **session** (`lastfm.session_key` / `lastfm.username` in `app_state
 
 ---
 
+## MusicBrainz: one request per second, with a real User-Agent
+
+**Symptom.** MusicBrainz lookups start failing with HTTP 503, or the client gets blocked.
+
+**Cause.** MusicBrainz allows about one request per second per client and wants a User-Agent that names the app and a contact URL.
+
+**Fix.** Go through `tag_editor::lookup_artist` (or reuse `mb_rate_limit` + `user_agent` there for new calls, e.g. composer images): it spaces requests ≥ 1.1 s apart process-wide, sends `HaloMusicPlayer/<version> ( <repo URL> )`, and caches answers in `name_lookups` (migration 013) for 30 days, keyed by the folded name. Failures are not cached. `cargo test -p halo-backend -- --ignored musicbrainz_live` makes one real request.
+
+---
+
 ## Migration files must be wired into `migrations.rs` by hand
 
 **Symptom.** A table defined in `crates/halo-backend/migrations/*.sql` doesn't exist at runtime. Code that writes to it with `let _ = conn.execute(...)` fails silently (this is how the Last.fm offline scrobble queue lost every queued scrobble).

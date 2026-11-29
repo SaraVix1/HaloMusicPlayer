@@ -17,7 +17,7 @@ pub mod view;
 use std::collections::BTreeSet;
 
 use halo_backend::commands::tag_editor::{
-    self as te, BatchInfo, BrowseField, NameCount, TrackChange, TrackTags, WriteResult,
+    self as te, BatchInfo, BrowseField, NameCount, OnlineArtist, TrackChange, TrackTags, WriteResult,
 };
 use iced::keyboard::{self, Modifiers};
 use iced::{event, window, Size, Subscription, Task};
@@ -29,9 +29,38 @@ pub use form::Form;
 /// Files written per background call (progress updates between chunks).
 const CHUNK: usize = 20;
 
+/// Suggestions shown for the one picked name.
+#[derive(Debug, Clone)]
+pub struct Suggest {
+    pub name: String,
+    /// Library names that look like it.
+    pub similar: Vec<NameCount>,
+    pub online: Online,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Online {
+    Idle,
+    Loading,
+    Found(Vec<OnlineArtist>),
+    Failed(String),
+}
+
+/// The "Merge names" dialog.
+#[derive(Debug, Clone)]
+pub struct MergeDraft {
+    /// Names that become one.
+    pub from: Vec<String>,
+    /// Spellings offered to keep (the names, plus MusicBrainz's).
+    pub options: Vec<String>,
+    pub target: String,
+    pub loading: bool,
+}
+
 #[derive(Debug, Clone)]
 pub enum Stage {
     Editing,
+    Merge(MergeDraft),
     /// The exact changes, waiting for "Save".
     Preview(Vec<TrackChange>),
     Saving {
@@ -67,6 +96,9 @@ pub struct State {
     pub stage: Stage,
     pub last_batch: Option<BatchInfo>,
     pub error: Option<String>,
+    pub suggest: Option<Suggest>,
+    /// After a merge, pick the kept spelling once the names reload.
+    after_pick: Option<String>,
 }
 
 impl Default for State {
@@ -88,6 +120,8 @@ impl Default for State {
             stage: Stage::Editing,
             last_batch: None,
             error: None,
+            suggest: None,
+            after_pick: None,
         }
     }
 }
@@ -121,6 +155,14 @@ pub enum Msg {
     Undo,
     Undone(Result<Vec<WriteResult>, String>),
     Dismiss,
+
+    LookUpOnline,
+    Online(String, Result<Vec<OnlineArtist>, String>),
+    /// Open the merge dialog: names to merge, extra spellings to offer.
+    StartMerge(Vec<String>, Vec<String>),
+    MergeTarget(String),
+    ConfirmMerge,
+    MergePlanned(Result<Vec<TrackChange>, String>),
 }
 
 fn tm(m: Msg) -> Message {
@@ -170,7 +212,8 @@ pub fn open(app: &mut Halo, filter: Option<(BrowseField, String)>) -> Task<Messa
         st.picked = BTreeSet::from([name]);
         st.selected.clear();
     }
-    Task::batch([focus, load_names(app), load_tracks(app), load_last_batch(app)])
+    // The songs load once the names have (`Msg::Names`).
+    Task::batch([focus, load_names(app), load_last_batch(app)])
 }
 
 /// The window was closed (by us or the OS).
@@ -232,7 +275,7 @@ pub fn on_library_changed(app: &mut Halo) -> Task<Message> {
     if !is_open(app) || matches!(app.tag_editor.stage, Stage::Saving { .. } | Stage::Undoing) {
         return Task::none();
     }
-    Task::batch([load_names(app), load_tracks(app), load_last_batch(app)])
+    Task::batch([load_names(app), load_last_batch(app)])
 }
 
 /// The selected songs, in list order.
@@ -268,7 +311,8 @@ pub fn update(app: &mut Halo, m: Msg) -> Task<Message> {
             st.picked.clear();
             st.name_filter.clear();
             st.names.clear();
-            Task::batch([load_names(app), load_tracks(app)])
+            st.suggest = None;
+            load_names(app)
         }
         Msg::NameFilter(s) => {
             st.name_filter = s;
@@ -285,7 +329,12 @@ pub fn update(app: &mut Halo, m: Msg) -> Task<Message> {
                     st.delims = delims;
                     // Drop picks that no longer exist (e.g. merged away).
                     let exist: BTreeSet<&String> = st.names.iter().map(|n| &n.name).collect();
+                    if let Some(t) = st.after_pick.take().filter(|t| exist.contains(t)) {
+                        st.picked = BTreeSet::from([t]);
+                    }
                     st.picked.retain(|p| exist.contains(p));
+                    refresh_suggest(st);
+                    return load_tracks(app);
                 }
                 Err(e) => st.error = Some(e),
             }
@@ -299,8 +348,10 @@ pub fn update(app: &mut Halo, m: Msg) -> Task<Message> {
                 }
             } else {
                 st.picked = BTreeSet::from([name]);
-                st.selected.clear();
             }
+            // A new set of names selects all of its songs.
+            st.selected.clear();
+            refresh_suggest(st);
             load_tracks(app)
         }
         Msg::Tracks(seq, r) => {
@@ -391,6 +442,7 @@ pub fn update(app: &mut Halo, m: Msg) -> Task<Message> {
         }
         Msg::CancelPreview => {
             st.stage = Stage::Editing;
+            st.after_pick = None;
             Task::none()
         }
         Msg::Save => {
@@ -442,7 +494,115 @@ pub fn update(app: &mut Halo, m: Msg) -> Task<Message> {
             st.stage = Stage::Editing;
             Task::none()
         }
+
+        Msg::LookUpOnline => {
+            let Some(s) = st.suggest.as_mut() else { return Task::none() };
+            s.online = Online::Loading;
+            let name = s.name.clone();
+            bg(
+                &app.backend,
+                {
+                    let name = name.clone();
+                    move |b| te::lookup_artist(b.db(), &name)
+                },
+                move |r| tm(Msg::Online(name, r)),
+            )
+        }
+        Msg::Online(name, r) => {
+            if let Some(s) = st.suggest.as_mut().filter(|s| s.name == name) {
+                s.online = match r {
+                    Ok(found) => Online::Found(found),
+                    Err(e) => Online::Failed(e),
+                };
+            }
+            Task::none()
+        }
+        Msg::StartMerge(from, extra) => {
+            let count = |n: &String| st.names.iter().find(|x| &x.name == n).map_or(0, |x| x.count);
+            // Keep the most-used spelling unless MusicBrainz offered one.
+            let target = extra
+                .first()
+                .cloned()
+                // On a tie the first name (the one you picked) wins.
+                .or_else(|| from.iter().rev().max_by_key(|n| count(n)).cloned())
+                .unwrap_or_default();
+            let mut options = from.clone();
+            for e in extra {
+                if !options.contains(&e) {
+                    options.push(e);
+                }
+            }
+            st.error = None;
+            st.stage = Stage::Merge(MergeDraft { from, options, target, loading: false });
+            Task::none()
+        }
+        Msg::MergeTarget(t) => {
+            if let Stage::Merge(d) = &mut st.stage {
+                d.target = t;
+            }
+            Task::none()
+        }
+        Msg::ConfirmMerge => {
+            let Stage::Merge(d) = &mut st.stage else { return Task::none() };
+            if d.target.trim().is_empty() {
+                return Task::none();
+            }
+            d.loading = true;
+            let (field, from, to) = (st.field, d.from.clone(), d.target.trim().to_string());
+            st.after_pick = Some(to.clone());
+            bg(
+                &app.backend,
+                move |b| te::merge_changes(b.db(), field, &from, &to),
+                |r| tm(Msg::MergePlanned(r)),
+            )
+        }
+        Msg::MergePlanned(r) => {
+            match r {
+                Ok(changes) => st.stage = Stage::Preview(changes),
+                Err(e) => {
+                    st.after_pick = None;
+                    if let Stage::Merge(d) = &mut st.stage {
+                        d.loading = false;
+                    }
+                    st.error = Some(e);
+                }
+            }
+            Task::none()
+        }
     }
+}
+
+/// Suggestions for the picked name, when exactly one is picked in a field
+/// that can be merged.
+fn refresh_suggest(st: &mut State) {
+    let name = match (st.picked.len(), st.picked.first()) {
+        (1, Some(n)) if !n.is_empty() && st.field.tag_field().is_some() => n.clone(),
+        _ => {
+            st.suggest = None;
+            return;
+        }
+    };
+    let online = match &st.suggest {
+        Some(s) if s.name == name => s.online.clone(),
+        _ => Online::Idle,
+    };
+    let similar = te::similar_names(&st.names, &name, 6);
+    st.suggest = Some(Suggest { name, similar, online });
+}
+
+/// Library names (other than the picked one) that MusicBrainz lists as the
+/// same artist's spellings.
+pub fn alias_matches<'a>(st: &'a State, found: &[OnlineArtist]) -> Vec<&'a NameCount> {
+    let Some(s) = &st.suggest else { return Vec::new() };
+    let keys: BTreeSet<String> = found
+        .iter()
+        .flat_map(|a| std::iter::once(&a.name).chain(a.aliases.iter()))
+        .map(|n| te::name_key(n))
+        .collect();
+    st.names
+        .iter()
+        .filter(|n| n.name != s.name && !n.name.is_empty() && keys.contains(&te::name_key(&n.name)))
+        .collect()
 }
 
 /// Write the next chunk of the batch, or finish it.

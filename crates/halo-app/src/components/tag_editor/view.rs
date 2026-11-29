@@ -5,7 +5,7 @@ use halo_backend::commands::tag_editor::{BrowseField, Field, TrackChange, WriteR
 use iced::widget::{button, column, container, mouse_area, pick_list, row, scrollable, stack, text, text_input};
 use iced::{window, Alignment, Element, Length, Padding};
 
-use super::{form, tm, Msg, Stage, State};
+use super::{alias_matches, form, tm, MergeDraft, Msg, Online, Stage, State};
 use crate::app::{Halo, Message};
 use crate::icons::Icon;
 use crate::pages::common;
@@ -156,8 +156,20 @@ fn songs_panel<'a>(app: &'a Halo, st: &'a State) -> Element<'a, Message> {
             .style(theme::btn_ghost)
             .on_press_maybe(enabled.then(|| tm(msg)))
     };
+    let mut head = row![text(count).size(theme::BODY).font(theme::MEDIUM).width(Length::Fill)]
+        .spacing(4)
+        .align_y(Alignment::Center);
+    if st.picked.len() >= 2 && st.field.tag_field().is_some() {
+        let names: Vec<String> = st.picked.iter().filter(|n| !n.is_empty()).cloned().collect();
+        head = head.push(
+            button(text(format!("Merge {} names…", names.len())).size(theme::SMALL))
+                .padding(Padding::from([2.0, 8.0]))
+                .style(theme::btn_outline)
+                .on_press_maybe((names.len() >= 2).then(|| tm(Msg::StartMerge(names, Vec::new())))),
+        );
+    }
     let head = row![
-        text(count).size(theme::BODY).font(theme::MEDIUM).width(Length::Fill),
+        head,
         small("Select all", Msg::SelectAll, n > 0),
         small("Select none", Msg::SelectNone, !st.selected.is_empty()),
     ]
@@ -212,7 +224,12 @@ fn songs_panel<'a>(app: &'a Halo, st: &'a State) -> Element<'a, Message> {
             .into()
         })
     };
-    column![head, columns, body]
+    let mut col = column![head].spacing(8);
+    if let Some(s) = suggestions(st) {
+        col = col.push(s);
+    }
+    col.push(columns)
+        .push(body)
         .spacing(8)
         .padding(Padding::from([12.0, 12.0]))
         .width(Length::Fill)
@@ -292,6 +309,108 @@ fn edit_panel(st: &State) -> Element<'_, Message> {
     .into()
 }
 
+/// "Suggestions for <name>": similar library names and the MusicBrainz
+/// lookup, each with Merge….
+fn suggestions(st: &State) -> Option<Element<'_, Message>> {
+    let s = st.suggest.as_ref()?;
+    let k = t();
+    let merge_btn = |label: &'static str, from: Vec<String>, extra: Vec<String>| {
+        button(text(label).size(theme::SMALL))
+            .padding(Padding::from([2.0, 8.0]))
+            .style(theme::btn_outline)
+            .on_press(tm(Msg::StartMerge(from, extra)))
+    };
+    let line = |left: Element<'static, Message>, right: Element<'static, Message>| -> Element<'static, Message> {
+        row![container(left).width(Length::Fill), right].spacing(8).align_y(Alignment::Center).into()
+    };
+    let songs = |n: i64| crate::format::plural(n, "song", "songs");
+
+    let mut col = column![
+        text(format!("Suggestions for “{}”", s.name)).size(theme::SMALL).font(theme::MEDIUM).color(k.muted_fg)
+    ]
+    .spacing(6);
+    for n in &s.similar {
+        col = col.push(line(
+            row![
+                text(n.name.clone()).size(theme::BODY),
+                text(format!("· {} · looks similar", songs(n.count))).size(theme::SMALL).color(k.muted_fg),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center)
+            .into(),
+            merge_btn("Merge…", vec![s.name.clone(), n.name.clone()], Vec::new()).into(),
+        ));
+    }
+    if s.similar.is_empty() {
+        col = col.push(ui::muted("No similar names in your library.", theme::SMALL));
+    }
+
+    if st.field.is_person() {
+        match &s.online {
+            Online::Idle => {
+                col = col.push(
+                    button(row![icon_box(Icon::Search, 12.0, 14.0, 14.0), text("Look up on MusicBrainz").size(theme::SMALL)].spacing(6).align_y(Alignment::Center))
+                        .padding(Padding::from([2.0, 8.0]))
+                        .style(theme::btn_ghost)
+                        .on_press(tm(Msg::LookUpOnline)),
+                )
+            }
+            Online::Loading => col = col.push(ui::muted("Looking up on MusicBrainz…", theme::SMALL)),
+            Online::Failed(e) => {
+                col = col.push(
+                    row![
+                        text(e.clone()).size(theme::SMALL).color(theme::RED_400),
+                        button(text("Try again").size(theme::SMALL)).padding(Padding::from([2.0, 8.0])).style(theme::btn_ghost).on_press(tm(Msg::LookUpOnline)),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center),
+                )
+            }
+            Online::Found(found) if found.is_empty() => {
+                col = col.push(ui::muted("MusicBrainz doesn't know this name.", theme::SMALL))
+            }
+            Online::Found(found) => {
+                for a in found {
+                    let about = a.disambiguation.as_ref().map(|d| format!(" · {d}")).unwrap_or_default();
+                    let official: Element<'static, Message> = row![
+                        text(a.name.clone()).size(theme::BODY),
+                        text(format!("· MusicBrainz{about}")).size(theme::SMALL).color(k.muted_fg),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center)
+                    .into();
+                    let right: Element<'static, Message> = if a.name == s.name {
+                        ui::muted("Same spelling", theme::SMALL).into()
+                    } else {
+                        merge_btn("Use this spelling…", vec![s.name.clone()], vec![a.name.clone()]).into()
+                    };
+                    col = col.push(line(official, right));
+                }
+                for n in alias_matches(st, found) {
+                    let official = found.first().map(|a| a.name.clone()).into_iter().collect::<Vec<_>>();
+                    col = col.push(line(
+                        row![
+                            text(n.name.clone()).size(theme::BODY),
+                            text(format!("· {} · same artist on MusicBrainz", songs(n.count))).size(theme::SMALL).color(k.muted_fg),
+                        ]
+                        .spacing(6)
+                        .align_y(Alignment::Center)
+                        .into(),
+                        merge_btn("Merge…", vec![s.name.clone(), n.name.clone()], official).into(),
+                    ));
+                }
+            }
+        }
+    }
+    Some(
+        container(col)
+            .padding(Padding::from([10.0, 12.0]))
+            .width(Length::Fill)
+            .style(theme::muted_box(0.35, theme::R_LG))
+            .into(),
+    )
+}
+
 // ── Dialogs ───────────────────────────────────────────────────────────────────
 
 fn change_list<'a>(changes: &'a [TrackChange], delims: &'a str) -> Element<'a, Message> {
@@ -355,6 +474,7 @@ fn dialog(st: &State) -> Option<Element<'_, Message>> {
     let k = t();
     Some(match &st.stage {
         Stage::Editing => return None,
+        Stage::Merge(d) => merge_dialog(st, d),
         Stage::Preview(changes) if changes.is_empty() => ui::modal(
             "Nothing to change",
             ui::muted("The selected songs already have these values.", theme::BODY),
@@ -411,6 +531,60 @@ fn dialog(st: &State) -> Option<Element<'_, Message>> {
             ui::modal(if *undo { "Undo finished" } else { "Tags saved" }, body, Some(footer.into()), 480.0, tm(Msg::Dismiss))
         }
     })
+}
+
+/// "Merge names": which names, and which spelling to keep.
+fn merge_dialog<'a>(st: &'a State, d: &'a MergeDraft) -> Element<'a, Message> {
+    let k = t();
+    let count = |n: &str| st.names.iter().find(|x| x.name == n).map_or(0, |x| x.count);
+    let mut names = column![].spacing(4);
+    for n in &d.from {
+        names = names.push(
+            row![
+                text(n.as_str()).size(theme::BODY),
+                text(crate::format::plural(count(n), "song", "songs")).size(theme::SMALL).color(k.muted_fg),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        );
+    }
+    let mut chips = row![].spacing(6);
+    for o in &d.options {
+        chips = chips.push(
+            button(text(o.as_str()).size(theme::SMALL))
+                .padding(Padding::from([3.0, 10.0]))
+                .style(theme::btn_chip(d.target == *o, theme::R_FULL))
+                .on_press(tm(Msg::MergeTarget(o.clone()))),
+        );
+    }
+    let mut body = column![
+        ui::muted("These names become one. Only this name changes in each song; its other names stay.", theme::SMALL),
+        names,
+        text("Spelling to keep").size(theme::SMALL).font(theme::MEDIUM).color(k.muted_fg),
+        chips.wrap(),
+        text_input("Or type a spelling", &d.target)
+            .on_input(|s| tm(Msg::MergeTarget(s)))
+            .on_submit(tm(Msg::ConfirmMerge))
+            .size(theme::BODY)
+            .padding(Padding::from([4.0, 8.0]))
+            .style(theme::input_muted),
+    ]
+    .spacing(10);
+    if let Some(e) = &st.error {
+        body = body.push(text(e.as_str()).size(theme::SMALL).color(theme::RED_400));
+    }
+    let ready = !d.loading && !d.target.trim().is_empty();
+    let footer = row![
+        iced::widget::space().width(Length::Fill),
+        btn("Cancel".into(), theme::btn_outline, Some(tm(Msg::Dismiss))),
+        btn(
+            if d.loading { "Reading songs…".into() } else { "Preview changes".into() },
+            theme::btn_primary,
+            ready.then(|| tm(Msg::ConfirmMerge)),
+        ),
+    ]
+    .spacing(8);
+    ui::modal("Merge names", body, Some(footer.into()), 480.0, tm(Msg::Dismiss))
 }
 
 /// A dialog without a close button: work in progress.

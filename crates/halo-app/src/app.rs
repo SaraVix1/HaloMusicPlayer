@@ -587,7 +587,9 @@ impl Halo {
             return match &key {
                 Key::Named(key::Named::Escape) => match self.tag_editor.stage {
                     tag_editor::Stage::Preview(_) => self.update(Message::TagEditor(tag_editor::Msg::CancelPreview)),
-                    tag_editor::Stage::Done { .. } => self.update(Message::TagEditor(tag_editor::Msg::Dismiss)),
+                    tag_editor::Stage::Done { .. } | tag_editor::Stage::Merge(_) => {
+                        self.update(Message::TagEditor(tag_editor::Msg::Dismiss))
+                    }
                     _ => Task::none(),
                 },
                 _ if crate::shortcuts::shortcut(&key, mods) == Some(crate::shortcuts::Shortcut::TogglePlay) => {
