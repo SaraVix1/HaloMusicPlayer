@@ -51,7 +51,7 @@ crates/
 ├── halo-core/                  # Pure domain logic — no I/O, no UI, no rodio (queue/shuffle/repeat, play &
 │                               # scrobble thresholds, NowPlayingController trait, RemoteCommand) + tests
 ├── halo-backend/               # Everything except the UI (lib crate)
-│   ├── migrations/*.sql        # 001–013, wired by hand in db/migrations.rs
+│   ├── migrations/*.sql        # 001–014, wired by hand in db/migrations.rs
 │   └── src/
 │       ├── backend.rs          # Backend service container (Arc<Inner>): DB, PlayerHandle, ShuffleState,
 │       │                       # SleepTimer, LastFmState, OpenFilesState, FolderWatcher, media controls,
@@ -68,7 +68,7 @@ crates/
 │       ├── scanner/            # walker, lofty metadata, art cache, waveform peaks, import_paths
 │       └── commands/           # Plain functions the UI calls (formerly Tauri commands):
 │                               # library, player, playlists, smart_playlists, search, eq, lyrics,
-│                               # metadata_editor, tag_editor, lastfm, scan, folders, stats, sleep_timer, ui (prefs),
+│                               # metadata_editor, tag_editor, composer_images, lastfm, scan, folders, stats, sleep_timer, ui (prefs),
 │                               # mini (mini-player prefs)
 └── halo-app/                   # The iced application, package/binary `halo`
     ├── Cargo.toml              # deps + [package.metadata.packager] (installers, file associations)
@@ -126,6 +126,7 @@ crates/
             ├── settings/       # mod.rs (nav + row helpers) + general, appearance, playback,
             │                   # equalizer, library, advanced, lastfm
             ├── dialogs.rs      # add-to-playlist, confirm, song info (ⓘ, read-only)
+            ├── composer_image.rs # "Change image" on a composer's page
 ```
 
 ### UI ↔ backend

@@ -20,6 +20,7 @@
 
 pub mod albums;
 pub mod common;
+pub mod composer_image;
 pub mod dialogs;
 pub mod folders;
 pub mod home;
@@ -49,6 +50,8 @@ pub struct Pages {
     pub library_count: Option<i64>,
     pub songs: tracks::TrackList,
     pub songs_query: Option<TracksQuery>,
+    /// The "Change image" dialog of a composer's page.
+    pub composer_image: Option<composer_image::State>,
     /// Composers / album artists of the open album page (album name, credits).
     pub album_credits: Option<(String, halo_backend::commands::library::AlbumCredits)>,
     pub recent: tracks::TrackList,
@@ -82,6 +85,7 @@ pub enum Msg {
     /// "Edit tags" in the info view: the tag editor on that song (id, album).
     InfoEditTags(i64, Option<String>),
     CopyText(String),
+    ComposerImage(composer_image::Msg),
 
     LibraryLoaded(library::Loaded),
     PlayAlbum(String),
@@ -123,7 +127,11 @@ pub fn update(app: &mut Halo, msg: Msg) -> Task<Message> {
         }
         Msg::AlbumCredits(album, r) => {
             match r {
-                Ok(c) => app.pages.album_credits = Some((album, c)),
+                Ok(c) => {
+                    let shown: Vec<String> = c.composers.iter().take(1).cloned().collect();
+                    app.pages.album_credits = Some((album, c));
+                    return app.want_composer_images(shown);
+                }
                 Err(e) => eprintln!("album credits: {e}"),
             }
             Task::none()
@@ -180,9 +188,16 @@ pub fn update(app: &mut Halo, msg: Msg) -> Task<Message> {
             crate::components::tag_editor::open_song(app, id, album)
         }
         Msg::CopyText(s) => iced::clipboard::write(s),
+        Msg::ComposerImage(m) => composer_image::update(app, m),
 
         Msg::LibraryLoaded(l) => {
+            let composers = matches!(l, library::Loaded::Composers(_));
             library::on_loaded(app, l);
+            if composers {
+                // Photos for the composers, in the order they're shown.
+                let names = app.pages.library.composers.items.iter().map(|c| c.name.clone()).collect();
+                return app.want_composer_images(names);
+            }
             Task::none()
         }
         Msg::PlayAlbum(name) => albums::play_album(app, name),
@@ -347,10 +362,13 @@ pub fn on_rating_changed(app: &mut Halo, track_id: i64, rating: i64) -> Task<Mes
 
 /// A dialog (add to playlist, confirm, metadata editor) is open.
 pub fn has_dialog(app: &Halo) -> bool {
-    app.pages.dialog.is_some() || crate::components::tag_editor::has_dialog(app)
+    app.pages.dialog.is_some() || composer_image::is_open(app) || crate::components::tag_editor::has_dialog(app)
 }
 
 pub fn on_escape(app: &mut Halo) -> Task<Message> {
+    if app.pages.composer_image.take().is_some() {
+        return Task::none();
+    }
     if dialogs::on_escape(app) {
         return Task::none();
     }
@@ -396,6 +414,9 @@ pub fn subscription(app: &Halo) -> Option<Subscription<Message>> {
 }
 
 pub fn overlay(app: &Halo) -> Option<Element<'_, Message>> {
+    if let Some(st) = app.pages.composer_image.as_ref() {
+        return Some(composer_image::view(app, st));
+    }
     dialogs::view(app).or_else(|| match app.route() {
         Route::TagEditor => crate::components::tag_editor::view::overlay(app),
         _ => None,

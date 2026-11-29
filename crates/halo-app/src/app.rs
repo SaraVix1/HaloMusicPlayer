@@ -59,6 +59,8 @@ pub enum Message {
     ThumbsReady,
     Error(String),
     Backend(BackendEvent),
+    /// Every saved composer photo (startup).
+    ComposerImages(std::collections::HashMap<String, Option<String>>),
 
     // Navigation
     Navigate(Route),
@@ -143,6 +145,8 @@ pub struct Halo {
     pub drop: drop::State,
     pub palette: palette::State,
     pub tag_editor: tag_editor::State,
+    /// Composer photos by folded name (`None`: none found / removed).
+    pub composer_images: std::collections::HashMap<String, Option<String>>,
     pub pages: pages::Pages,
     media_started: bool,
 }
@@ -224,6 +228,7 @@ impl Halo {
             drop: drop::State::default(),
             palette: palette::State::default(),
             tag_editor: tag_editor::State::default(),
+            composer_images: Default::default(),
             pages: pages::Pages {
                 library: pages::library::LibraryState::new(&backend),
                 ..Default::default()
@@ -238,10 +243,32 @@ impl Halo {
             Task::batch([
                 open.map(Message::WindowOpened),
                 iced::system::theme().map(Message::SystemTheme),
+                bg(&backend, |b| commands::composer_images::all(b.db()).unwrap_or_default(), Message::ComposerImages),
                 track_task,
                 page_task,
             ]),
         )
+    }
+
+    /// The saved photo of a composer, if any.
+    pub fn composer_image(&self, name: &str) -> Option<&str> {
+        self.composer_images.get(&commands::tag_editor::name_key(name)).and_then(|p| p.as_deref())
+    }
+
+    /// Fetch photos for these composers in the background (skips known ones
+    /// and does nothing with the setting off).
+    pub fn want_composer_images(&self, names: Vec<String>) -> Task<Message> {
+        let missing: Vec<String> = names
+            .into_iter()
+            .filter(|n| !self.composer_images.contains_key(&commands::tag_editor::name_key(n)))
+            .collect();
+        if missing.is_empty() {
+            return Task::none();
+        }
+        fire(&self.backend, move |b| {
+            commands::composer_images::request(&b, missing);
+            Ok(())
+        })
     }
 
     pub fn route(&self) -> &Route {
@@ -335,6 +362,10 @@ impl Halo {
                 Task::none()
             }
             Message::Backend(ev) => self.on_backend_event(ev),
+            Message::ComposerImages(map) => {
+                self.composer_images = map;
+                Task::none()
+            }
 
             Message::Navigate(route) => {
                 let prev = self.route().clone();
@@ -494,6 +525,10 @@ impl Halo {
             BackendEvent::EqStateChanged(cfg) => pages::on_eq_changed(self, cfg),
             BackendEvent::SleepTimer(info) => {
                 self.player.sleep_timer = info;
+                Task::none()
+            }
+            BackendEvent::ComposerImage { name, path } => {
+                self.composer_images.insert(commands::tag_editor::name_key(&name), path);
                 Task::none()
             }
             BackendEvent::RatingChanged { track_id, rating } => {

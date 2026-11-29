@@ -1147,12 +1147,12 @@ const LOOKUP_TTL_SECS: i64 = 30 * 24 * 3600;
 /// MusicBrainz allows one request per second per client.
 const MB_GAP: std::time::Duration = std::time::Duration::from_millis(1100);
 
-fn user_agent() -> String {
+pub(crate) fn user_agent() -> String {
     format!("HaloMusicPlayer/{} ( https://github.com/SaraVix1/HaloMusicPlayer )", env!("CARGO_PKG_VERSION"))
 }
 
 /// Wait so MusicBrainz requests are at least `MB_GAP` apart (process-wide).
-fn mb_rate_limit() {
+pub(crate) fn mb_rate_limit() {
     static LAST: Mutex<Option<std::time::Instant>> = Mutex::new(None);
     let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(t) = *last {

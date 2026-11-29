@@ -8,11 +8,6 @@ The one place for what's planned, in flight and next. Keep entries short; when a
 
 ## Pending
 
-### 5. Composer images
-- Fetched automatically in the background: free sources first (MusicBrainz + Wikidata), then Deezer as a backup. If one source fails, try the next.
-- Images load only when needed and are cached locally. Keep within the MusicBrainz limit of one request per second.
-- If an image is wrong, the user can replace it with a local file or pick from suggestions from our sources.
-
 ### 6. Album art optimization
 - New images: resized right away to at most 750×750 px and compressed to under 500 KB.
 - Existing images: the database marks oversized art, and a slow, low-priority background job optimizes it without affecting the app or playback. Each image is marked done once processed.
@@ -67,6 +62,7 @@ The one place for what's planned, in flight and next. Keep entries short; when a
 - **iced port** — Tauri v2 + React → native iced 0.14 (`halo-backend` + `halo-app`, cargo-packager installers + `.rpm`), merged in [PR #9](https://github.com/SaraVix1/HaloMusicPlayer/pull/9), shipping since v0.1.4.
 - **Architecture A–C** — `halo-core` extraction, event-driven audio (sample-clock position, `AudioEvent`s), unified OS media controls (SMTC / MPRIS / macOS).
 - **Features** — equalizer (presets, per-device profiles, stereo expander, dynamic EQ); lyrics (synced LRC + embedded); metadata editor (single track, album-art pipeline); ratings and play / skip stats; smart playlists; sleep timer; mini player; Last.fm scrobbling, now playing and love; command palette; queue panel; drag-and-drop; Home, Recently Played and Most Played views; accent colour from album art; resume on launch; folder watcher; follow the OS output device; persisted Fisher–Yates shuffle.
+- **5. Composer images** (29 Nov) — photos fetched in the background when a composer is shown (MusicBrainz → Wikidata → Deezer, ≤ 1 MusicBrainz request/s, cached), on composer cards, composer pages and album pages; Change image (suggestions / file / remove); setting in Settings → Library.
 - **4. Album detail page** (29 Nov) — the album header shows its composers (prominent, clickable) and album artists (small, muted; hidden when none or the same as the composers).
 - **3. Full metadata editor** (29 Nov) — a Tag editor page (sidebar, or Edit Tags… on songs / albums / artists; replaces the single-song dialog) with cover art for one song or one album, a read-only song info view (ⓘ on rows, right-click, now-playing cover): browse by any field, multi-select, bulk edit with preview and undo, name suggestions (library + MusicBrainz) and merging, extra fields (lyricist, BPM, mood, ISRC, sort names, …), find & replace, tags ⇄ file names. Branch `feat/metadata-window`.
 - **2. Last.fm rework** (29 Nov) — browser-only sign-in with Halo's own app key (compiled in from repo secrets), login saved until Log out.

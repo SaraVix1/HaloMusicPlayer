@@ -150,6 +150,16 @@ The per-user **session** (`lastfm.session_key` / `lastfm.username` in `app_state
 
 ---
 
+## Composer photos: busy MusicBrainz, and Deezer's other artists
+
+**Symptom.** A composer gets no photo although MusicBrainz has one, or gets someone else's photo.
+
+**Cause.** MusicBrainz sometimes answers `{"error": "…server is currently busy…"}` (HTTP 503) even within the rate limit. Deezer's artist search returns other popular artists next to the match, and a placeholder URL (`/artist//…`) for artists without a photo.
+
+**Fix.** `composer_images::find_image` falls through MusicBrainz ("image" relation → Commons) → Wikidata (P18 → Commons) → Deezer, and only stores "none found" when every source *answered*; a failure stores nothing, so it's retried next time. Deezer counts only for the exact folded name in the automatic pick (`DeezerArtist::exact`), close names (≥ 0.8) only as suggestions; placeholders are skipped. Lookups happen only when a composer is shown (`Halo::want_composer_images`), one at a time on the `composer-images` thread, never with Settings → Library → "Download composer images" off. A photo the user picks or removes is `manual` and never replaced. `cargo test -p halo-backend -- --ignored composer_image_live` makes real requests.
+
+---
+
 ## MusicBrainz: one request per second, with a real User-Agent
 
 **Symptom.** MusicBrainz lookups start failing with HTTP 503, or the client gets blocked.

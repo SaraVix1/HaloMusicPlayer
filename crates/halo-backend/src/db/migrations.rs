@@ -70,5 +70,10 @@ pub fn run(conn: &Connection) -> Result<()> {
         conn.execute_batch("PRAGMA user_version = 13;")?;
     }
 
+    if version < 14 {
+        conn.execute_batch(include_str!("../../migrations/014_composer_images.sql"))?;
+        conn.execute_batch("PRAGMA user_version = 14;")?;
+    }
+
     Ok(())
 }

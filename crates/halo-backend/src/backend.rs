@@ -58,6 +58,8 @@ pub enum BackendEvent {
     /// Files were opened via the OS — show the main window unless the mini
     /// player is the visible surface.
     RevealMain,
+    /// A composer's photo was looked up (`None`: none found).
+    ComposerImage { name: String, path: Option<String> },
 }
 
 /// Resolved per-user directories.

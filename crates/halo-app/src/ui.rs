@@ -526,3 +526,33 @@ pub fn progress<'a, M: 'a>(fraction: f32, height: f32, fill: Color, radius: f32)
         .into(),
     }
 }
+
+/// A person's round photo, or their initials on their gradient when there is
+/// none (composer cards and headers).
+pub fn avatar<'a, M: 'a>(name: &str, path: Option<&str>, size: f32) -> Element<'a, M> {
+    if let Some(p) = path.filter(|p| file_exists(p)) {
+        return art(Some(p), size, size / 2.0);
+    }
+    let (from, to) = theme::gradient_for(name);
+    let initials: String = name
+        .split(|c: char| c.is_whitespace() || c == '.')
+        .filter_map(|w| w.chars().next())
+        .filter(|c| c.is_alphanumeric())
+        .take(2)
+        .collect::<String>()
+        .to_uppercase();
+    center(text(initials).size((size * 0.36).round()).font(theme::SEMIBOLD).color(t().foreground))
+        .width(size)
+        .height(size)
+        .style(move |_| container::Style {
+            background: Some(iced::Background::Gradient(
+                iced::gradient::Linear::new(iced::Radians(std::f32::consts::FRAC_PI_4 * 3.0))
+                    .add_stop(0.0, a(from, 0.55))
+                    .add_stop(1.0, a(to, 0.45))
+                    .into(),
+            )),
+            border: theme::no_border(size / 2.0),
+            ..container::Style::default()
+        })
+        .into()
+}

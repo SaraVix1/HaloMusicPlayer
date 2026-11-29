@@ -94,10 +94,16 @@ pub fn person_card<'a>(
         .into()
 }
 
-/// Composer / genre card: hashed gradient, name, track count.
+/// Composer / genre card: hashed gradient, name, track count — composers
+/// also get their round photo (or initials) on the left.
 pub fn gradient_card<'a>(name: &'a str, count: i64, route: Route) -> Element<'a, Message> {
+    composer_card(name, count, route, None)
+}
+
+/// `photo`: `Some(path or none)` draws the round photo / initials.
+pub fn composer_card<'a>(name: &'a str, count: i64, route: Route, photo: Option<Option<&str>>) -> Element<'a, Message> {
     let (from, to) = theme::gradient_for(name);
-    let content = column![
+    let text_col = column![
         line(name).size(theme::BODY).font(theme::SEMIBOLD).width(Length::Fill),
         Space::new().height(Length::Fill),
         text(plural(count, "track", "tracks"))
@@ -105,6 +111,13 @@ pub fn gradient_card<'a>(name: &'a str, count: i64, route: Route) -> Element<'a,
             .color(t().muted_fg),
     ]
     .height(Length::Fill);
+    let content: Element<'a, Message> = match photo {
+        Some(p) => iced::widget::row![crate::ui::avatar(name, p, 64.0), text_col]
+            .spacing(12)
+            .align_y(iced::Alignment::Center)
+            .into(),
+        None => text_col.into(),
+    };
     surface(content)
         .width(Length::Fill)
         .height(96)

@@ -28,6 +28,8 @@ pub struct State {
     pub override_metadata: bool,
     pub auto_scan_on_add: bool,
     pub watch_folders: bool,
+    /// "Download composer images" (on by default).
+    pub composer_images: bool,
     pub delimiters: String,
     pub extensions: String,
 }
@@ -43,6 +45,7 @@ impl Default for State {
             override_metadata: false,
             auto_scan_on_add: false,
             watch_folders: false,
+            composer_images: true,
             delimiters: ",;|:&".into(),
             extensions: "mp3,flac,m4a,aac,ogg,wav,opus,wma,aiff,aif".into(),
         }
@@ -62,6 +65,7 @@ pub enum Msg {
     Override(bool),
     AutoScan(bool),
     Watch(bool),
+    ComposerImages(bool),
     Delimiters(String),
     Extensions(String),
 }
@@ -72,6 +76,7 @@ pub struct Loaded {
     settings: Option<scan::ScanSettings>,
     auto_scan: bool,
     watch: bool,
+    composer_images: bool,
 }
 
 fn lm(m: Msg) -> Message {
@@ -86,6 +91,7 @@ pub fn load(app: &mut Halo) -> Task<Message> {
             settings: scan::get_scan_settings(b.db()).ok(),
             auto_scan: prefs::get_pref(AUTO_SCAN_KEY.into(), b.db()).ok().flatten().as_deref() == Some("true"),
             watch: prefs::get_pref(WATCH_KEY.into(), b.db()).ok().flatten().as_deref() == Some("true"),
+            composer_images: halo_backend::commands::composer_images::enabled(b.db()),
         },
         |l| lm(Msg::Loaded(Box::new(l))),
     )
@@ -129,6 +135,7 @@ pub fn update(app: &mut Halo, m: Msg) -> Task<Message> {
             }
             st.auto_scan_on_add = l.auto_scan;
             st.watch_folders = l.watch;
+            st.composer_images = l.composer_images;
             Task::none()
         }
         Msg::AddFolder => Task::perform(
@@ -223,6 +230,14 @@ pub fn update(app: &mut Halo, m: Msg) -> Task<Message> {
             bg(
                 &app.backend,
                 move |b| halo_backend::watcher::set_watch_folders(b, v),
+                done,
+            )
+        }
+        Msg::ComposerImages(v) => {
+            st.composer_images = v;
+            bg(
+                &app.backend,
+                move |b| prefs::set_pref(halo_backend::commands::composer_images::PREF.into(), v.to_string(), b.db()),
                 done,
             )
         }
@@ -384,6 +399,11 @@ pub fn view(app: &Halo) -> Element<'_, Message> {
             "Watch folders for changes",
             "Automatically update the library when files are added or removed.",
             toggle(st.watch_folders, lm(Msg::Watch(!st.watch_folders))),
+        ),
+        setting_row(
+            "Download composer images",
+            "Look up composer photos on MusicBrainz, Wikidata and Deezer when a composer is shown. Sends only composer names.",
+            toggle(st.composer_images, lm(Msg::ComposerImages(!st.composer_images))),
         ),
     ]
     .spacing(4);

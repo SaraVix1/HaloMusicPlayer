@@ -21,6 +21,11 @@ pub fn load(app: &mut Halo, q: TracksQuery) -> Task<Message> {
     app.pages.songs.loading = !app.pages.songs.loaded;
     app.pages.songs.error = None;
     let q2 = query_for(&q);
+    // A composer's page shows their photo.
+    let photo = match q.composer.clone() {
+        Some(c) => app.want_composer_images(vec![c]),
+        None => Task::none(),
+    };
     // An album page also shows who made it (composers, album artists).
     let credits = match q.album.clone() {
         Some(album) => bg(
@@ -40,6 +45,7 @@ pub fn load(app: &mut Halo, q: TracksQuery) -> Task<Message> {
             move |r| Message::Page(Msg::SongsLoaded(q, r)),
         ),
         credits,
+        photo,
     ])
 }
 
@@ -57,7 +63,10 @@ pub fn view<'a>(app: &'a Halo, q: &'a TracksQuery) -> Element<'a, Message> {
         let head = album_header(app, tab, label);
         return tracks::page(app, Some(head), list, Variant::Album, super::common::note("No songs on this album."), false);
     }
-    let head = super::library::crumbs(app, tab, label);
+    let head = match &q.composer {
+        Some(name) => composer_header(app, name, super::library::crumbs(app, tab, label)),
+        None => super::library::crumbs(app, tab, label),
+    };
     tracks::page(app, Some(head), list, Variant::Songs, super::common::note("No songs match."), false)
 }
 
@@ -90,12 +99,40 @@ fn credit_line<'a>(
     Some(r.wrap().into())
 }
 
-/// The album's credits: composers (prominent), then album artists (small,
-/// muted; left out when there are none or they're the composers again).
-fn credits(c: &AlbumCredits) -> Vec<Element<'_, Message>> {
+/// A composer's page header: their round photo (or initials), the
+/// breadcrumb, and "Change image".
+fn composer_header<'a>(app: &'a Halo, name: &'a str, crumbs: Element<'a, Message>) -> Element<'a, Message> {
+    let k = theme::t();
+    row![
+        crate::ui::avatar(name, app.composer_image(name), 72.0),
+        column![
+            crumbs,
+            button(text("Change image").size(theme::SMALL))
+                .padding(Padding::ZERO)
+                .style(theme::btn_text(k.muted_fg, k.primary))
+                .on_press(Message::Page(Msg::ComposerImage(super::composer_image::Msg::Open(name.to_string())))),
+        ]
+        .spacing(4),
+    ]
+    .spacing(16)
+    .align_y(Alignment::Center)
+    .into()
+}
+
+/// The album's credits: composers (prominent, with the first one's small
+/// photo), then album artists (small, muted; left out when there are none or
+/// they're the composers again).
+fn credits<'a>(app: &'a Halo, c: &'a AlbumCredits) -> Vec<Element<'a, Message>> {
     let k = theme::t();
     let composers = credit_line(AlbumCredits::line(&c.composers), theme::BODY, theme::SEMIBOLD, k.foreground, |n| {
         TracksQuery { composer: Some(n), ..Default::default() }
+    })
+    .map(|line| match c.composers.first() {
+        Some(first) => row![crate::ui::avatar(first, app.composer_image(first), 22.0), line]
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .into(),
+        None => line,
     });
     let album_artists = credit_line(c.album_artist_line(), theme::SMALL, theme::SANS, k.muted_fg, |n| TracksQuery {
         album_artist: Some(n),
@@ -124,7 +161,7 @@ fn album_header<'a>(app: &'a Halo, tab: crate::route::LibraryTab, label: String)
         _ => None,
     };
     if let Some((_, c)) = app.pages.album_credits.as_ref().filter(|(a, _)| Some(a.as_str()) == album) {
-        let lines = credits(c);
+        let lines = credits(app, c);
         if !lines.is_empty() {
             info = info.push(column(lines).spacing(2));
         }
