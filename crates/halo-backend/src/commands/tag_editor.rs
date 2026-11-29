@@ -126,6 +126,13 @@ pub enum Field {
     /// The file's path (rename). Not a tag and not in `ALL`; its value is the
     /// full path.
     FileName,
+    /// The embedded cover: the front-cover pictures, or if there are none the
+    /// first picture (what Halo's scanner shows). `Value::Pictures`; not in
+    /// `ALL`.
+    Cover,
+    /// The cover Halo shows (`tracks.album_art_path`), changed alongside
+    /// `Cover` so undo restores it exactly. Database only; not in `ALL`.
+    ArtPath,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -192,6 +199,8 @@ impl Field {
             Field::SortAlbumArtist => "Sort album artist",
             Field::SortAlbum => "Sort album",
             Field::FileName => "File name",
+            Field::Cover => "Cover",
+            Field::ArtPath => "Cover in Halo",
         }
     }
 
@@ -211,6 +220,8 @@ pub enum Value {
     Text(Option<String>),
     Number(Option<u32>),
     List(Vec<String>),
+    /// Cover pictures: (image file, ID3 picture type), in tag order.
+    Pictures(Vec<(String, u8)>),
 }
 
 impl Value {
@@ -221,6 +232,8 @@ impl Value {
             Value::Text(v) => v.clone().unwrap_or_default(),
             Value::Number(n) => n.map(|n| n.to_string()).unwrap_or_default(),
             Value::List(items) => split_multi(items, delims).join("; "),
+            Value::Pictures(p) if p.is_empty() => String::new(),
+            Value::Pictures(p) => p.iter().map(|(path, _)| path.as_str()).collect::<Vec<_>>().join("; "),
         }
     }
 }
@@ -257,6 +270,8 @@ pub struct TrackTags {
     pub sort_artist: Option<String>,
     pub sort_album_artist: Option<String>,
     pub sort_album: Option<String>,
+    /// The cover Halo shows for this song (from the database).
+    pub art_path: Option<String>,
 }
 
 impl TrackTags {
@@ -288,6 +303,9 @@ impl TrackTags {
             Field::SortAlbumArtist => Value::Text(self.sort_album_artist.clone()),
             Field::SortAlbum => Value::Text(self.sort_album.clone()),
             Field::FileName => Value::Text(Some(self.file_path.clone())),
+            // The embedded cover isn't read with the tags (see `cover_changes`).
+            Field::Cover => Value::Pictures(Vec::new()),
+            Field::ArtPath => Value::Text(self.art_path.clone()),
         }
     }
 
@@ -331,6 +349,8 @@ impl TrackTags {
             Field::SortAlbumArtist => self.sort_album_artist = text(v),
             Field::SortAlbum => self.sort_album = text(v),
             Field::FileName => self.file_path = text(v).unwrap_or_default(),
+            Field::Cover => {}
+            Field::ArtPath => self.art_path = text(v),
         }
     }
 
@@ -748,6 +768,106 @@ pub fn merge_changes(db: &Mutex<Connection>, field: BrowseField, from: &[String]
     let tracks = load_tracks(db, &ids)?;
     let edit = BulkEdit { ops: vec![(tag_field, Op::Rename(from.to_vec(), to.to_string()))] };
     Ok(plan(&tracks, &edit, &delims))
+}
+
+// ── Cover ─────────────────────────────────────────────────────────────────────
+
+fn mime_of(path: &str) -> lofty::picture::MimeType {
+    use lofty::picture::MimeType;
+    match Path::new(path).extension().and_then(|e| e.to_str()).map(str::to_lowercase).as_deref() {
+        Some("png") => MimeType::Png,
+        Some("gif") => MimeType::Gif,
+        Some("bmp") => MimeType::Bmp,
+        Some("tif" | "tiff") => MimeType::Tiff,
+        _ => MimeType::Jpeg,
+    }
+}
+
+/// Where "the cover" sits among the tag's pictures, and which pictures it
+/// is: every front-cover picture, or else the first picture of any type
+/// (many downloads store the cover as "media" or "other").
+fn cover_slots(pics: &[lofty::picture::Picture]) -> (usize, Vec<usize>) {
+    use lofty::picture::PictureType;
+    let fronts: Vec<usize> = pics.iter().enumerate().filter(|(_, p)| p.pic_type() == PictureType::CoverFront).map(|(i, _)| i).collect();
+    match (fronts.first(), pics.is_empty()) {
+        (Some(&first), _) => (first, fronts),
+        (None, false) => (0, vec![0]),
+        (None, true) => (0, Vec::new()),
+    }
+}
+
+/// Replace the cover pictures (see `cover_slots`) with `new`, in the same
+/// place. Other pictures (back cover, artist photos…) stay where they are.
+fn set_cover(tag: &mut Tag, new: &[(String, u8)]) -> Result<(), String> {
+    use lofty::picture::{Picture, PictureType};
+    let mut pics: Vec<Picture> = tag.pictures().to_vec();
+    let (at, old) = cover_slots(&pics);
+    for i in old.iter().rev() {
+        pics.remove(*i);
+    }
+    let mut insert = Vec::new();
+    for (path, kind) in new {
+        let bytes = std::fs::read(path).map_err(|e| format!("Can't read the cover image: {e}"))?;
+        insert.push(Picture::new_unchecked(PictureType::from_u8(*kind), Some(mime_of(path)), None, bytes));
+    }
+    let at = at.min(pics.len());
+    pics.splice(at..at, insert);
+    while !tag.pictures().is_empty() {
+        tag.remove_picture(0);
+    }
+    for p in pics {
+        tag.push_picture(p);
+    }
+    Ok(())
+}
+
+/// The file's cover pictures (see `cover_slots`), saved in `cache_dir`.
+fn cover_pictures(path: &str, cache_dir: &Path) -> Result<Vec<(String, u8)>, String> {
+    guarded(|| {
+        let tagged = Probe::open(path).and_then(|p| p.read()).map_err(|e| e.to_string())?;
+        let Some(tag) = tagged.primary_tag().or_else(|| tagged.first_tag()) else { return Ok(Vec::new()) };
+        let pics = tag.pictures();
+        let (_, slots) = cover_slots(pics);
+        slots
+            .into_iter()
+            .map(|i| crate::scanner::art::cache_picture(&pics[i], cache_dir).map(|p| (p, pics[i].pic_type().as_u8())))
+            .collect()
+    })
+}
+
+fn cover_changes_in(cache_dir: &Path, tracks: &[TrackTags], new_image: &str) -> Result<Vec<TrackChange>, String> {
+    std::fs::create_dir_all(cache_dir).map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    let front = lofty::picture::PictureType::CoverFront.as_u8();
+    let new = vec![(new_image.to_string(), front)];
+    for t in tracks.iter().filter(|t| t.error.is_none()) {
+        let old = cover_pictures(&t.file_path, cache_dir)?;
+        // Covers are cached by content: the same path means the same image.
+        if old == new {
+            continue;
+        }
+        out.push(TrackChange {
+            track_id: t.id,
+            file_path: t.file_path.clone(),
+            changes: vec![
+                FieldChange { field: Field::Cover, old: Value::Pictures(old), new: Value::Pictures(new.clone()) },
+                FieldChange {
+                    field: Field::ArtPath,
+                    old: Value::Text(t.art_path.clone()),
+                    new: Value::Text(Some(new_image.to_string())),
+                },
+            ],
+        });
+    }
+    Ok(out)
+}
+
+/// The changes that give `tracks` the cover image `new_image` (a file in the
+/// album-art cache, e.g. from `metadata_editor::process_art`). Each file's
+/// current front cover is saved first so undo can put it back.
+pub fn cover_changes(app: &Backend, tracks: &[TrackTags], new_image: &str) -> Result<Vec<TrackChange>, String> {
+    let cache_dir = app.path().app_cache_dir().map_err(|e| e.to_string())?.join("album-art");
+    cover_changes_in(&cache_dir, tracks, new_image)
 }
 
 // ── File names ⇄ tags ─────────────────────────────────────────────────────────
@@ -1200,16 +1320,21 @@ fn read_file_inner(id: i64, file_path: &str) -> TrackTags {
 
 /// Read the tags of `ids` from their files (in the given order).
 pub fn load_tracks(db: &Mutex<Connection>, ids: &[i64]) -> Result<Vec<TrackTags>, String> {
-    let paths: Vec<(i64, String)> = {
+    let paths: Vec<(i64, String, Option<String>)> = {
         let conn = db.lock().map_err(|e| e.to_string())?;
         let mut stmt = conn
-            .prepare("SELECT file_path FROM tracks WHERE id = ?1")
+            .prepare("SELECT file_path, album_art_path FROM tracks WHERE id = ?1")
             .map_err(|e| e.to_string())?;
         ids.iter()
-            .filter_map(|id| stmt.query_row([id], |r| r.get::<_, String>(0)).ok().map(|p| (*id, p)))
+            .filter_map(|id| {
+                stmt.query_row([id], |r| Ok((*id, r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))).ok()
+            })
             .collect()
     };
-    Ok(paths.iter().map(|(id, p)| read_file(*id, p)).collect())
+    Ok(paths
+        .into_iter()
+        .map(|(id, p, art)| TrackTags { art_path: art, ..read_file(id, &p) })
+        .collect())
 }
 
 /// Replace `key` with `items`, in the multi-value form the tag format keeps:
@@ -1315,12 +1440,62 @@ fn write_fields_inner(path: &str, fields: &[(Field, Value)]) -> Result<(), Strin
             (Field::SortArtist, Value::Text(t)) => set_one(tag, ItemKey::TrackArtistSortOrder, t),
             (Field::SortAlbumArtist, Value::Text(t)) => set_one(tag, ItemKey::AlbumArtistSortOrder, t),
             (Field::SortAlbum, Value::Text(t)) => set_one(tag, ItemKey::AlbumTitleSortOrder, t),
+            (Field::Cover, Value::Pictures(p)) => set_cover(tag, p)?,
             _ => return Err(format!("{} got the wrong kind of value", f.label())),
         }
     }
     tagged
         .save_to_path(path, WriteOptions::default())
         .map_err(|e| format!("Failed to save tags: {e}"))
+}
+
+/// Everything the read-only song info view shows: the file's tags plus what
+/// the scan recorded about the file.
+#[derive(Debug, Clone)]
+pub struct SongInfo {
+    pub tags: TrackTags,
+    pub album_art_path: Option<String>,
+    pub format: Option<String>,
+    pub bitrate: Option<i64>,
+    pub sample_rate: Option<i64>,
+    pub file_size: Option<i64>,
+    pub duration_ms: Option<i64>,
+    pub play_count: i64,
+}
+
+pub fn song_info(db: &Mutex<Connection>, track_id: i64) -> Result<SongInfo, String> {
+    let (path, art, format, bitrate, sample_rate, file_size, duration_ms, play_count) = {
+        let conn = db.lock().map_err(|e| e.to_string())?;
+        conn.query_row(
+            "SELECT file_path, album_art_path, file_format, bitrate, sample_rate, file_size, duration_ms,
+                    COALESCE(play_count, 0)
+             FROM tracks WHERE id = ?1",
+            [track_id],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, Option<String>>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                    r.get::<_, Option<i64>>(3)?,
+                    r.get::<_, Option<i64>>(4)?,
+                    r.get::<_, Option<i64>>(5)?,
+                    r.get::<_, Option<i64>>(6)?,
+                    r.get::<_, i64>(7)?,
+                ))
+            },
+        )
+        .map_err(|e| e.to_string())?
+    };
+    Ok(SongInfo {
+        tags: read_file(track_id, &path),
+        album_art_path: art,
+        format,
+        bitrate,
+        sample_rate,
+        file_size,
+        duration_ms,
+        play_count,
+    })
 }
 
 fn upsert_name(conn: &Connection, table: &str, name: &str) -> Result<i64, String> {
@@ -1337,6 +1512,7 @@ pub fn update_db(conn: &Connection, track_id: i64, fields: &[(Field, Value)], de
     for (f, v) in fields {
         let column = match f {
             Field::FileName => Some("file_path"),
+            Field::ArtPath => Some("album_art_path"),
             Field::Title => Some("title"),
             Field::Album => Some("album_name"),
             Field::Year => Some("year"),
@@ -1349,7 +1525,7 @@ pub fn update_db(conn: &Connection, track_id: i64, fields: &[(Field, Value)], de
             match v {
                 Value::Text(t) => conn.execute(&sql, params![track_id, t]).map_err(err)?,
                 Value::Number(n) => conn.execute(&sql, params![track_id, n]).map_err(err)?,
-                Value::List(_) => 0,
+                Value::List(_) | Value::Pictures(_) => 0,
             };
             continue;
         }
@@ -1429,7 +1605,8 @@ pub fn apply_changes(db: &Mutex<Connection>, batch_id: i64, changes: &[TrackChan
 /// Apply `fields` to the file now at `path`: tags first, then a rename
 /// (`Field::FileName` holds the new full path).
 fn change_file(path: &str, fields: &[(Field, Value)]) -> Result<(), String> {
-    let tags: Vec<(Field, Value)> = fields.iter().filter(|(f, _)| *f != Field::FileName).cloned().collect();
+    let tags: Vec<(Field, Value)> =
+        fields.iter().filter(|(f, _)| !matches!(f, Field::FileName | Field::ArtPath)).cloned().collect();
     if !tags.is_empty() {
         write_fields(path, &tags)?;
     }
@@ -1961,6 +2138,82 @@ mod tests {
         let r = write_fields(path.to_str().unwrap(), &[(Field::Mood, Value::Text(Some("x".into())))]);
         assert!(r.is_err());
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn cover_saves_and_undoes() {
+        let path = wav_file("cover");
+        let dir = path.parent().unwrap().to_path_buf();
+        let cache = dir.join("cache");
+        let p = path.to_str().unwrap().to_string();
+        // A "cover" image: any bytes will do for the tag.
+        let img = dir.join("new.png");
+        std::fs::write(&img, b"\x89PNG fake image").unwrap();
+        let img = img.to_string_lossy().into_owned();
+        let conn = Connection::open_in_memory().unwrap();
+        crate::db::migrations::run(&conn).unwrap();
+        conn.execute("INSERT INTO tracks (id, file_path, album_art_path) VALUES (1, ?1, '/old/folder.jpg')", [&p]).unwrap();
+        let db = Mutex::new(conn);
+        let t = load_tracks(&db, &[1]).unwrap().remove(0);
+        assert_eq!(t.art_path.as_deref(), Some("/old/folder.jpg"));
+
+        let changes = cover_changes_in(&cache, std::slice::from_ref(&t), &img).unwrap();
+        assert_eq!(changes[0].changes[0].old, Value::Pictures(vec![])); // no embedded cover yet
+        assert!(apply_changes(&db, 5, &changes).iter().all(|r| r.error.is_none()));
+        let embedded = cover_pictures(&p, &cache).unwrap();
+        assert_eq!(embedded.len(), 1);
+        assert_eq!(embedded[0].1, 3); // front cover
+        assert_eq!(std::fs::read(&embedded[0].0).unwrap(), b"\x89PNG fake image");
+        let embedded = embedded[0].0.clone();
+        let shown: Option<String> = db.lock().unwrap().query_row("SELECT album_art_path FROM tracks WHERE id = 1", [], |r| r.get(0)).unwrap();
+        assert_eq!(shown.as_deref(), Some(img.as_str()));
+        // Same image again: nothing to do.
+        let again = load_tracks(&db, &[1]).unwrap();
+        assert!(cover_changes_in(&cache, &again, &embedded).unwrap().is_empty());
+
+        assert!(undo_batch_in(&db, 5).unwrap().iter().all(|r| r.error.is_none()));
+        assert!(cover_pictures(&p, &cache).unwrap().is_empty());
+        let shown: Option<String> = db.lock().unwrap().query_row("SELECT album_art_path FROM tracks WHERE id = 1", [], |r| r.get(0)).unwrap();
+        assert_eq!(shown.as_deref(), Some("/old/folder.jpg"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn cover_replaces_a_media_typed_picture_in_place_and_undoes_exactly() {
+        use lofty::picture::{MimeType, Picture, PictureType};
+        let path = wav_file("cover-media");
+        let dir = path.parent().unwrap().to_path_buf();
+        let cache = dir.join("cache");
+        let p = path.to_str().unwrap().to_string();
+        // Like many downloads: the cover stored as "media" (6), then a back cover.
+        {
+            let mut tagged = Probe::open(&p).unwrap().read().unwrap();
+            let kind = tagged.primary_tag_type();
+            tagged.insert_tag(Tag::new(kind));
+            let tag = tagged.primary_tag_mut().unwrap();
+            tag.push_picture(Picture::new_unchecked(PictureType::Media, Some(MimeType::Png), None, b"old cover".to_vec()));
+            tag.push_picture(Picture::new_unchecked(PictureType::CoverBack, Some(MimeType::Png), None, b"back".to_vec()));
+            tagged.save_to_path(&p, lofty::config::WriteOptions::default()).unwrap();
+        }
+        let types = |p: &str| -> Vec<(u8, Vec<u8>)> {
+            let t = Probe::open(p).unwrap().read().unwrap();
+            t.primary_tag().unwrap().pictures().iter().map(|x| (x.pic_type().as_u8(), x.data().to_vec())).collect()
+        };
+        let before = types(&p);
+        let img = dir.join("new.png");
+        std::fs::write(&img, b"new cover").unwrap();
+        let conn = Connection::open_in_memory().unwrap();
+        crate::db::migrations::run(&conn).unwrap();
+        conn.execute("INSERT INTO tracks (id, file_path) VALUES (1, ?1)", [&p]).unwrap();
+        let db = Mutex::new(conn);
+        let t = load_tracks(&db, &[1]).unwrap();
+        let changes = cover_changes_in(&cache, &t, img.to_str().unwrap()).unwrap();
+        assert!(apply_changes(&db, 6, &changes).iter().all(|r| r.error.is_none()));
+        // The new front cover took the old one's place; the back cover stayed.
+        assert_eq!(types(&p), vec![(3, b"new cover".to_vec()), (4, b"back".to_vec())]);
+        assert!(undo_batch_in(&db, 6).unwrap().iter().all(|r| r.error.is_none()));
+        assert_eq!(types(&p), before);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// A tiny valid WAV (0.01 s of silence, no tags).

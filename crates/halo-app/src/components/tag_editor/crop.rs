@@ -1,15 +1,16 @@
-//! Metadata editor — crop view: the chosen image fitted into 540×360, a
+//! Tag editor — cover crop view: the chosen image fitted into 540×360, a
 //! 55% black veil outside the crop box, a white/80% box border with eight
 //! 10px handles; drag to move, drag edges/corners to resize (min 30px).
 //! Starts as the largest centred square. "Apply crop" / "Use full image"
-//! run `process_art` (resize + compress) and return to the form.
+//! run `process_art` (resize + compress) and the result becomes the pending
+//! new cover in the edit panel.
 
 use halo_backend::commands::metadata_editor as me;
 use iced::widget::canvas::{self, Frame, Geometry, Path, Stroke};
 use iced::widget::{button, canvas as canvas_widget, center, column, container, image, row, stack, text};
 use iced::{mouse, Alignment, Color, Element, Length, Padding, Point, Rectangle, Renderer, Size, Task, Theme};
 
-use super::{editor, mm, ArtMode, Msg as MMsg};
+use super::{cover_scope, tm, Msg as TMsg, Stage};
 use crate::app::{bg, Halo, Message};
 use crate::theme::{self, a, t};
 use crate::ui::{self, spin, spin_angle, Spinner};
@@ -76,21 +77,21 @@ pub enum Msg {
 }
 
 fn cm(m: Msg) -> Message {
-    mm(MMsg::Crop(m))
+    tm(TMsg::Crop(m))
 }
 
 pub fn update(app: &mut Halo, m: Msg) -> Task<Message> {
     let backend = app.backend.clone();
-    let Some(ed) = editor(app) else { return Task::none() };
+    let st = &mut app.tag_editor;
     match m {
         Msg::Set(r) => {
-            if let Some(c) = ed.crop.as_mut() {
+            if let Some(c) = st.cover.crop.as_mut() {
                 c.crop = r;
             }
             Task::none()
         }
         Msg::Apply | Msg::UseFull => {
-            let Some(c) = ed.crop.as_mut() else { return Task::none() };
+            let Some(c) = st.cover.crop.as_mut() else { return Task::none() };
             if c.processing {
                 return Task::none();
             }
@@ -118,14 +119,13 @@ pub fn update(app: &mut Halo, m: Msg) -> Task<Message> {
         Msg::Processed(r) => {
             match r {
                 Ok(p) => {
-                    if let Some(d) = ed.draft.as_mut() {
-                        d.new_art_path = Some(p);
-                    }
+                    st.cover.new_path = Some(p);
+                    st.cover.scope = cover_scope(st);
                 }
-                Err(e) => ed.error = Some(e),
+                Err(e) => st.error = Some(e),
             }
-            ed.crop = None;
-            ed.mode = ArtMode::Display;
+            st.cover.crop = None;
+            st.stage = Stage::Editing;
             Task::none()
         }
     }

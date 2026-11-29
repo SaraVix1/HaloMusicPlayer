@@ -236,10 +236,11 @@ fn section<'a>(title: &'a str) -> Element<'a, Message> {
         .into()
 }
 
-/// The scrollable list of fields.
-pub fn view(form: &Form) -> Element<'_, Message> {
+/// The scrollable list of fields, under `top` (the Cover section).
+pub fn view<'a>(form: &'a Form, top: Element<'a, Message>) -> Element<'a, Message> {
     let fr = |f| field_row(form, f);
     let fields = column![
+        top,
         fr(Field::Title),
         fr(Field::Artists),
         fr(Field::Album),

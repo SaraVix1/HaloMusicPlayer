@@ -98,6 +98,8 @@ pub enum Route {
     MostPlayed,
     /// `/settings?tab=` (`None` = last visited tab)
     Settings(Option<SettingsTab>),
+    /// Bulk tag editor.
+    TagEditor,
 }
 
 /// The Library tab a song list belongs to: the kind of its filter (an
@@ -164,6 +166,7 @@ impl Route {
                 Section::Playlists
             }
             Route::Settings(_) => Section::Settings,
+            Route::TagEditor => Section::TagEditor,
         }
     }
 
@@ -189,6 +192,7 @@ pub enum Section {
     Home,
     Library,
     Playlists,
+    TagEditor,
     Settings,
 }
 

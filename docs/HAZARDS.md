@@ -116,7 +116,7 @@ The per-user **session** (`lastfm.session_key` / `lastfm.username` in `app_state
 
 **Cause.** `Tag::push` with the same `ItemKey` several times looks right in memory, but when lofty converts the generic tag to ID3v2 on save each item becomes the same text frame, and the last one wins.
 
-**Fix.** Write multi-value fields through `tag_editor::set_items`, which picks the format's own form: one NUL-separated value for ID3v2 / APE (lofty reads it back as separate values), repeated fields for Vorbis comments, one `"; "`-joined value elsewhere (the scanner splits it again). The single-song editor uses it too. `write_read_and_undo_a_real_file` in `tag_editor.rs` covers it with a generated WAV.
+**Fix.** Write multi-value fields through `tag_editor::set_items`, which picks the format's own form: one NUL-separated value for ID3v2 / APE (lofty reads it back as separate values), repeated fields for Vorbis comments, one `"; "`-joined value elsewhere (the scanner splits it again). `write_read_and_undo_a_real_file` in `tag_editor.rs` covers it with a generated WAV.
 
 ---
 
@@ -126,7 +126,7 @@ The per-user **session** (`lastfm.session_key` / `lastfm.username` in `app_state
 
 **Cause.** lofty 0.21 panics on some inputs instead of returning an error (e.g. writing a FLAC whose last metadata block isn't PADDING indexes out of bounds), and `app::bg` treats a panicking background task as fatal.
 
-**Fix.** `tag_editor::read_file` / `write_fields` run lofty inside `guarded` (`catch_unwind`), so a panic becomes that file's error and the batch goes on (`a_lofty_panic_becomes_an_error`). The single-song editor and the scanner don't do this yet. Also: BPM lives under `ItemKey::IntegerBpm` for ID3v2 (TBPM) and MP4 (tmpo) but `ItemKey::Bpm` for Vorbis / APE — `write_fields` picks by tag type.
+**Fix.** `tag_editor::read_file` / `write_fields` run lofty inside `guarded` (`catch_unwind`), so a panic becomes that file's error and the batch goes on (`a_lofty_panic_becomes_an_error`). The scanner doesn't do this yet. Also: BPM lives under `ItemKey::IntegerBpm` for ID3v2 (TBPM) and MP4 (tmpo) but `ItemKey::Bpm` for Vorbis / APE — `write_fields` picks by tag type.
 
 ---
 
@@ -137,6 +137,16 @@ The per-user **session** (`lastfm.session_key` / `lastfm.username` in `app_state
 **Cause.** A rename is stored as a `Field::FileName` change (old / new full path) in `tag_edit_history`. Lyrics files are found by the song's name with `.lrc` (`lyrics.rs`), so they must move with it; and undo must start from the *new* path.
 
 **Fix.** `change_file` writes tag fields to the current path, then `rename_song` renames the song and its `.lrc` (if the target name is free), then `update_db` sets `tracks.file_path`. Undo takes the current path from the change's `new` value. `rename_plan` never overwrites: names that exist, empty names and two songs mapping to one name are skipped with a reason; a letter-case-only rename of the same file is allowed. Files stay in their folder (no "/" in rename patterns).
+
+---
+
+## "The cover" is the front-cover picture — or the first picture of any type
+
+**Symptom.** A new cover is saved but players (and Halo after a rescan) still show the old one; or undo leaves an extra picture behind.
+
+**Cause.** Many downloaded files store the cover as picture type 6 ("media") or 0 ("other"), not 3 ("front cover"), and Halo's scanner simply shows the **first** picture. Adding a front cover next to the old picture leaves the old one first.
+
+**Fix.** `tag_editor::set_cover` replaces the cover slot (`cover_slots`: every front-cover picture, else the first picture) in place, so the new cover is first and other pictures (back cover…) keep their order. The old pictures are cached with their types (`Value::Pictures`) so undo restores them exactly; `Field::ArtPath` restores `tracks.album_art_path` alongside. Covers change only for one song or songs from one album (`cover_scope`). Note when checking MP3s by hand: ID3v2.4 frame sizes are syncsafe integers.
 
 ---
 

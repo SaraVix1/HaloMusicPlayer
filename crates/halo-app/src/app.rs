@@ -113,7 +113,6 @@ pub enum PlayerCmd {
     PlayQueueIndex(i64),
     PlayTracks(Vec<i64>, i64),
     ShufflePlay(Vec<i64>),
-    AddToQueue(i64),
 }
 
 pub struct Halo {
@@ -122,8 +121,6 @@ pub struct Halo {
     pub main_size: Size,
     pub main_visible: bool,
     pub mini_id: Option<window::Id>,
-    /// The tag editor window, while it is open.
-    pub tag_editor_id: Option<window::Id>,
 
     pub theme_pref: String,
     /// Settings → Appearance → "Accent from album art".
@@ -205,7 +202,6 @@ impl Halo {
             main_size: Size::new(1200.0, 750.0),
             main_visible: true,
             mini_id: None,
-            tag_editor_id: None,
             theme_pref,
             fades: crate::fade::Fades::default(),
             accent_from_art: commands::ui::get_pref(ACCENT_PREF.into(), backend.db())
@@ -281,8 +277,6 @@ impl Halo {
     pub fn title(&self, id: window::Id) -> String {
         if Some(id) == self.mini_id {
             "Halo Mini".into()
-        } else if Some(id) == self.tag_editor_id {
-            "Tag editor — Halo".into()
         } else {
             "Halo".into()
         }
@@ -394,9 +388,6 @@ impl Halo {
                 if Some(id) == self.mini_id {
                     return self.restore_main();
                 }
-                if Some(id) == self.tag_editor_id {
-                    return window::close(id);
-                }
                 let behavior = self
                     .backend
                     .db()
@@ -497,7 +488,7 @@ impl Halo {
             BackendEvent::LibraryChanged => {
                 crate::ui::invalidate_art_cache();
                 crate::thumbs::invalidate();
-                Task::batch([pages::on_library_changed(self), tag_editor::on_library_changed(self)])
+                pages::on_library_changed(self)
             }
             BackendEvent::ScanProgress(p) => pages::on_scan_progress(self, p),
             BackendEvent::EqStateChanged(cfg) => pages::on_eq_changed(self, cfg),
@@ -568,7 +559,6 @@ impl Halo {
                 let start = random_index(ids.len());
                 p::set_queue_and_play(b, ids, start as i64)
             }),
-            PlayerCmd::AddToQueue(id) => fire(b, move |b| p::add_to_queue(b, id)),
         }
     }
 
@@ -582,24 +572,6 @@ impl Halo {
                 return self.update(Message::Player(PlayerCmd::TogglePlay));
             }
             return Task::none();
-        }
-        if Some(id) == self.tag_editor_id {
-            return match &key {
-                Key::Named(key::Named::Escape) => match self.tag_editor.stage {
-                    tag_editor::Stage::Preview(_) => self.update(Message::TagEditor(tag_editor::Msg::CancelPreview)),
-                    tag_editor::Stage::Done { .. }
-                    | tag_editor::Stage::Merge(_)
-                    | tag_editor::Stage::Replace(_)
-                    | tag_editor::Stage::Names(_) => {
-                        self.update(Message::TagEditor(tag_editor::Msg::Dismiss))
-                    }
-                    _ => Task::none(),
-                },
-                _ if crate::shortcuts::shortcut(&key, mods) == Some(crate::shortcuts::Shortcut::TogglePlay) => {
-                    self.update(Message::Player(PlayerCmd::TogglePlay))
-                }
-                _ => Task::none(),
-            };
         }
         match &key {
             Key::Character(c) if cmd && c.eq_ignore_ascii_case("k") => {
@@ -667,10 +639,6 @@ impl Halo {
             window::Event::Moved(pos) if Some(id) == self.mini_id => mini::on_moved(self, pos),
             window::Event::Closed if Some(id) == self.mini_id => {
                 self.mini_id = None;
-                Task::none()
-            }
-            window::Event::Closed if Some(id) == self.tag_editor_id => {
-                tag_editor::on_closed(self);
                 Task::none()
             }
             window::Event::Closed if Some(id) == self.main_id => iced::exit(),
@@ -742,9 +710,6 @@ impl Halo {
     pub fn view(&self, id: window::Id) -> Element<'_, Message> {
         if Some(id) == self.mini_id {
             return mini::view(self);
-        }
-        if Some(id) == self.tag_editor_id {
-            return tag_editor::view::view(self, id);
         }
         let main_id = id;
         static FIRST_VIEW: std::sync::Once = std::sync::Once::new();
@@ -873,7 +838,7 @@ pub fn random_index(len: usize) -> usize {
 
 /// Invisible 6px edges/corners on the undecorated main window that start an
 /// OS resize drag (Tauri's undecorated windows were resizable too).
-pub(crate) fn resize_handles<'a>(id: window::Id) -> Element<'a, Message> {
+fn resize_handles<'a>(id: window::Id) -> Element<'a, Message> {
     use window::Direction as D;
     const E: f32 = 6.0;
     let edge = |dir: D, w: Length, h: Length, cursor: mouse::Interaction| -> Element<'a, Message> {

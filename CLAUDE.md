@@ -98,7 +98,7 @@ crates/
         │                       # argv/cwd to the running instance (HAZARDS)
         ├── widgets/            # custom widgets: textline (ellipsis/marquee), surface (hover/click
         │                       # container), popover (anchored overlay), waveform (seek bar)
-        ├── components/         # shell pieces: title_bar, sidebar (Home, Library, Playlists, Search,
+        ├── components/         # shell pieces: title_bar, sidebar (Home, Library, Playlists, Tag editor, Search,
         │                       # Queue; Settings), now_playing (+ sleep timer), fullscreen (full-screen
         │                       # now playing: blurred art, cover, synced lyrics excerpt, transport),
         │                       # queue_panel (≡ "Up next": slide-in, real play order, drag / remove / clear),
@@ -107,7 +107,7 @@ crates/
         │                       # palette (Ctrl+K: multi-word ranked search, Top result, Enter =
         │                       # play now keeping the queue via `player::insert_next`, recent searches),
         │                       # lyrics (panel), mini (mini-player window),
-        │                       # tag_editor/ (bulk tag editor window: browse | songs | edit form,
+        │                       # tag_editor/ (the Tag editor page: browse | songs | edit form + cover,
         │                       # preview → chunked save → undo, name suggestions + merge
         │                       # (library + MusicBrainz); backend commands/tag_editor.rs)
         └── pages/              # ONE FILE PER PAGE / TAB
@@ -125,8 +125,7 @@ crates/
             ├── playlists.rs  playlist_detail.rs  smart_playlist.rs
             ├── settings/       # mod.rs (nav + row helpers) + general, appearance, playback,
             │                   # equalizer, library, advanced, lastfm
-            ├── dialogs.rs      # add-to-playlist + confirm dialogs
-            └── metadata/       # metadata editor: mod.rs, fields.rs, art.rs, crop.rs
+            ├── dialogs.rs      # add-to-playlist, confirm, song info (ⓘ, read-only)
 ```
 
 ### UI ↔ backend
@@ -152,7 +151,6 @@ A 250 ms thread drives: sleep-timer tick, `player::handle_audio_events` (track e
 | Window | Notes |
 |---|---|
 | Main | 1200×750 (min 900×600), undecorated with custom title bar + 6px edge resize handles, `exit_on_close_request: false` — the close button hides to tray or quits per the "Close button" setting. Hidden (never closed) while the mini player is open; its HWND backs Windows SMTC. |
-| Tag editor | 1100×700 (min 820×480), undecorated with its own title bar + resize handles, opened from Library → More ▾ → Tag editor… or Edit Tags… on an album / artist. Closing it just closes it. |
 | Mini | 280×30, opened on demand, transparent (Linux), not resizable, always-on-top (pref, re-applied after map), skip-taskbar on Windows, position saved (300 ms debounce) in `app_state`. Hover controls appear once the pointer moves past the 30px art. |
 
 The tray (Play/Pause, Previous, Next, Show Halo, Mini player, Quit) and the single-instance socket both route through `Message`s.

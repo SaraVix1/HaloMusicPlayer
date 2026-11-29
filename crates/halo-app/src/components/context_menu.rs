@@ -56,8 +56,11 @@ pub enum Item {
     GoToAlbum(String),
     /// (name, it's an album artist)
     GoToArtist(String, bool),
-    EditTags(i64),
-    /// Open the tag editor window on this album / artist.
+    /// The tag editor on this song (id, its album).
+    EditTags(i64, Option<String>),
+    /// The read-only song info view.
+    SongInfo(i64),
+    /// Open the tag editor on this album / artist.
     EditTagsIn(BrowseField, String),
     /// playlist_track id (in the open playlist)
     RemoveFromPlaylist(i64),
@@ -122,7 +125,8 @@ fn items(target: &Target) -> Vec<Option<(Icon, String, Item)>> {
             }
             v.extend(artists.iter().take(MAX_ARTISTS).map(|a| artist(a, false)));
             v.push(None);
-            v.push(Some((Icon::Pencil, "Edit Tags…".into(), Item::EditTags(*id))));
+            v.push(Some((Icon::Info, "Song info".into(), Item::SongInfo(*id))));
+            v.push(Some((Icon::Pencil, "Edit Tags…".into(), Item::EditTags(*id, album.clone()))));
             if let Some(pt) = playlist {
                 v.push(Some((Icon::X, "Remove from Playlist".into(), Item::RemoveFromPlaylist(*pt))));
             }
@@ -252,8 +256,9 @@ fn run(app: &mut Halo, target: Target, item: Item) -> Task<Message> {
         } else {
             TracksQuery { artist: Some(name), ..TracksQuery::default() }
         }))),
-        Item::EditTags(id) => app.update(Message::Page(crate::pages::Msg::EditMetadata(id))),
-        Item::EditTagsIn(field, name) => crate::components::tag_editor::open(app, Some((field, name))),
+        Item::EditTags(id, album) => crate::components::tag_editor::open_song(app, id, album),
+        Item::SongInfo(id) => app.update(Message::Page(crate::pages::Msg::ShowInfo(id))),
+        Item::EditTagsIn(field, name) => crate::components::tag_editor::open(app, Some((field, name)), None),
         Item::RemoveFromPlaylist(pt) => app.update(Message::Page(crate::pages::Msg::PlaylistDetail(
             crate::pages::playlist_detail::DMsg::Remove(pt),
         ))),
@@ -347,7 +352,7 @@ mod tests {
             labels(&song),
             [
                 "Play", "Play Next", "Add to Queue", "Add to Playlist…", "—", "Go to Album", "Go to A", "Go to B",
-                "Go to C", "—", "Edit Tags…", "Remove from Playlist"
+                "Go to C", "—", "Song info", "Edit Tags…", "Remove from Playlist"
             ]
         );
         // Album without artists: no dangling separator.

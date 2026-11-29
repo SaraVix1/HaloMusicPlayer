@@ -290,8 +290,26 @@ pub fn view(app: &Halo) -> Element<'_, Message> {
         .padding(0)
         .style(theme::btn_bare)
         .on_press_maybe(has_track.then(crate::components::fullscreen::open_message));
+    // Right-click: the same menu as a song row, for the current song.
+    // No tooltip while a right-click menu is open (it would cover the menu).
+    let cover: Element<'_, Message> = if crate::components::context_menu::is_open(app) {
+        cover.into()
+    } else {
+        tip(cover, "Full-screen player", Position::Top)
+    };
+    let cover: Element<'_, Message> = match track {
+        Some(t) => iced::widget::mouse_area(cover)
+            .on_right_press(crate::components::context_menu::opener(crate::components::context_menu::Target::Track {
+                id: t.track_id,
+                album: t.album_name.clone(),
+                artists: t.artists.clone(),
+                playlist: None,
+            }))
+            .into(),
+        None => cover,
+    };
     let info = row![
-        tip(cover, "Full-screen player", Position::Top),
+        cover,
         column![line1, line2].spacing(2).width(Length::Fill),
     ]
     .spacing(12)

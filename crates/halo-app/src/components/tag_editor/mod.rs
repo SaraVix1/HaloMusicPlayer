@@ -1,16 +1,18 @@
-//! Tag editor window: bulk-edit tags across many songs.
+//! Tag editor page (sidebar → Tag editor): bulk-edit tags across many songs.
 //!
 //! - `mod.rs`  — state, messages, opening / closing the window, loading,
 //!   selection, preview → chunked save → undo
 //! - `form.rs` — the edit panel (one row per field, "(keep)" for mixed values,
 //!   Replace / Add / Remove for multi-name fields)
-//! - `view.rs` — the window: title bar, names | songs | edit panels, preview
-//!   and progress overlays
+//! - `view.rs` — the page: names | songs | edit panels, and its dialogs
+//!   (drawn in the main window's dialog layer)
 //!
 //! Nothing is written until the preview is confirmed. Files are written in
 //! chunks off the UI thread; each batch can be undone (backend
 //! `tag_editor::undo_batch`). The window reloads on `LibraryChanged`.
 
+pub mod cover;
+pub mod crop;
 pub mod form;
 pub mod view;
 
@@ -21,9 +23,10 @@ use halo_backend::commands::tag_editor::{
     OnlineArtist, TrackChange, TrackTags, WriteResult,
 };
 use iced::keyboard::{self, Modifiers};
-use iced::{event, window, Size, Subscription, Task};
+use iced::{event, Subscription, Task};
 
 use crate::app::{bg, Halo, Message};
+use crate::route::Route;
 
 pub use form::Form;
 
@@ -123,6 +126,8 @@ pub enum Stage {
     Merge(MergeDraft),
     Replace(ReplaceDraft),
     Names(NamesDraft),
+    /// A cover dialog (web address, online search, crop).
+    Cover(cover::Mode),
     /// The exact changes, waiting for "Save".
     Preview(Vec<TrackChange>),
     Saving {
@@ -161,6 +166,11 @@ pub struct State {
     pub suggest: Option<Suggest>,
     /// After a merge, pick the kept spelling once the names reload.
     after_pick: Option<String>,
+    /// Select only this song once the songs load ("Edit Tags…" on a song).
+    pending_select: Option<i64>,
+    /// Scroll the names and songs lists to the top on the next load.
+    pub scroll_top: bool,
+    pub cover: cover::Cover,
 }
 
 impl Default for State {
@@ -184,18 +194,16 @@ impl Default for State {
             error: None,
             suggest: None,
             after_pick: None,
+            pending_select: None,
+            scroll_top: false,
+            cover: cover::Cover::default(),
         }
     }
 }
 
 #[derive(Debug, Clone)]
 pub enum Msg {
-    Opened,
-    Close,
-    Minimize,
-    ToggleMaximize,
     Mods(Modifiers),
-    SelectAllKey(window::Id),
 
     Field(BrowseField),
     NameFilter(String),
@@ -240,6 +248,11 @@ pub enum Msg {
     /// Append a placeholder to the pattern.
     NamesInsert(&'static str),
     ConfirmNames,
+
+    Cover(cover::Msg),
+    Crop(crop::Msg),
+    /// The form's changes plus the per-file cover changes.
+    CoverPlanned(Vec<TrackChange>, Result<Vec<TrackChange>, String>),
 }
 
 fn tm(m: Msg) -> Message {
@@ -247,56 +260,76 @@ fn tm(m: Msg) -> Message {
 }
 
 pub fn is_open(app: &Halo) -> bool {
-    app.tag_editor_id.is_some()
+    matches!(app.route(), Route::TagEditor)
 }
 
-fn settings() -> window::Settings {
-    window::Settings {
-        size: Size::new(1100.0, 700.0),
-        min_size: Some(Size::new(820.0, 480.0)),
-        decorations: false,
-        exit_on_close_request: false,
-        icon: crate::app_icon(),
-        #[cfg(target_os = "linux")]
-        platform_specific: window::settings::PlatformSpecific {
-            application_id: halo_backend::APP_IDENTIFIER.into(),
-            ..Default::default()
-        },
-        #[cfg(windows)]
-        platform_specific: window::settings::PlatformSpecific {
-            undecorated_shadow: true,
-            ..Default::default()
-        },
-        ..window::Settings::default()
-    }
-}
-
-/// Open the window (or bring it forward), optionally browsing straight to
-/// `filter` — e.g. "Edit Tags…" on an album or artist.
-pub fn open(app: &mut Halo, filter: Option<(BrowseField, String)>) -> Task<Message> {
-    let focus = match app.tag_editor_id {
-        Some(id) => window::gain_focus(id),
-        None => {
-            app.tag_editor = State::default();
-            let (id, task) = window::open(settings());
-            app.tag_editor_id = Some(id);
-            task.map(|_| tm(Msg::Opened))
-        }
-    };
+/// Show the tag editor page, optionally browsing straight to `filter` (e.g.
+/// "Edit Tags…" on an album or artist) and selecting just the song `select`.
+pub fn open(app: &mut Halo, filter: Option<(BrowseField, String)>, select: Option<i64>) -> Task<Message> {
     let st = &mut app.tag_editor;
     if let Some((field, name)) = filter {
+        if st.field != field {
+            st.names.clear();
+        }
         st.field = field;
         st.picked = BTreeSet::from([name]);
         st.selected.clear();
+        st.name_filter.clear();
     }
-    // The songs load once the names have (`Msg::Names`).
-    Task::batch([focus, load_names(app), load_last_batch(app)])
+    st.pending_select = select;
+    st.scroll_top = true;
+    if matches!(app.route(), Route::TagEditor) {
+        // Already showing: just reload for the new filter.
+        on_enter(app)
+    } else {
+        app.update(Message::Navigate(Route::TagEditor))
+    }
 }
 
-/// The window was closed (by us or the OS).
-pub fn on_closed(app: &mut Halo) {
-    app.tag_editor_id = None;
-    app.tag_editor = State::default();
+/// The tag editor on one song: its album (or "no album"), that song selected.
+pub fn open_song(app: &mut Halo, track_id: i64, album: Option<String>) -> Task<Message> {
+    let album = album.map(|a| a.trim().to_string()).unwrap_or_default();
+    open(app, Some((BrowseField::Album, album)), Some(track_id))
+}
+
+/// Ctrl+Enter on the tag editor page: preview the changes.
+pub fn on_ctrl_enter(app: &mut Halo) -> Task<Message> {
+    if is_open(app) && matches!(app.tag_editor.stage, Stage::Editing) {
+        update(app, Msg::Preview)
+    } else {
+        Task::none()
+    }
+}
+
+/// A tag editor dialog is open (on the tag editor page).
+pub fn has_dialog(app: &Halo) -> bool {
+    is_open(app) && !matches!(app.tag_editor.stage, Stage::Editing)
+}
+
+/// Escape closes the open dialog, except while files are being written.
+pub fn on_escape(app: &mut Halo) -> bool {
+    if !is_open(app) {
+        return false;
+    }
+    let st = &mut app.tag_editor;
+    match st.stage {
+        Stage::Editing | Stage::Saving { .. } | Stage::Undoing => false,
+        Stage::Cover(cover::Mode::Crop) if st.cover.crop.as_ref().is_some_and(|c| c.processing) => false,
+        _ => {
+            st.stage = Stage::Editing;
+            st.after_pick = None;
+            true
+        }
+    }
+}
+
+/// The page is shown (or the library changed while it is): (re)load the
+/// names; the songs follow once they have (`Msg::Names`).
+pub fn on_enter(app: &mut Halo) -> Task<Message> {
+    if matches!(app.tag_editor.stage, Stage::Saving { .. } | Stage::Undoing) {
+        return Task::none();
+    }
+    Task::batch([load_names(app), load_last_batch(app)])
 }
 
 fn load_names(app: &mut Halo) -> Task<Message> {
@@ -346,13 +379,30 @@ fn load_last_batch(app: &Halo) -> Task<Message> {
     )
 }
 
-/// Library changed (our own save / undo, or a scan): reload, keeping the
-/// picked names and the selected songs.
-pub fn on_library_changed(app: &mut Halo) -> Task<Message> {
-    if !is_open(app) || matches!(app.tag_editor.stage, Stage::Saving { .. } | Stage::Undoing) {
-        return Task::none();
-    }
-    Task::batch([load_names(app), load_last_batch(app)])
+/// Indices of the names the filter shows. Matches ignore case, dots, spaces
+/// and accents: "ar rahman" finds "A. R. Rahman".
+pub fn visible_names(st: &State) -> Vec<usize> {
+    let needle = st.name_filter.trim().to_lowercase();
+    let key = te::name_key(&needle);
+    st.names
+        .iter()
+        .enumerate()
+        .filter(|(_, n)| {
+            needle.is_empty()
+                || n.name.to_lowercase().contains(&needle)
+                || (!key.is_empty() && te::name_key(&n.name).contains(&key))
+        })
+        .map(|(i, _)| i)
+        .collect()
+}
+
+/// Scroll a list back to the top (and forget its old position).
+fn scroll_top(app: &mut Halo, key: &str) -> Task<Message> {
+    // A list that never scrolled is already at the top (and its viewport
+    // isn't known yet: recording 0 would make it draw almost no rows).
+    let Some(viewport) = app.pages.scroll.viewport(key) else { return Task::none() };
+    app.pages.scroll.set(key.to_string(), 0.0, viewport);
+    app.pages.scroll.restore(key)
 }
 
 /// The selected songs, in list order.
@@ -363,22 +413,57 @@ pub fn selection(st: &State) -> Vec<&TrackTags> {
 fn sync_form(st: &mut State) {
     let sel: Vec<TrackTags> = selection(st).into_iter().cloned().collect();
     st.form.sync(&sel, &st.delims);
+    // A new cover belongs to the song / album it was chosen for.
+    if st.cover.scope.is_some() && st.cover.scope != cover_scope(st) {
+        st.cover.new_path = None;
+        st.cover.scope = None;
+    }
+}
+
+/// Covers can change for one song, or for songs that are all from one album:
+/// the key of that song / album, or `None`.
+pub fn cover_scope(st: &State) -> Option<String> {
+    let sel = selection(st);
+    match sel.as_slice() {
+        [] => None,
+        [one] => Some(format!("song:{}", one.id)),
+        [first, rest @ ..] => {
+            let album = |t: &TrackTags| t.album.as_deref().map(str::trim).unwrap_or("").to_lowercase();
+            let a = album(first);
+            (!a.is_empty() && rest.iter().all(|t| album(t) == a)).then(|| format!("album:{a}"))
+        }
+    }
+}
+
+/// How the cover's target reads in the panel: “Song” / the album “X”.
+pub fn cover_label(st: &State) -> Option<String> {
+    cover_scope(st)?;
+    let sel = selection(st);
+    Some(match sel.as_slice() {
+        [one] => format!("“{}”", one.title.clone().filter(|s| !s.is_empty()).unwrap_or_else(|| one.file_name().to_string())),
+        [first, ..] => format!("the album “{}”", first.album.clone().unwrap_or_default().trim()),
+        [] => String::new(),
+    })
+}
+
+/// Put the cover changes into the form's plan (one entry per file).
+fn merge_changes(mut plan: Vec<TrackChange>, extra: Vec<TrackChange>) -> Vec<TrackChange> {
+    for c in extra {
+        match plan.iter_mut().find(|p| p.track_id == c.track_id) {
+            Some(p) => p.changes.extend(c.changes),
+            None => plan.push(c),
+        }
+    }
+    plan
 }
 
 pub fn update(app: &mut Halo, m: Msg) -> Task<Message> {
-    let id = app.tag_editor_id;
     let st = &mut app.tag_editor;
     match m {
-        Msg::Opened => Task::none(),
-        Msg::Close => id.map(window::close).unwrap_or_else(Task::none),
-        Msg::Minimize => id.map(|i| window::minimize(i, true)).unwrap_or_else(Task::none),
-        Msg::ToggleMaximize => id.map(window::toggle_maximize).unwrap_or_else(Task::none),
         Msg::Mods(m) => {
             st.mods = m;
             Task::none()
         }
-        Msg::SelectAllKey(w) if Some(w) == id => update(app, Msg::SelectAll),
-        Msg::SelectAllKey(_) => Task::none(),
 
         Msg::Field(f) => {
             if st.field == f {
@@ -389,11 +474,13 @@ pub fn update(app: &mut Halo, m: Msg) -> Task<Message> {
             st.name_filter.clear();
             st.names.clear();
             st.suggest = None;
-            load_names(app)
+            st.scroll_top = true;
+            Task::batch([load_names(app), scroll_top(app, view::NAMES_KEY)])
         }
         Msg::NameFilter(s) => {
             st.name_filter = s;
-            Task::none()
+            // The matches may sit above the old scroll position.
+            scroll_top(app, view::NAMES_KEY)
         }
         Msg::Names(field, r) => {
             if field != st.field {
@@ -426,8 +513,9 @@ pub fn update(app: &mut Halo, m: Msg) -> Task<Message> {
             } else {
                 st.picked = BTreeSet::from([name]);
             }
-            // A new set of names selects all of its songs.
+            // A new set of names selects all of its songs, from the top.
             st.selected.clear();
+            st.scroll_top = true;
             refresh_suggest(st);
             load_tracks(app)
         }
@@ -448,12 +536,19 @@ pub fn update(app: &mut Halo, m: Msg) -> Task<Message> {
                         .filter(|(_, t)| keep.contains(&t.id))
                         .map(|(i, _)| i)
                         .collect();
+                    let top = std::mem::take(&mut st.scroll_top);
+                    if let Some(id) = st.pending_select.take() {
+                        st.selected = st.tracks.iter().position(|t| t.id == id).into_iter().collect();
+                    }
                     if st.selected.is_empty() {
                         // A fresh pick selects every song, ready to edit.
                         st.selected = (0..st.tracks.len()).collect();
                     }
                     st.anchor = None;
                     sync_form(st);
+                    if top {
+                        return scroll_top(app, view::SONGS_KEY);
+                    }
                 }
                 Err(e) => st.error = Some(e),
             }
@@ -514,9 +609,29 @@ pub fn update(app: &mut Halo, m: Msg) -> Task<Message> {
             };
             let sel: Vec<TrackTags> = selection(st).into_iter().cloned().collect();
             st.error = None;
-            st.stage = Stage::Preview(te::plan(&sel, &edit, &st.delims));
+            let plan = te::plan(&sel, &edit, &st.delims);
+            match cover::pending(st).map(String::from) {
+                // Reading each file's current cover (for undo) takes a moment.
+                Some(new) => bg(
+                    &app.backend,
+                    move |b| te::cover_changes(&b, &sel, &new),
+                    move |r| tm(Msg::CoverPlanned(plan, r)),
+                ),
+                None => {
+                    st.stage = Stage::Preview(plan);
+                    Task::none()
+                }
+            }
+        }
+        Msg::CoverPlanned(plan, r) => {
+            match r {
+                Ok(extra) => st.stage = Stage::Preview(merge_changes(plan, extra)),
+                Err(e) => st.error = Some(e),
+            }
             Task::none()
         }
+        Msg::Cover(m) => cover::update(app, m),
+        Msg::Crop(m) => crop::update(app, m),
         Msg::CancelPreview => {
             st.stage = Stage::Editing;
             st.after_pick = None;
@@ -545,9 +660,11 @@ pub fn update(app: &mut Halo, m: Msg) -> Task<Message> {
                 let ok = changes.len() - failed.len();
                 st.stage = Stage::Done { undo: false, ok, failed };
                 st.form.clear_edits();
+                st.cover.new_path = None;
+                st.cover.scope = None;
             }
             // Our LibraryChanged arrived while saving and was skipped: reload.
-            on_library_changed(app)
+            on_enter(app)
         }
         Msg::Undo => {
             let Some(b) = st.last_batch.clone() else { return Task::none() };
@@ -565,7 +682,7 @@ pub fn update(app: &mut Halo, m: Msg) -> Task<Message> {
                     Stage::Editing
                 }
             };
-            on_library_changed(app)
+            on_enter(app)
         }
         Msg::Dismiss => {
             st.stage = Stage::Editing;
@@ -782,18 +899,47 @@ fn next_chunk(app: &mut Halo) -> Task<Message> {
 }
 
 pub fn subscription(app: &Halo) -> Option<Subscription<Message>> {
-    is_open(app).then(|| {
-        event::listen_with(|e, status, id| match e {
-            iced::Event::Keyboard(keyboard::Event::ModifiersChanged(m)) => Some(tm(Msg::Mods(m))),
-            // Ctrl+A selects every song, unless a text field used it.
-            iced::Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. })
-                if status == event::Status::Ignored
-                    && (modifiers.command() || modifiers.control())
-                    && matches!(&key, keyboard::Key::Character(c) if c.eq_ignore_ascii_case("a")) =>
-            {
-                Some(tm(Msg::SelectAllKey(id)))
-            }
-            _ => None,
-        })
-    })
+    if !is_open(app) {
+        return None;
+    }
+    let keys = event::listen_with(|e, status, _| match e {
+        iced::Event::Keyboard(keyboard::Event::ModifiersChanged(m)) => Some(tm(Msg::Mods(m))),
+        // Ctrl+A selects every song, unless a text field used it.
+        iced::Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. })
+            if status == event::Status::Ignored
+                && (modifiers.command() || modifiers.control())
+                && matches!(&key, keyboard::Key::Character(c) if c.eq_ignore_ascii_case("a")) =>
+        {
+            Some(tm(Msg::SelectAll))
+        }
+        _ => None,
+    });
+    // Spinners animate from the clock: redraw while one shows.
+    let spin = cover::busy(&app.tag_editor)
+        .then(|| iced::time::every(std::time::Duration::from_millis(16)).map(|_| Message::Noop));
+    Some(Subscription::batch(std::iter::once(keys).chain(spin)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn name_filter_ignores_dots_spaces_and_case() {
+        let mut st = State {
+            names: ["A. R. Rahman", "Deva", "AR Reihana", ""]
+                .iter()
+                .map(|n| NameCount { name: n.to_string(), count: 1 })
+                .collect(),
+            name_filter: "ar rahman".into(),
+            ..Default::default()
+        };
+        assert_eq!(visible_names(&st), vec![0]);
+        st.name_filter = "a.r.".into();
+        assert_eq!(visible_names(&st), vec![0, 2]);
+        st.name_filter = "  ".into();
+        assert_eq!(visible_names(&st).len(), 4);
+        st.name_filter = "zzz".into();
+        assert!(visible_names(&st).is_empty());
+    }
 }

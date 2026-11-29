@@ -157,8 +157,6 @@ pub enum LMsg {
     OpenTab(LibraryTab),
     SetSort(SortBy),
     SongsView(SongsView),
-    /// More ▾ → Tag editor…: the bulk tag editor window.
-    OpenTagEditor,
 }
 
 pub fn update(app: &mut Halo, msg: LMsg) -> Task<Message> {
@@ -171,10 +169,6 @@ pub fn update(app: &mut Halo, msg: LMsg) -> Task<Message> {
         LMsg::CloseMenu => {
             st.menu = None;
             Task::none()
-        }
-        LMsg::OpenTagEditor => {
-            st.menu = None;
-            crate::components::tag_editor::open(app, None)
         }
         LMsg::OpenTab(tab) => {
             st.menu = None;
@@ -461,18 +455,6 @@ pub fn tabbed<'a>(app: &'a Halo, tab: LibraryTab, body: Element<'a, Message>) ->
                     .on_press(lm(LMsg::OpenTab(tb))),
             );
         }
-        col = col.push(container(crate::ui::hline()).padding(Padding::from([4.0, 8.0])));
-        col = col.push(
-            button(
-                row![icon(Icon::Pencil, 14.0), text("Tag editor…").size(theme::BODY)]
-                    .spacing(8)
-                    .align_y(Alignment::Center),
-            )
-            .width(Length::Fill)
-            .padding(Padding::from([6.0, 12.0]))
-            .style(theme::btn_list_item(false, theme::R_SM))
-            .on_press(lm(LMsg::OpenTagEditor)),
-        );
         menu_box(col)
     });
     tabs = tabs.push(

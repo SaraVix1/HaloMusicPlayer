@@ -364,9 +364,7 @@ fn track_row<'a>(
         blank(),
         container(
             row![
-                action(Icon::ListPlus, 14.0, "Add to queue", Message::Player(PlayerCmd::AddToQueue(id))),
-                action(Icon::Plus, 14.0, "Add to playlist", Message::Page(Msg::AddToPlaylist(vec![id]))),
-                action(Icon::Pencil, 13.0, "Edit metadata", Message::Page(Msg::EditMetadata(id))),
+                action(Icon::Info, 15.0, "Song info", Message::Page(Msg::ShowInfo(id))),
             ]
             .align_y(Alignment::Center),
         )

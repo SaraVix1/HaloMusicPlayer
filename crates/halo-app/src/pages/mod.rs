@@ -24,7 +24,6 @@ pub mod dialogs;
 pub mod folders;
 pub mod home;
 pub mod library;
-pub mod metadata;
 pub mod most_played;
 pub mod playlist_detail;
 pub mod playlists;
@@ -74,7 +73,12 @@ pub enum Msg {
     Library(library::LMsg),
     PlayAll(Vec<i64>),
     AddToPlaylist(Vec<i64>),
-    EditMetadata(i64),
+    /// ⓘ on a song: the read-only song info view.
+    ShowInfo(i64),
+    InfoLoaded(Result<Box<halo_backend::commands::tag_editor::SongInfo>, String>),
+    /// "Edit tags" in the info view: the tag editor on that song (id, album).
+    InfoEditTags(i64, Option<String>),
+    CopyText(String),
 
     LibraryLoaded(library::Loaded),
     PlayAlbum(String),
@@ -90,7 +94,6 @@ pub enum Msg {
     Smart(smart_playlist::SMsg),
     Settings(settings::Msg),
     Dialog(dialogs::DMsg),
-    Meta(metadata::Msg),
 }
 
 pub fn update(app: &mut Halo, msg: Msg) -> Task<Message> {
@@ -150,7 +153,23 @@ pub fn update(app: &mut Halo, msg: Msg) -> Task<Message> {
             })
         }
         Msg::AddToPlaylist(ids) => dialogs::open_add_to_playlist(app, ids),
-        Msg::EditMetadata(id) => metadata::open(app, id),
+        Msg::ShowInfo(id) => crate::app::bg(
+            &app.backend,
+            move |b| halo_backend::commands::tag_editor::song_info(b.db(), id).map(Box::new),
+            |r| Message::Page(Msg::InfoLoaded(r)),
+        ),
+        Msg::InfoLoaded(r) => {
+            match r {
+                Ok(info) => app.pages.dialog = Some(dialogs::Dialog::Info(info)),
+                Err(e) => eprintln!("song info: {e}"),
+            }
+            Task::none()
+        }
+        Msg::InfoEditTags(id, album) => {
+            app.pages.dialog = None;
+            crate::components::tag_editor::open_song(app, id, album)
+        }
+        Msg::CopyText(s) => iced::clipboard::write(s),
 
         Msg::LibraryLoaded(l) => {
             library::on_loaded(app, l);
@@ -171,7 +190,6 @@ pub fn update(app: &mut Halo, msg: Msg) -> Task<Message> {
         Msg::Smart(m) => smart_playlist::update(app, m),
         Msg::Settings(m) => settings::update(app, m),
         Msg::Dialog(m) => dialogs::update(app, m),
-        Msg::Meta(m) => metadata::update(app, m),
     }
 }
 
@@ -244,6 +262,7 @@ pub fn on_enter(app: &mut Halo) -> Task<Message> {
         Route::Playlist(id) => playlist_detail::load(app, *id),
         Route::SmartPlaylist(id) => smart_playlist::load(app, *id),
         Route::Settings(tab) => settings::on_enter(app, tab.unwrap_or_default()),
+        Route::TagEditor => crate::components::tag_editor::on_enter(app),
     };
     Task::batch([load, restore])
 }
@@ -318,11 +337,14 @@ pub fn on_rating_changed(app: &mut Halo, track_id: i64, rating: i64) -> Task<Mes
 
 /// A dialog (add to playlist, confirm, metadata editor) is open.
 pub fn has_dialog(app: &Halo) -> bool {
-    app.pages.dialog.is_some()
+    app.pages.dialog.is_some() || crate::components::tag_editor::has_dialog(app)
 }
 
 pub fn on_escape(app: &mut Halo) -> Task<Message> {
     if dialogs::on_escape(app) {
+        return Task::none();
+    }
+    if crate::components::tag_editor::on_escape(app) {
         return Task::none();
     }
     if app.pages.library.menu.take().is_some() {
@@ -344,7 +366,7 @@ pub fn on_escape(app: &mut Halo) -> Task<Message> {
 }
 
 pub fn on_ctrl_enter(app: &mut Halo) -> Task<Message> {
-    metadata::on_ctrl_enter(app)
+    crate::components::tag_editor::on_ctrl_enter(app)
 }
 
 pub fn subscription(app: &Halo) -> Option<Subscription<Message>> {
@@ -357,9 +379,6 @@ pub fn subscription(app: &Halo) -> Option<Subscription<Message>> {
             _ => None,
         }));
     }
-    if metadata::busy(app) {
-        subs.push(iced::time::every(std::time::Duration::from_millis(16)).map(|_| Message::Noop));
-    }
     if let Some(s) = settings::subscription(app) {
         subs.push(s);
     }
@@ -367,7 +386,10 @@ pub fn subscription(app: &Halo) -> Option<Subscription<Message>> {
 }
 
 pub fn overlay(app: &Halo) -> Option<Element<'_, Message>> {
-    dialogs::view(app)
+    dialogs::view(app).or_else(|| match app.route() {
+        Route::TagEditor => crate::components::tag_editor::view::overlay(app),
+        _ => None,
+    })
 }
 
 pub fn view(app: &Halo) -> Element<'_, Message> {
@@ -392,5 +414,6 @@ pub fn view(app: &Halo) -> Element<'_, Message> {
         Route::Playlist(_) => playlist_detail::view(app),
         Route::SmartPlaylist(_) => smart_playlist::view(app),
         Route::Settings(tab) => settings::view(app, tab.unwrap_or_default()),
+        Route::TagEditor => crate::components::tag_editor::view::page(app),
     }
 }

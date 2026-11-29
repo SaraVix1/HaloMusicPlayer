@@ -2,8 +2,8 @@
 //! the preview / progress / result dialogs on top.
 
 use halo_backend::commands::tag_editor::{BrowseField, Field, FieldChange, TrackChange, WriteResult, PLACEHOLDERS};
-use iced::widget::{button, column, container, mouse_area, pick_list, row, scrollable, stack, text, text_input};
-use iced::{window, Alignment, Element, Length, Padding};
+use iced::widget::{button, column, container, pick_list, row, scrollable, stack, text, text_input};
+use iced::{Alignment, Element, Length, Padding};
 
 use super::{alias_matches, form, tm, MergeDraft, Msg, NameMode, NamesDraft, Online, ReplaceDraft, ReplaceIn, Stage, State};
 use crate::app::{Halo, Message};
@@ -16,40 +16,10 @@ use crate::widgets::surface::surface;
 const NAME_ROW: f32 = 32.0;
 const SONG_ROW: f32 = 40.0;
 const YEAR_W: f32 = 40.0;
-const NAMES_KEY: &str = "tag-editor-names";
-const SONGS_KEY: &str = "tag-editor-songs";
+pub(super) const NAMES_KEY: &str = "tag-editor-names";
+pub(super) const SONGS_KEY: &str = "tag-editor-songs";
 /// The preview lists at most this many files (the rest are summarised).
 const PREVIEW_MAX: usize = 300;
-
-fn title_bar(id: window::Id) -> Element<'static, Message> {
-    let ctl = |i: Icon, size: f32, msg: Msg, close: bool| {
-        button(icon_box(i, size, 44.0, 32.0))
-            .padding(0)
-            .style(move |th, st| if close { theme::btn_close(th, st) } else { theme::btn_muted_square(0.0)(th, st) })
-            .on_press(tm(msg))
-    };
-    let drag = mouse_area(
-        container(text("Tag editor").size(theme::BODY).font(theme::SEMIBOLD))
-            .padding(Padding::from([0.0, 16.0]))
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .align_y(Alignment::Center),
-    )
-    .on_press(Message::DragWindow(id))
-    .on_double_click(tm(Msg::ToggleMaximize));
-    container(
-        row![
-            drag,
-            ctl(Icon::Minus, 14.0, Msg::Minimize, false),
-            ctl(Icon::Square, 11.0, Msg::ToggleMaximize, false),
-            ctl(Icon::X, 14.0, Msg::Close, true),
-        ]
-        .height(32)
-        .align_y(Alignment::Center),
-    )
-    .style(theme::frame)
-    .into()
-}
 
 fn empty_label(field: BrowseField) -> &'static str {
     match field {
@@ -90,14 +60,7 @@ fn names_panel<'a>(app: &'a Halo, st: &'a State) -> Element<'a, Message> {
         .padding(Padding::from([4.0, 8.0]))
         .style(theme::input_muted);
 
-    let needle = st.name_filter.trim().to_lowercase();
-    let visible: Vec<usize> = st
-        .names
-        .iter()
-        .enumerate()
-        .filter(|(_, n)| needle.is_empty() || n.name.to_lowercase().contains(&needle))
-        .map(|(i, _)| i)
-        .collect();
+    let visible = super::visible_names(st);
     let field = st.field;
     let list: Element<'a, Message> = if st.names_loading && st.names.is_empty() {
         container(ui::muted("Loading…", theme::SMALL)).padding(8).into()
@@ -127,10 +90,9 @@ fn names_panel<'a>(app: &'a Halo, st: &'a State) -> Element<'a, Message> {
         })
     };
     let hint = ui::muted("Ctrl-click to pick several.", theme::SMALL);
-    container(column![picker, filter, list, hint].spacing(8).padding(Padding::from([12.0, 12.0])))
-        .width(260)
+    container(column![picker, filter, list, hint].spacing(8).padding(Padding::from([8.0, 8.0])))
+        .width(250)
         .height(Length::Fill)
-        .style(theme::frame)
         .into()
 }
 
@@ -238,7 +200,6 @@ fn songs_panel<'a>(app: &'a Halo, st: &'a State) -> Element<'a, Message> {
 }
 
 fn edit_panel(st: &State) -> Element<'_, Message> {
-    let k = t();
     let dirty = st.form.dirty_count();
     let sel = st.selected.len();
     let title = if sel == 0 {
@@ -278,6 +239,8 @@ fn edit_panel(st: &State) -> Element<'_, Message> {
             .into(),
         None => iced::widget::space().into(),
     };
+    let cover = super::cover::pending(st).is_some();
+    let dirty = dirty + usize::from(cover);
     let preview_label = match dirty {
         0 => "Preview changes".to_string(),
         n => format!("Preview changes ({n})"),
@@ -299,7 +262,7 @@ fn edit_panel(st: &State) -> Element<'_, Message> {
             .height(Length::Fill)
             .into()
     } else {
-        form::view(&st.form)
+        form::view(&st.form, super::cover::section(st))
     };
     container(
         column![
@@ -312,10 +275,7 @@ fn edit_panel(st: &State) -> Element<'_, Message> {
     )
     .width(340)
     .height(Length::Fill)
-    .style(move |_| iced::widget::container::Style {
-        background: Some(k.sidebar.into()),
-        ..Default::default()
-    })
+    .style(theme::muted_box(0.35, theme::R_LG))
     .into()
 }
 
@@ -432,7 +392,7 @@ fn change_list<'a>(changes: &'a [TrackChange], delims: &'a str) -> Element<'a, M
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| c.file_path.clone());
         let mut file = column![ui::trunc(name, theme::BODY).font(theme::MEDIUM)].spacing(2);
-        for fc in &c.changes {
+        for fc in c.changes.iter().filter(|fc| fc.field != Field::ArtPath) {
             let (old, new) = shown(fc, delims);
             let show = |s: String| if s.is_empty() { "(empty)".to_string() } else { s };
             file = file.push(
@@ -464,10 +424,13 @@ fn shown(fc: &FieldChange, delims: &str) -> (String, String) {
         std::path::Path::new(&s).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or(s)
     };
     let (old, new) = (fc.old.display(delims), fc.new.display(delims));
-    if fc.field == Field::FileName {
-        (base(old), base(new))
-    } else {
-        (old, new)
+    match fc.field {
+        Field::FileName => (base(old), base(new)),
+        Field::Cover => (
+            if old.is_empty() { String::new() } else { "current cover".into() },
+            if new.is_empty() { "no cover".into() } else { "new cover".into() },
+        ),
+        _ => (old, new),
     }
 }
 
@@ -499,6 +462,7 @@ fn dialog(st: &State) -> Option<Element<'_, Message>> {
         Stage::Merge(d) => merge_dialog(st, d),
         Stage::Replace(d) => replace_dialog(st, d),
         Stage::Names(d) => names_dialog(st, d),
+        Stage::Cover(mode) => super::cover::dialog(st, *mode),
         Stage::Preview(changes) if changes.is_empty() => ui::modal(
             "Nothing to change",
             ui::muted("The selected songs already have these values.", theme::BODY),
@@ -795,13 +759,18 @@ fn blocking<'a>(title: &'a str, body: impl Into<Element<'a, Message>>) -> Elemen
     .into()
 }
 
-pub fn view(app: &Halo, id: window::Id) -> Element<'_, Message> {
+/// The page: names | songs | edit panel.
+pub fn page(app: &Halo) -> Element<'_, Message> {
     let st = &app.tag_editor;
-    let body = row![names_panel(app, st), songs_panel(app, st), edit_panel(st)].height(Length::Fill);
-    let shell = column![title_bar(id), body].width(Length::Fill).height(Length::Fill);
-    let mut layers = stack![container(shell).style(theme::page)].width(Length::Fill).height(Length::Fill);
-    if let Some(d) = dialog(st) {
-        layers = layers.push(d);
-    }
-    layers.push(crate::app::resize_handles(id)).into()
+    row![names_panel(app, st), songs_panel(app, st), edit_panel(st)]
+        .spacing(4)
+        .padding(Padding::from([8.0, 8.0]))
+        .height(Length::Fill)
+        .into()
+}
+
+/// The page's dialog (preview, merge, find & replace, …), drawn over the whole
+/// main window like Halo's other dialogs.
+pub fn overlay(app: &Halo) -> Option<Element<'_, Message>> {
+    dialog(&app.tag_editor)
 }

@@ -1,6 +1,6 @@
 //! Modal dialogs owned by pages: Add to playlist (`add-to-playlist-dialog.tsx`)
 //! and a generic confirm dialog (replaces `window.confirm()` and the settings
-//! confirmations). The metadata editor lives in its own module.
+//! confirmations), and the read-only song info view (ⓘ).
 
 use halo_backend::commands::playlists::{self, Playlist};
 use iced::widget::{button, column, container, row, scrollable, text, text_input};
@@ -43,7 +43,8 @@ pub struct Confirm {
 pub enum Dialog {
     AddToPlaylist(AddToPlaylist),
     Confirm(Confirm),
-    Metadata(Box<super::metadata::Editor>),
+    /// Read-only song details (ⓘ).
+    Info(Box<halo_backend::commands::tag_editor::SongInfo>),
 }
 
 #[derive(Debug, Clone)]
@@ -97,7 +98,7 @@ pub fn update(app: &mut Halo, msg: DMsg) -> Task<Message> {
         }
         m => {
             let Some(Dialog::AddToPlaylist(st)) = app.pages.dialog.as_mut() else {
-                return super::metadata::update_dialog_msg(app, m);
+                return Task::none();
             };
             match m {
                 DMsg::PlaylistsLoaded(r) => {
@@ -169,12 +170,6 @@ pub fn on_escape(app: &mut Halo) -> bool {
             st.creating = false;
             true
         }
-        Some(Dialog::Metadata(_)) => {
-            if !super::metadata::on_escape(app) {
-                app.pages.dialog = None;
-            }
-            true
-        }
         Some(_) => {
             app.pages.dialog = None;
             true
@@ -187,7 +182,7 @@ pub fn view(app: &Halo) -> Option<Element<'_, Message>> {
     match app.pages.dialog.as_ref()? {
         Dialog::AddToPlaylist(st) => Some(add_to_playlist(st)),
         Dialog::Confirm(c) => Some(confirm(c)),
-        Dialog::Metadata(ed) => Some(super::metadata::view(app, ed)),
+        Dialog::Info(info) => Some(info_view(info)),
     }
 }
 
@@ -293,4 +288,93 @@ fn confirm(c: &Confirm) -> Element<'_, Message> {
     ]
     .spacing(8);
     modal(&c.title, body, Some(footer.into()), 384.0, dm(DMsg::Close))
+}
+
+// ── Song info (read-only) ─────────────────────────────────────────────────────
+
+/// The ⓘ view: every tag the file has, then the file itself.
+pub fn info_view(info: &halo_backend::commands::tag_editor::SongInfo) -> Element<'_, Message> {
+    use halo_backend::commands::tag_editor::Field;
+    let k = t();
+    let tags = &info.tags;
+    let delims = ",;|:&";
+    let row_of = |label: &str, value: String| -> Element<'_, Message> {
+        row![
+            text(label.to_string()).size(theme::SMALL).color(k.muted_fg).width(120),
+            text(value).size(theme::SMALL).width(Length::Fill),
+        ]
+        .spacing(12)
+        .into()
+    };
+    let mut tag_rows = column![].spacing(6);
+    for f in Field::ALL {
+        let v = tags.get(f).display(delims);
+        if !v.is_empty() {
+            tag_rows = tag_rows.push(row_of(f.label(), v));
+        }
+    }
+    if let Some(e) = &tags.error {
+        tag_rows = tag_rows.push(text(format!("Couldn't read the tags: {e}")).size(theme::SMALL).color(theme::RED_400));
+    }
+    let mut file_rows = column![].spacing(6);
+    if let Some(f) = &info.format {
+        file_rows = file_rows.push(row_of("Format", f.to_uppercase()));
+    }
+    if let Some(ms) = info.duration_ms {
+        file_rows = file_rows.push(row_of("Length", crate::format::duration(Some(ms))));
+    }
+    if let Some(b) = info.bitrate.filter(|b| *b > 0) {
+        file_rows = file_rows.push(row_of("Bitrate", format!("{b} kbps")));
+    }
+    if let Some(r) = info.sample_rate.filter(|r| *r > 0) {
+        file_rows = file_rows.push(row_of("Sample rate", format!("{:.1} kHz", r as f64 / 1000.0)));
+    }
+    if let Some(sz) = info.file_size.filter(|s| *s > 0) {
+        file_rows = file_rows.push(row_of("Size", format!("{:.1} MB", sz as f64 / 1_048_576.0)));
+    }
+    file_rows = file_rows.push(row_of("Plays", info.play_count.to_string()));
+    let path = tags.file_path.clone();
+    file_rows = file_rows.push(
+        row![
+            text("Path").size(theme::SMALL).color(k.muted_fg).width(120),
+            text(path.clone()).size(theme::SMALL).width(Length::Fill),
+            small_button("Copy", false, Some(Message::Page(Msg::CopyText(path)))),
+        ]
+        .spacing(12)
+        .align_y(Alignment::Start),
+    );
+
+    let title = tags.title.clone().filter(|s| !s.is_empty()).unwrap_or_else(|| tags.file_name().to_string());
+    let artists = tags.get(Field::Artists).display(delims);
+    let head = row![
+        ui::art(info.album_art_path.as_deref(), 64.0, theme::R_MD),
+        column![
+            text(title).size(theme::BODY).font(theme::MEDIUM),
+            ui::muted(artists, theme::SMALL),
+            ui::muted(tags.album.clone().unwrap_or_default(), theme::SMALL),
+        ]
+        .spacing(2),
+    ]
+    .spacing(12)
+    .align_y(Alignment::Center);
+    let section = |s: &'static str| text(s).size(theme::SMALL).font(theme::MEDIUM);
+    let body = column![
+        head,
+        scrollable(
+            column![section("Tags"), tag_rows, section("File"), file_rows]
+                .spacing(10)
+                .padding(Padding::ZERO.right(12.0)),
+        )
+        .direction(theme::vscroll())
+        .style(theme::scroll)
+        .height(Length::Fixed(420.0)),
+    ]
+    .spacing(16);
+    let footer = row![
+        iced::widget::space().width(Length::Fill),
+        small_button("Close", false, Some(dm(DMsg::Close))),
+        small_button("Edit tags", true, Some(Message::Page(Msg::InfoEditTags(tags.id, tags.album.clone())))),
+    ]
+    .spacing(8);
+    modal("Song info", body, Some(footer.into()), 560.0, dm(DMsg::Close))
 }
