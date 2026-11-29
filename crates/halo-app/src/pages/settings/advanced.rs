@@ -69,9 +69,9 @@ pub fn update(app: &mut Halo, m: Msg) -> Task<Message> {
 pub fn on_confirm(app: &mut Halo, a: ConfirmAction) -> Task<Message> {
     match a {
         ConfirmAction::ResetStats => bg(&app.backend, |b| stats::reset_all_stats(b.db()), done),
-        ConfirmAction::ClearDatabase => {
-            bg(&app.backend, scan::clear_database, |r| am(Msg::DbCleared(r)))
-        }
+        ConfirmAction::ClearDatabase => bg(&app.backend, scan::clear_database, |r| {
+            am(Msg::DbCleared(r))
+        }),
         ConfirmAction::DeletePlaylist(_) => Task::none(),
     }
 }
@@ -79,24 +79,39 @@ pub fn on_confirm(app: &mut Halo, a: ConfirmAction) -> Task<Message> {
 pub fn view(app: &Halo) -> Element<'_, Message> {
     let scanning = app.pages.settings.library.scanning;
     let enabled = |m: Msg| (!scanning).then(|| am(m));
-    column![
-        section_header("Advanced", "Optional integrations and destructive actions."),
-        super::lastfm::view(app),
-        ui::vspace(32.0),
-        hline(),
+    let mut col = column![section_header(
+        "Advanced",
+        "Optional integrations and destructive actions."
+    )];
+    // Last.fm only when this build carries Halo's API key.
+    if halo_backend::commands::lastfm::is_available() {
+        col = col
+            .push(super::lastfm::view(app))
+            .push(ui::vspace(32.0))
+            .push(hline());
+    }
+    col.push(
         container(
             column![
                 super::label("Destructive actions"),
                 ui::muted("Use with care — these cannot be undone.", theme::SMALL),
                 ui::vspace(12.0),
                 row![
-                    outline_btn(Some(icon(Icon::Eraser, 15.0).into()), "Clear cache", enabled(Msg::ClearCache)),
+                    outline_btn(
+                        Some(icon(Icon::Eraser, 15.0).into()),
+                        "Clear cache",
+                        enabled(Msg::ClearCache)
+                    ),
                     outline_btn(
                         Some(icon(Icon::BarChart2, 15.0).into()),
                         "Reset play statistics",
                         enabled(Msg::AskResetStats)
                     ),
-                    outline_btn(Some(icon(Icon::Trash2, 15.0).into()), "Clear database", enabled(Msg::AskClearDb)),
+                    outline_btn(
+                        Some(icon(Icon::Trash2, 15.0).into()),
+                        "Clear database",
+                        enabled(Msg::AskClearDb)
+                    ),
                 ]
                 .spacing(12)
                 .wrap(),
@@ -104,6 +119,6 @@ pub fn view(app: &Halo) -> Element<'_, Message> {
             .spacing(4),
         )
         .padding(Padding::ZERO.top(24.0)),
-    ]
+    )
     .into()
 }

@@ -96,18 +96,17 @@ Each entry: **symptom → cause → fix**.
 
 ---
 
-## Last.fm app key/secret are persisted; the session only if "Stay signed in" is on
+## Last.fm: the app key is compiled in; the login lasts until Log out
 
-**Symptom.** Scrobbling does nothing and the Settings panel shows the API-key form instead of a Connect button — or, conversely, you expect the saved login to survive a restart and it doesn't.
+**Symptom.** Settings → Advanced has no Last.fm section, or Connect says Last.fm isn't available in this build.
 
-**Cause.** Two different lifetimes, deliberately split in `lastfm.rs`:
-- The **app** credentials (`api_key` / `api_secret`) are entered by the user in Settings → Advanced and **persisted** in `app_state` (`lastfm.api_key` / `lastfm.api_secret`). `LastFmInner::creds()` reads them; until both are set, `lastfm_get_status().configured` is false and the panel shows the credentials form. These survive restarts (entered once by whoever sets up the machine).
-- The per-user **session** (`session_key` / `username`) is **memory-only by default** — `load()` purges `lastfm.session_key` / `lastfm.username` on startup, so each person on a shared machine signs into their own account and the login clears on exit. If the user turns on **"Stay signed in on this computer"** (`lastfm.stay_signed_in = "true"`, `lastfm_set_stay_signed_in`), the session is written on connect (or immediately when toggled on while connected) and restored by `load()`. Turning it off, Disconnect, and changing the API key all delete the stored session.
-- A restored session can go stale (user revoked Halo at last.fm/settings/applications). Last.fm then answers **error 9 (Invalid session key)**; `invalidate_session` clears it in memory + DB so the panel shows disconnected. It only clears if the session is still the one that failed, so a racing re-auth isn't wiped. Queued scrobbles are kept for the next sign-in.
+**Cause.** Halo's Last.fm **app** credentials identify the app, not a person, and are compiled in by `option_env!("HALO_LASTFM_API_KEY")` / `option_env!("HALO_LASTFM_API_SECRET")` in [lastfm.rs](../crates/halo-backend/src/commands/lastfm.rs). Release builds get them from the repository secrets of the same names (`release.yml`, build job `env`). A build without them (CI, a contributor's checkout) has `lastfm::is_available() == false` and the panel is hidden — that's intended, not a bug.
 
-(History: the key was briefly a compiled-in constant, then reverted on user request — they wanted it entered in the Settings screen, not baked into source. The session was memory-only with no opt-in until 2026-10, when "Stay signed in" was added.)
+**Fix.** For a local build with Last.fm, export both variables before `cargo run` / `cargo build` (cargo rebuilds when they change). Never write the key or secret into source or the DB.
 
-**Fix.** Nothing to fix — by design. To enable Last.fm: register an app at last.fm/api/account/create and paste the key + shared secret into the Settings → Advanced form (not into source). `lastfm_set_credentials` persists them and clears any stale session. Keep the session opt-in and default-off — persisting it unconditionally would leak one user's scrobbling onto the next user of a shared machine.
+The per-user **session** (`lastfm.session_key` / `lastfm.username` in `app_state`) is always saved on connect and restored by `LastFmState::load`; only **Log out** deletes it (or `invalidate_session`, when Last.fm answers error 9 because the user revoked Halo at last.fm/settings/applications — it only clears if the session is still the one that failed, so a racing re-auth isn't wiped; queued scrobbles are kept). `load` also removes the rows of the old settings (`lastfm.api_key`, `lastfm.api_secret`, `lastfm.stay_signed_in`) and drops a saved session that was made with a user-entered key, since a session only works with the key that created it.
+
+(History: until v0.1.5 each user typed in an API key + secret, and the session was memory-only unless "Stay signed in on this computer" was ticked — off by default, which is why logins were lost on restart.)
 
 ---
 

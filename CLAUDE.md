@@ -18,6 +18,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ```bash
 cargo run -p halo                 # run the app (debug)
+# Last.fm is off unless HALO_LASTFM_API_KEY / HALO_LASTFM_API_SECRET are set at build time (HAZARDS)
 cargo build --release -p halo     # release binary → target/release/halo
 cargo check --workspace           # check all crates
 cargo test --workspace            # all tests (halo-core, halo-backend, halo app)

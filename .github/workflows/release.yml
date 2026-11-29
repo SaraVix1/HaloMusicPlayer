@@ -199,6 +199,10 @@ jobs:
     env:
       # AppImage tooling is itself an AppImage; containers have no FUSE.
       APPIMAGE_EXTRACT_AND_RUN: 1
+      # Halo's Last.fm app key, compiled in (option_env! in lastfm.rs). Repo
+      # secrets; when unset the build simply has Last.fm switched off.
+      HALO_LASTFM_API_KEY: ${{ secrets.HALO_LASTFM_API_KEY }}
+      HALO_LASTFM_API_SECRET: ${{ secrets.HALO_LASTFM_API_SECRET }}
     steps:
       # Before checkout, so checkout finds git (the image has none).
       - name: Install Linux system dependencies

@@ -55,7 +55,7 @@ pub enum Msg {
 }
 
 fn lastfm_status(b: Backend, track_id: i64) -> (bool, Option<bool>) {
-    let status = commands::lastfm::lastfm_get_status(b.clone(), b.state::<LastFmState>());
+    let status = commands::lastfm::lastfm_get_status(b.state::<LastFmState>());
     if !status.connected {
         return (false, None);
     }
@@ -84,6 +84,21 @@ pub fn on_track(app: &mut Halo, track_id: Option<i64>) -> Task<Message> {
             move |(c, l)| Message::NowPlaying(Msg::LastFm(id, c, l)),
         ),
     ])
+}
+
+/// Re-check the Last.fm connection (and loved state) for the current track,
+/// e.g. after connecting or logging out in Settings.
+pub fn refresh_lastfm(app: &mut Halo) -> Task<Message> {
+    let Some(id) = current_id(app) else {
+        app.now_playing.lfm_connected = false;
+        app.now_playing.loved = None;
+        return Task::none();
+    };
+    bg(
+        &app.backend,
+        move |b| lastfm_status(b, id),
+        move |(c, l)| Message::NowPlaying(Msg::LastFm(id, c, l)),
+    )
 }
 
 fn current_id(app: &Halo) -> Option<i64> {

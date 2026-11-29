@@ -58,8 +58,6 @@ pub enum Message {
     /// Cover thumbnails finished: redraw to show them (`thumbs`).
     ThumbsReady,
     Error(String),
-    /// Several messages handled in order.
-    Batch(Vec<Message>),
     Backend(BackendEvent),
 
     // Navigation
@@ -333,9 +331,6 @@ impl Halo {
             Message::Error(e) => {
                 eprintln!("error: {e}");
                 Task::none()
-            }
-            Message::Batch(msgs) => {
-                Task::batch(msgs.into_iter().map(|m| self.update(m)).collect::<Vec<_>>())
             }
             Message::Backend(ev) => self.on_backend_event(ev),
 

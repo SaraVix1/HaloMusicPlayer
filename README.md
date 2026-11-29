@@ -63,7 +63,7 @@ Mini player — track info, and the controls that appear on hover:
 - Full metadata editor: edit all standard tags, plus album art (extract from file, paste a URL, search MusicBrainz, crop/resize/compress) — writes changes back to the actual file
 
 ### Last.fm
-- Connect your account by signing in through your browser
+- One-click sign-in through your browser; you stay signed in until you log out
 - Now-playing updates and scrobbling (using Last.fm's standard threshold)
 - Love/unlove tracks, synced with your Last.fm account
 - Offline scrobble queue with automatic retry when you're back online
@@ -105,6 +105,8 @@ To publish a test build from any other branch, pick that branch in **Run workflo
 cargo run -p halo
 ```
 
+Last.fm scrobbling is switched off in builds without Halo's Last.fm app key. To enable it in your own build, [register an API account](https://www.last.fm/api/account/create) and set `HALO_LASTFM_API_KEY` and `HALO_LASTFM_API_SECRET` in your environment before building.
+
 ### Build a production binary and installers
 
 ```bash
@@ -127,7 +129,7 @@ It is written to `target/generate-rpm/`.
 1. Launch Halo and open **Settings → Library** to add the folder(s) containing your music.
 2. Halo scans your files and builds your library (Songs, Albums, Artists, etc.).
 3. Optionally enable the folder watcher in Settings so new/changed files are picked up automatically.
-4. Optionally connect Last.fm in **Settings → Advanced** to scrobble what you play.
+4. Optionally click **Connect Last.fm** in **Settings → Advanced** and allow Halo in your browser to scrobble what you play. You stay signed in until you log out.
 5. Use the EQ icon in the now-playing bar, or **Settings → Equalizer**, to tune your sound.
 
 ## Project status
