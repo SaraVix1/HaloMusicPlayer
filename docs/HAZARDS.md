@@ -130,6 +130,16 @@ The per-user **session** (`lastfm.session_key` / `lastfm.username` in `app_state
 
 ---
 
+## Tag editor renames: tags first, then the file; undo goes the other way
+
+**Symptom.** After renaming files in the tag editor, lyrics go missing, or undo can't find the file.
+
+**Cause.** A rename is stored as a `Field::FileName` change (old / new full path) in `tag_edit_history`. Lyrics files are found by the song's name with `.lrc` (`lyrics.rs`), so they must move with it; and undo must start from the *new* path.
+
+**Fix.** `change_file` writes tag fields to the current path, then `rename_song` renames the song and its `.lrc` (if the target name is free), then `update_db` sets `tracks.file_path`. Undo takes the current path from the change's `new` value. `rename_plan` never overwrites: names that exist, empty names and two songs mapping to one name are skipped with a reason; a letter-case-only rename of the same file is allowed. Files stay in their folder (no "/" in rename patterns).
+
+---
+
 ## MusicBrainz: one request per second, with a real User-Agent
 
 **Symptom.** MusicBrainz lookups start failing with HTTP 503, or the client gets blocked.

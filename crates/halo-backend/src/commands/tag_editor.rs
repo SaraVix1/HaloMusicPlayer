@@ -123,6 +123,9 @@ pub enum Field {
     SortArtist,
     SortAlbumArtist,
     SortAlbum,
+    /// The file's path (rename). Not a tag and not in `ALL`; its value is the
+    /// full path.
+    FileName,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -188,6 +191,7 @@ impl Field {
             Field::SortArtist => "Sort artist",
             Field::SortAlbumArtist => "Sort album artist",
             Field::SortAlbum => "Sort album",
+            Field::FileName => "File name",
         }
     }
 
@@ -283,6 +287,7 @@ impl TrackTags {
             Field::SortArtist => Value::Text(self.sort_artist.clone()),
             Field::SortAlbumArtist => Value::Text(self.sort_album_artist.clone()),
             Field::SortAlbum => Value::Text(self.sort_album.clone()),
+            Field::FileName => Value::Text(Some(self.file_path.clone())),
         }
     }
 
@@ -325,6 +330,7 @@ impl TrackTags {
             Field::SortArtist => self.sort_artist = text(v),
             Field::SortAlbumArtist => self.sort_album_artist = text(v),
             Field::SortAlbum => self.sort_album = text(v),
+            Field::FileName => self.file_path = text(v).unwrap_or_default(),
         }
     }
 
@@ -744,6 +750,267 @@ pub fn merge_changes(db: &Mutex<Connection>, field: BrowseField, from: &[String]
     Ok(plan(&tracks, &edit, &delims))
 }
 
+// ── File names ⇄ tags ─────────────────────────────────────────────────────────
+
+/// Placeholders in file-name patterns, and the field each stands for.
+pub const PLACEHOLDERS: [(&str, Option<Field>); 10] = [
+    ("%title%", Some(Field::Title)),
+    ("%artist%", Some(Field::Artists)),
+    ("%album%", Some(Field::Album)),
+    ("%albumartist%", Some(Field::AlbumArtists)),
+    ("%composer%", Some(Field::Composers)),
+    ("%genre%", Some(Field::Genres)),
+    ("%year%", Some(Field::Year)),
+    ("%track%", Some(Field::Track)),
+    ("%disc%", Some(Field::Disc)),
+    // Matches anything, keeps nothing (tags from file names only).
+    ("%ignore%", None),
+];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Tok {
+    Lit(String),
+    /// A placeholder; `None` = %ignore%.
+    Ph(Option<Field>),
+}
+
+fn tokens(pattern: &str) -> Result<Vec<Tok>, String> {
+    let mut out: Vec<Tok> = Vec::new();
+    let mut rest = pattern;
+    while !rest.is_empty() {
+        match rest.find('%') {
+            Some(0) => {
+                let (name, field) = PLACEHOLDERS
+                    .iter()
+                    .find(|(n, _)| rest.to_lowercase().starts_with(n))
+                    .ok_or_else(|| format!("Unknown placeholder at “{}”.", rest.chars().take(14).collect::<String>()))?;
+                if matches!(out.last(), Some(Tok::Ph(_))) {
+                    return Err("Put some text between two placeholders, e.g. “%track% - %title%”.".into());
+                }
+                out.push(Tok::Ph(*field));
+                rest = &rest[name.len()..];
+            }
+            Some(i) => {
+                out.push(Tok::Lit(rest[..i].to_string()));
+                rest = &rest[i..];
+            }
+            None => {
+                out.push(Tok::Lit(rest.to_string()));
+                rest = "";
+            }
+        }
+    }
+    if !out.iter().any(|t| matches!(t, Tok::Ph(_))) {
+        return Err("Use at least one placeholder, e.g. %title%.".into());
+    }
+    Ok(out)
+}
+
+/// Match `s` against the tokens: each placeholder takes the shortest text up
+/// to the next literal (the last one takes the rest). Captures are trimmed.
+fn match_tokens(toks: &[Tok], s: &str) -> Option<Vec<(Option<Field>, String)>> {
+    match toks.split_first() {
+        None => s.is_empty().then(Vec::new),
+        Some((Tok::Lit(l), rest)) => s.strip_prefix(l.as_str()).and_then(|r| match_tokens(rest, r)),
+        Some((Tok::Ph(f), rest)) => {
+            let Some(Tok::Lit(next)) = rest.first() else {
+                let v = s.trim();
+                return (!v.is_empty()).then(|| vec![(*f, v.to_string())]);
+            };
+            for (i, _) in s.match_indices(next.as_str()) {
+                let v = s[..i].trim();
+                if v.is_empty() {
+                    continue;
+                }
+                if let Some(mut more) = match_tokens(rest, &s[i..]) {
+                    more.insert(0, (*f, v.to_string()));
+                    return Some(more);
+                }
+            }
+            None
+        }
+    }
+}
+
+/// The path a pattern is matched against: the file name without extension,
+/// plus as many parent folders as the pattern has "/" ("%album%/%title%").
+fn name_subject(path: &str, pattern: &str) -> String {
+    let p = Path::new(path);
+    let mut parts: Vec<String> = vec![p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()];
+    let mut dir = p.parent();
+    for _ in 0..pattern.matches('/').count() {
+        let Some(d) = dir else { break };
+        parts.insert(0, d.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default());
+        dir = d.parent();
+    }
+    parts.join("/")
+}
+
+/// What a file-name operation would do, plus the files it skips and why.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NamePlan {
+    pub changes: Vec<TrackChange>,
+    /// (file name, reason)
+    pub skipped: Vec<(String, String)>,
+}
+
+/// Fill tags from file names: "01 - Song.mp3" with "%track% - %title%" sets
+/// track 1 and title "Song".
+pub fn tags_from_names(tracks: &[TrackTags], pattern: &str, delims: &str) -> Result<NamePlan, String> {
+    let toks = tokens(pattern.trim())?;
+    let mut plan = NamePlan::default();
+    for t in tracks.iter().filter(|t| t.error.is_none()) {
+        let subject = name_subject(&t.file_path, pattern);
+        let Some(caps) = match_tokens(&toks, &subject) else {
+            plan.skipped.push((t.file_name().to_string(), "doesn't match the pattern".into()));
+            continue;
+        };
+        let mut changes = Vec::new();
+        let mut bad = None;
+        for (f, v) in caps {
+            let Some(f) = f else { continue };
+            let op = match f.kind() {
+                Kind::Text => Op::Set(Value::Text(Some(v))),
+                Kind::List => Op::List(ListOp::Replace(vec![v])),
+                Kind::Number => match v.parse::<u32>() {
+                    Ok(n) => Op::Set(Value::Number(Some(n))),
+                    Err(_) => {
+                        bad = Some(format!("{} “{v}” isn't a number", f.label().to_lowercase()));
+                        break;
+                    }
+                },
+            };
+            let old = t.get(f);
+            if let Some(new) = apply_op(&old, &op, delims) {
+                changes.push(FieldChange { field: f, old, new });
+            }
+        }
+        if let Some(reason) = bad {
+            plan.skipped.push((t.file_name().to_string(), reason));
+        } else if !changes.is_empty() {
+            plan.changes.push(TrackChange { track_id: t.id, file_path: t.file_path.clone(), changes });
+        }
+    }
+    Ok(plan)
+}
+
+/// Characters file systems refuse (Windows is the strictest) → "_".
+fn safe_file_name(s: &str) -> String {
+    let cleaned: String = s
+        .chars()
+        .map(|c| if c.is_control() || r#"/\:*?"<>|"#.contains(c) { '_' } else { c })
+        .collect();
+    let mut name = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    name = name.trim_matches(|c: char| c == '.' || c == ' ').to_string();
+    name.chars().take(180).collect()
+}
+
+/// New file names from tags: "%track% - %title%" → "01 - Song.mp3", in the
+/// same folder, same extension. `exists` says whether a path is taken (the
+/// real file system, or a stand-in in tests).
+pub fn rename_plan(
+    tracks: &[TrackTags],
+    pattern: &str,
+    delims: &str,
+    exists: impl Fn(&Path) -> bool,
+) -> Result<NamePlan, String> {
+    let pattern = pattern.trim();
+    if pattern.contains(['/', '\\']) {
+        return Err("Renaming keeps files in their folder: leave “/” out of the pattern.".into());
+    }
+    let toks = tokens(pattern)?;
+    if toks.contains(&Tok::Ph(None)) {
+        return Err("%ignore% only works for tags from file names.".into());
+    }
+    let mut plan = NamePlan::default();
+    let mut targets: std::collections::HashMap<String, usize> = Default::default();
+    for t in tracks.iter().filter(|t| t.error.is_none()) {
+        let mut name = String::new();
+        let mut missing = None;
+        for tok in &toks {
+            match tok {
+                Tok::Lit(l) => name.push_str(l),
+                Tok::Ph(Some(f)) => {
+                    let v = match (f, t.get(*f)) {
+                        (Field::Track, Value::Number(Some(n))) => format!("{n:02}"),
+                        (_, v) => v.display(delims).replace("; ", ", "),
+                    };
+                    if v.is_empty() {
+                        missing = Some(f.label().to_lowercase());
+                        break;
+                    }
+                    name.push_str(&v);
+                }
+                Tok::Ph(None) => {}
+            }
+        }
+        if let Some(field) = missing {
+            plan.skipped.push((t.file_name().to_string(), format!("no {field}")));
+            continue;
+        }
+        let old = Path::new(&t.file_path);
+        let ext = old.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+        let base = safe_file_name(&name);
+        if base.is_empty() {
+            plan.skipped.push((t.file_name().to_string(), "the new name would be empty".into()));
+            continue;
+        }
+        let new = old.with_file_name(format!("{base}{ext}"));
+        let new_s = new.to_string_lossy().into_owned();
+        if new_s == t.file_path {
+            continue;
+        }
+        // Only the letter case changes: the same file on Windows / macOS.
+        let same_file = new_s.to_lowercase() == t.file_path.to_lowercase();
+        if !same_file && exists(&new) {
+            plan.skipped.push((t.file_name().to_string(), format!("“{base}{ext}” already exists")));
+            continue;
+        }
+        let key = new_s.to_lowercase();
+        if let Some(&i) = targets.get(&key) {
+            // Two songs would get the same name: skip both.
+            let other = plan.changes.remove(i);
+            for v in targets.values_mut() {
+                if *v > i {
+                    *v -= 1;
+                }
+            }
+            targets.remove(&key);
+            let other_name = Path::new(&other.file_path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let why = format!("would also be named “{base}{ext}”");
+            plan.skipped.push((other_name, why.clone()));
+            plan.skipped.push((t.file_name().to_string(), why));
+            continue;
+        }
+        targets.insert(key, plan.changes.len());
+        plan.changes.push(TrackChange {
+            track_id: t.id,
+            file_path: t.file_path.clone(),
+            changes: vec![FieldChange {
+                field: Field::FileName,
+                old: Value::Text(Some(t.file_path.clone())),
+                new: Value::Text(Some(new_s)),
+            }],
+        });
+    }
+    Ok(plan)
+}
+
+/// Rename a song file and its `.lrc` lyrics file, if it has one.
+fn rename_song(from: &str, to: &str) -> Result<(), String> {
+    let (f, t) = (Path::new(from), Path::new(to));
+    let same_file = from.to_lowercase() == to.to_lowercase();
+    if !same_file && t.exists() {
+        return Err(format!("{} already exists", t.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()));
+    }
+    std::fs::rename(f, t).map_err(|e| format!("Couldn't rename: {e}"))?;
+    let (lf, lt) = (f.with_extension("lrc"), t.with_extension("lrc"));
+    if lf.exists() && !lt.exists() {
+        let _ = std::fs::rename(lf, lt);
+    }
+    Ok(())
+}
+
 // ── Online lookup (MusicBrainz) ───────────────────────────────────────────────
 
 /// An artist MusicBrainz knows, with the other spellings it lists.
@@ -1069,6 +1336,7 @@ pub fn update_db(conn: &Connection, track_id: i64, fields: &[(Field, Value)], de
     let err = |e: rusqlite::Error| e.to_string();
     for (f, v) in fields {
         let column = match f {
+            Field::FileName => Some("file_path"),
             Field::Title => Some("title"),
             Field::Album => Some("album_name"),
             Field::Year => Some("year"),
@@ -1137,7 +1405,7 @@ pub fn apply_changes(db: &Mutex<Connection>, batch_id: i64, changes: &[TrackChan
         .iter()
         .map(|c| {
             let fields: Vec<(Field, Value)> = c.changes.iter().map(|fc| (fc.field, fc.new.clone())).collect();
-            let result = write_fields(&c.file_path, &fields).and_then(|()| {
+            let result = change_file(&c.file_path, &fields).and_then(|()| {
                 let conn = db.lock().map_err(|e| e.to_string())?;
                 update_db(&conn, c.track_id, &fields, &delims)?;
                 let json = serde_json::to_string(&c.changes).map_err(|e| e.to_string())?;
@@ -1156,6 +1424,19 @@ pub fn apply_changes(db: &Mutex<Connection>, batch_id: i64, changes: &[TrackChan
             }
         })
         .collect()
+}
+
+/// Apply `fields` to the file now at `path`: tags first, then a rename
+/// (`Field::FileName` holds the new full path).
+fn change_file(path: &str, fields: &[(Field, Value)]) -> Result<(), String> {
+    let tags: Vec<(Field, Value)> = fields.iter().filter(|(f, _)| *f != Field::FileName).cloned().collect();
+    if !tags.is_empty() {
+        write_fields(path, &tags)?;
+    }
+    if let Some((_, Value::Text(Some(to)))) = fields.iter().find(|(f, _)| *f == Field::FileName) {
+        rename_song(path, to)?;
+    }
+    Ok(())
 }
 
 /// How many batches of undo history to keep.
@@ -1227,8 +1508,16 @@ fn undo_batch_in(db: &Mutex<Connection>, batch_id: i64) -> Result<Vec<WriteResul
             let result = serde_json::from_str::<Vec<FieldChange>>(&json)
                 .map_err(|e| e.to_string())
                 .and_then(|changes| {
+                    // A renamed file is now at the new path.
+                    let now = changes
+                        .iter()
+                        .find_map(|c| match (&c.field, &c.new) {
+                            (Field::FileName, Value::Text(Some(p))) => Some(p.clone()),
+                            _ => None,
+                        })
+                        .unwrap_or_else(|| file_path.clone());
                     let fields: Vec<(Field, Value)> = changes.into_iter().map(|c| (c.field, c.old)).collect();
-                    write_fields(&file_path, &fields)?;
+                    change_file(&now, &fields)?;
                     let conn = db.lock().map_err(|e| e.to_string())?;
                     update_db(&conn, track_id, &fields, &delims)?;
                     conn.execute("DELETE FROM tag_edit_history WHERE id = ?1", [row_id])
@@ -1466,6 +1755,111 @@ mod tests {
                 (Field::Artists, Value::List(vec!["Mano".into(), "Swarnalatha".into()])),
             ]
         );
+    }
+
+    fn named(id: i64, path: &str) -> TrackTags {
+        TrackTags { id, file_path: path.into(), ..Default::default() }
+    }
+
+    #[test]
+    fn patterns_are_checked() {
+        assert!(tokens("%title%").is_ok());
+        assert!(tokens("%track%%title%").unwrap_err().contains("between"));
+        assert!(tokens("%nope% - x").unwrap_err().contains("Unknown"));
+        assert!(tokens("just text").unwrap_err().contains("placeholder"));
+        assert_eq!(tokens("%TRACK% - %Title%").unwrap(), vec![Tok::Ph(Some(Field::Track)), Tok::Lit(" - ".into()), Tok::Ph(Some(Field::Title))]);
+    }
+
+    #[test]
+    fn tags_come_from_file_names() {
+        let mut a = named(1, "/m/Bombay/01 - Kannalane - A. R. Rahman.mp3");
+        a.title = Some("Old".into());
+        let b = named(2, "/m/Bombay/Uyire.mp3");
+        let c = named(3, "/m/Bombay/x1 - Bad - y.mp3");
+        let p = tags_from_names(&[a, b, c], "%track% - %title% - %ignore%", D).unwrap();
+        assert_eq!(p.changes.len(), 1);
+        let ch: Vec<(Field, Value)> = p.changes[0].changes.iter().map(|c| (c.field, c.new.clone())).collect();
+        assert_eq!(ch, vec![(Field::Track, Value::Number(Some(1))), (Field::Title, Value::Text(Some("Kannalane".into())))]);
+        assert_eq!(
+            p.skipped,
+            vec![
+                ("Uyire.mp3".to_string(), "doesn't match the pattern".to_string()),
+                ("x1 - Bad - y.mp3".to_string(), "track # “x1” isn't a number".to_string()),
+            ]
+        );
+        // Folders: "%album%/%title%" reads the parent folder too.
+        let p = tags_from_names(&[named(4, "/m/Bombay/Uyire.mp3")], "%album%/%title%", D).unwrap();
+        let ch: Vec<Value> = p.changes[0].changes.iter().map(|c| c.new.clone()).collect();
+        assert_eq!(ch, vec![Value::Text(Some("Bombay".into())), Value::Text(Some("Uyire".into()))]);
+        // Non-greedy: the title stops at the first " - ".
+        let p = tags_from_names(&[named(5, "/m/A - B - C.mp3")], "%artist% - %title%", D).unwrap();
+        assert_eq!(p.changes[0].changes[0].new, Value::List(vec!["A".into()]));
+        assert_eq!(p.changes[0].changes[1].new, Value::Text(Some("B - C".into())));
+    }
+
+    #[test]
+    fn renames_come_from_tags() {
+        let song = |id: i64, path: &str, track: Option<u32>, title: &str| TrackTags {
+            track,
+            title: Some(title.into()),
+            artists: vec!["A. R. Rahman, Hariharan".into()],
+            ..named(id, path)
+        };
+        let tracks = vec![
+            song(1, "/m/x/Kannalane-Enadhu.mp3", Some(1), "Kannalane: Enadhu?"),
+            song(2, "/m/x/Uyire.mp3", None, "Uyire"),
+            song(3, "/m/x/a.mp3", Some(3), "Same"),
+            song(4, "/m/x/b.mp3", Some(3), "Same"),
+            song(5, "/m/x/Taken.mp3", Some(5), "Taken Name"),
+            song(6, "/m/x/05 - taken name.mp3", Some(5), "Taken Name"),
+        ];
+        let exists = |p: &Path| p.to_string_lossy() == "/m/x/05 - Taken Name.mp3";
+        let p = rename_plan(&tracks, "%track% - %title%", D, exists).unwrap();
+        let renames: Vec<(String, Value)> = p.changes.iter().map(|c| (c.file_path.clone(), c.changes[0].new.clone())).collect();
+        assert_eq!(
+            renames,
+            vec![
+                // Illegal characters become "_"; track numbers get two digits.
+                ("/m/x/Kannalane-Enadhu.mp3".into(), Value::Text(Some("/m/x/01 - Kannalane_ Enadhu_.mp3".into()))),
+                // A letter-case-only rename of the same file is fine.
+                ("/m/x/05 - taken name.mp3".into(), Value::Text(Some("/m/x/05 - Taken Name.mp3".into()))),
+            ]
+        );
+        let skipped: Vec<&str> = p.skipped.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(skipped, vec!["Uyire.mp3", "a.mp3", "b.mp3", "Taken.mp3"]);
+        assert_eq!(p.skipped[0].1, "no track #");
+        // Lists read naturally in names.
+        let p = rename_plan(&tracks[..1], "%artist% - %title%", D, |_| false).unwrap();
+        assert_eq!(p.changes[0].changes[0].new, Value::Text(Some("/m/x/A. R. Rahman, Hariharan - Kannalane_ Enadhu_.mp3".into())));
+        assert!(rename_plan(&tracks, "%album%/%title%", D, |_| false).is_err());
+        assert!(rename_plan(&tracks, "%ignore% %title%", D, |_| false).is_err());
+    }
+
+    #[test]
+    fn rename_saves_and_undoes_with_lyrics_file() {
+        let path = wav_file("rename");
+        let dir = path.parent().unwrap().to_path_buf();
+        let p = path.to_str().unwrap().to_string();
+        std::fs::write(path.with_extension("lrc"), "[00:01.00]la").unwrap();
+        let conn = Connection::open_in_memory().unwrap();
+        crate::db::migrations::run(&conn).unwrap();
+        conn.execute("INSERT INTO tracks (id, file_path, title) VALUES (1, ?1, 'T')", [&p]).unwrap();
+        let db = Mutex::new(conn);
+        let t = TrackTags { title: Some("New Name".into()), track: Some(7), ..named(1, &p) };
+        let plan = rename_plan(&[t], "%track% - %title%", D, |q| q.exists()).unwrap();
+        assert!(apply_changes(&db, 9, &plan.changes).iter().all(|r| r.error.is_none()));
+        let new = dir.join("07 - New Name.wav");
+        assert!(new.exists() && !path.exists());
+        assert!(dir.join("07 - New Name.lrc").exists());
+        let in_db: String = db.lock().unwrap().query_row("SELECT file_path FROM tracks WHERE id = 1", [], |r| r.get(0)).unwrap();
+        assert_eq!(in_db, new.to_string_lossy());
+
+        assert!(undo_batch_in(&db, 9).unwrap().iter().all(|r| r.error.is_none()));
+        assert!(path.exists() && !new.exists());
+        assert!(path.with_extension("lrc").exists());
+        let in_db: String = db.lock().unwrap().query_row("SELECT file_path FROM tracks WHERE id = 1", [], |r| r.get(0)).unwrap();
+        assert_eq!(in_db, p);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     const MB_REPLY: &str = r#"{"artists":[

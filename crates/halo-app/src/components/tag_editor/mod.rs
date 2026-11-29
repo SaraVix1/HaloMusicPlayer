@@ -17,8 +17,8 @@ pub mod view;
 use std::collections::BTreeSet;
 
 use halo_backend::commands::tag_editor::{
-    self as te, BatchInfo, BrowseField, BulkEdit, Field, FindReplace, Kind, NameCount, Op, OnlineArtist,
-    TrackChange, TrackTags, WriteResult,
+    self as te, BatchInfo, BrowseField, BulkEdit, Field, FindReplace, Kind, NameCount, NamePlan, Op,
+    OnlineArtist, TrackChange, TrackTags, WriteResult,
 };
 use iced::keyboard::{self, Modifiers};
 use iced::{event, window, Size, Subscription, Task};
@@ -98,11 +98,31 @@ pub struct ReplaceDraft {
     pub result: Vec<TrackChange>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NameMode {
+    /// Fill tags from the file names.
+    TagsFromNames,
+    /// Rename the files from their tags.
+    Rename,
+}
+
+/// The "File names" dialog; `result` is recomputed as you type.
+#[derive(Debug, Clone)]
+pub struct NamesDraft {
+    pub mode: NameMode,
+    pub pattern: String,
+    pub result: Result<NamePlan, String>,
+}
+
+/// Starting pattern for both modes.
+const DEFAULT_PATTERN: &str = "%track% - %title%";
+
 #[derive(Debug, Clone)]
 pub enum Stage {
     Editing,
     Merge(MergeDraft),
     Replace(ReplaceDraft),
+    Names(NamesDraft),
     /// The exact changes, waiting for "Save".
     Preview(Vec<TrackChange>),
     Saving {
@@ -213,6 +233,13 @@ pub enum Msg {
     ReplaceCase(bool),
     ReplaceWord(bool),
     ConfirmReplace,
+
+    OpenNames,
+    NamesMode(NameMode),
+    NamesPattern(String),
+    /// Append a placeholder to the pattern.
+    NamesInsert(&'static str),
+    ConfirmNames,
 }
 
 fn tm(m: Msg) -> Message {
@@ -644,6 +671,35 @@ pub fn update(app: &mut Halo, m: Msg) -> Task<Message> {
             }
             Task::none()
         }
+        Msg::OpenNames => {
+            let result = names_result(st, NameMode::TagsFromNames, DEFAULT_PATTERN);
+            st.error = None;
+            st.stage = Stage::Names(NamesDraft { mode: NameMode::TagsFromNames, pattern: DEFAULT_PATTERN.into(), result });
+            Task::none()
+        }
+        Msg::NamesMode(_) | Msg::NamesPattern(_) | Msg::NamesInsert(_) => {
+            let Stage::Names(d) = &mut st.stage else { return Task::none() };
+            match m {
+                Msg::NamesMode(mode) => d.mode = mode,
+                Msg::NamesPattern(p) => d.pattern = p,
+                Msg::NamesInsert(ph) => d.pattern.push_str(ph),
+                _ => {}
+            }
+            let (mode, pattern) = (d.mode, d.pattern.clone());
+            let result = names_result(st, mode, &pattern);
+            if let Stage::Names(d) = &mut st.stage {
+                d.result = result;
+            }
+            Task::none()
+        }
+        Msg::ConfirmNames => {
+            if let Stage::Names(NamesDraft { result: Ok(plan), .. }) = &st.stage {
+                if !plan.changes.is_empty() {
+                    st.stage = Stage::Preview(plan.changes.clone());
+                }
+            }
+            Task::none()
+        }
         Msg::MergePlanned(r) => {
             match r {
                 Ok(changes) => st.stage = Stage::Preview(changes),
@@ -668,6 +724,15 @@ fn replace_result(st: &State, within: ReplaceIn, fr: &FindReplace) -> Vec<TrackC
     let ops = within.fields().into_iter().map(|f| (f, Op::Replace(fr.clone()))).collect();
     let sel: Vec<TrackTags> = selection(st).into_iter().cloned().collect();
     te::plan(&sel, &BulkEdit { ops }, &st.delims)
+}
+
+/// What the file-name operation would do to the selected songs.
+fn names_result(st: &State, mode: NameMode, pattern: &str) -> Result<NamePlan, String> {
+    let sel: Vec<TrackTags> = selection(st).into_iter().cloned().collect();
+    match mode {
+        NameMode::TagsFromNames => te::tags_from_names(&sel, pattern, &st.delims),
+        NameMode::Rename => te::rename_plan(&sel, pattern, &st.delims, |p| p.exists()),
+    }
 }
 
 /// Suggestions for the picked name, when exactly one is picked in a field

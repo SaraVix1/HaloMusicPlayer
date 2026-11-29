@@ -8,14 +8,6 @@ The one place for what's planned, in flight and next. Keep entries short; when a
 
 ## Pending
 
-### 3. Full metadata editor
-**In progress** on `feat/metadata-window`, in 5 stages: ✅ 1. window, browse by field, multi-select, bulk edit, preview → save → undo · ✅ 2. name suggestions (similar library names + MusicBrainz official spelling / aliases, on request) and merge · ✅ 3. more tag fields (lyricist, conductor, BPM, original date, mood, ISRC, sort names) · ✅ 4. find & replace (one field or every text field, match case / whole words, live result) · 5. tags ↔ file names. The single-song dialog stays.
-- Opens in its own window.
-- Filter by any field: composer, artist, album artist, and more.
-- Select whole groups or all related names and edit them in bulk.
-- Full customization options.
-- All edits are saved into the music files' own tags, not just Halo's database.
-
 ### 4. Album detail page
 - Show the composer name and the album artist name above the song list.
 - The composer is the most prominent.
@@ -80,6 +72,7 @@ The one place for what's planned, in flight and next. Keep entries short; when a
 - **iced port** — Tauri v2 + React → native iced 0.14 (`halo-backend` + `halo-app`, cargo-packager installers + `.rpm`), merged in [PR #9](https://github.com/SaraVix1/HaloMusicPlayer/pull/9), shipping since v0.1.4.
 - **Architecture A–C** — `halo-core` extraction, event-driven audio (sample-clock position, `AudioEvent`s), unified OS media controls (SMTC / MPRIS / macOS).
 - **Features** — equalizer (presets, per-device profiles, stereo expander, dynamic EQ); lyrics (synced LRC + embedded); metadata editor (single track, album-art pipeline); ratings and play / skip stats; smart playlists; sleep timer; mini player; Last.fm scrobbling, now playing and love; command palette; queue panel; drag-and-drop; Home, Recently Played and Most Played views; accent colour from album art; resume on launch; folder watcher; follow the OS output device; persisted Fisher–Yates shuffle.
+- **3. Full metadata editor** (29 Nov) — a separate Tag editor window (Library → More ▾, or Edit Tags… on albums / artists): browse by any field, multi-select, bulk edit with preview and undo, name suggestions (library + MusicBrainz) and merging, extra fields (lyricist, BPM, mood, ISRC, sort names, …), find & replace, tags ⇄ file names. Branch `feat/metadata-window`.
 - **2. Last.fm rework** (29 Nov) — browser-only sign-in with Halo's own app key (compiled in from repo secrets), login saved until Log out.
 - **1. Repo housekeeping** (29 Nov) — one roadmap (this file; the old `docs/plan/` specs removed), README screenshots, open-source credits with licenses.
 - **Recent** — app icon, single instance + "Open with Halo", UI redesign, startup / memory optimization, renderer choice (GPU / Software).

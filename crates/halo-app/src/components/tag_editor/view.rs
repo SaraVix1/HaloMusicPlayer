@@ -1,11 +1,11 @@
 //! The tag editor window: title bar, then Browse (names) | Songs | Edit, with
 //! the preview / progress / result dialogs on top.
 
-use halo_backend::commands::tag_editor::{BrowseField, Field, TrackChange, WriteResult};
+use halo_backend::commands::tag_editor::{BrowseField, Field, FieldChange, TrackChange, WriteResult, PLACEHOLDERS};
 use iced::widget::{button, column, container, mouse_area, pick_list, row, scrollable, stack, text, text_input};
 use iced::{window, Alignment, Element, Length, Padding};
 
-use super::{alias_matches, form, tm, MergeDraft, Msg, Online, ReplaceDraft, ReplaceIn, Stage, State};
+use super::{alias_matches, form, tm, MergeDraft, Msg, NameMode, NamesDraft, Online, ReplaceDraft, ReplaceIn, Stage, State};
 use crate::app::{Halo, Message};
 use crate::icons::Icon;
 use crate::pages::common;
@@ -246,18 +246,24 @@ fn edit_panel(st: &State) -> Element<'_, Message> {
     } else {
         format!("Edit {}", crate::format::plural((sel) as i64, "song", "songs"))
     };
-    let head = row![
-        text(title).size(theme::BODY).font(theme::MEDIUM).width(Length::Fill),
-        button(text("Find & replace").size(theme::SMALL))
+    let action = |label: &'static str, msg: Option<Message>| {
+        button(text(label).size(theme::SMALL))
             .padding(Padding::from([2.0, 8.0]))
             .style(theme::btn_ghost)
-            .on_press_maybe((sel > 0).then(|| tm(Msg::OpenReplace))),
-        button(text("Reset").size(theme::SMALL))
-            .padding(Padding::from([2.0, 8.0]))
-            .style(theme::btn_ghost)
-            .on_press_maybe((dirty > 0).then(|| tm(Msg::Form(form::Msg::ResetAll)))),
+            .on_press_maybe(msg)
+    };
+    let head = column![
+        text(title).size(theme::BODY).font(theme::MEDIUM),
+        row![
+            action("Find & replace", (sel > 0).then(|| tm(Msg::OpenReplace))),
+            action("File names", (sel > 0).then(|| tm(Msg::OpenNames))),
+            iced::widget::space().width(Length::Fill),
+            action("Reset", (dirty > 0).then(|| tm(Msg::Form(form::Msg::ResetAll)))),
+        ]
+        .spacing(2)
+        .align_y(Alignment::Center),
     ]
-    .align_y(Alignment::Center)
+    .spacing(2)
     .padding(Padding::from([0.0, 16.0]));
 
     let mut footer = column![].spacing(8);
@@ -427,8 +433,7 @@ fn change_list<'a>(changes: &'a [TrackChange], delims: &'a str) -> Element<'a, M
             .unwrap_or_else(|| c.file_path.clone());
         let mut file = column![ui::trunc(name, theme::BODY).font(theme::MEDIUM)].spacing(2);
         for fc in &c.changes {
-            let old = fc.old.display(delims);
-            let new = fc.new.display(delims);
+            let (old, new) = shown(fc, delims);
             let show = |s: String| if s.is_empty() { "(empty)".to_string() } else { s };
             file = file.push(
                 row![
@@ -451,6 +456,19 @@ fn change_list<'a>(changes: &'a [TrackChange], delims: &'a str) -> Element<'a, M
         .style(theme::scroll)
         .height(Length::Fixed(380.0))
         .into()
+}
+
+/// A change's old / new values as text; renames show just the file names.
+fn shown(fc: &FieldChange, delims: &str) -> (String, String) {
+    let base = |s: String| {
+        std::path::Path::new(&s).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or(s)
+    };
+    let (old, new) = (fc.old.display(delims), fc.new.display(delims));
+    if fc.field == Field::FileName {
+        (base(old), base(new))
+    } else {
+        (old, new)
+    }
 }
 
 fn failures(failed: &[WriteResult]) -> Element<'_, Message> {
@@ -480,6 +498,7 @@ fn dialog(st: &State) -> Option<Element<'_, Message>> {
         Stage::Editing => return None,
         Stage::Merge(d) => merge_dialog(st, d),
         Stage::Replace(d) => replace_dialog(st, d),
+        Stage::Names(d) => names_dialog(st, d),
         Stage::Preview(changes) if changes.is_empty() => ui::modal(
             "Nothing to change",
             ui::muted("The selected songs already have these values.", theme::BODY),
@@ -665,6 +684,99 @@ fn replace_dialog<'a>(st: &'a State, d: &'a ReplaceDraft) -> Element<'a, Message
     ]
     .spacing(8);
     ui::modal("Find & replace", body, Some(footer.into()), 520.0, tm(Msg::Dismiss))
+}
+
+/// "File names": fill tags from file names, or rename files from tags.
+fn names_dialog<'a>(st: &'a State, d: &'a NamesDraft) -> Element<'a, Message> {
+    let k = t();
+    let mode = |m: NameMode, label: &'static str| {
+        button(text(label).size(theme::SMALL))
+            .padding(Padding::from([3.0, 10.0]))
+            .style(theme::btn_segment(d.mode == m))
+            .on_press(tm(Msg::NamesMode(m)))
+    };
+    let about = match d.mode {
+        NameMode::TagsFromNames => {
+            "Reads each selected song's file name. “01 - Song.mp3” with %track% - %title% sets track 1 and title “Song”. Add folders with /, e.g. %album%/%title%."
+        }
+        NameMode::Rename => {
+            "Renames the selected song files in their own folders, keeping the extension. Their .lrc lyrics files are renamed too."
+        }
+    };
+    let mut chips = row![].spacing(4);
+    for (ph, _) in PLACEHOLDERS.iter().filter(|(p, _)| d.mode == NameMode::TagsFromNames || *p != "%ignore%") {
+        chips = chips.push(
+            button(text(*ph).size(theme::SMALL))
+                .padding(Padding::from([2.0, 8.0]))
+                .style(theme::btn_chip(false, theme::R_FULL))
+                .on_press(tm(Msg::NamesInsert(ph))),
+        );
+    }
+    let n = st.selected.len();
+    let summary: Element<'a, Message> = match &d.result {
+        Err(e) => text(e.as_str()).size(theme::SMALL).color(theme::RED_400).into(),
+        Ok(plan) => {
+            let mut col = column![text(format!(
+                "Changes {} of {}.",
+                plan.changes.len(),
+                crate::format::plural(n as i64, "selected song", "selected songs")
+            ))
+            .size(theme::SMALL)
+            .font(theme::MEDIUM)]
+            .spacing(4);
+            for fc in plan.changes.iter().flat_map(|c| c.changes.iter()).take(4) {
+                let (old, new) = shown(fc, &st.delims);
+                col = col.push(
+                    row![
+                        text(fc.field.label()).size(theme::SMALL).color(k.muted_fg).width(84),
+                        text(if old.is_empty() { "(empty)".into() } else { old }).size(theme::SMALL).color(a(k.foreground, 0.6)),
+                        text("→").size(theme::SMALL).color(k.muted_fg),
+                        text(new).size(theme::SMALL).color(k.primary),
+                    ]
+                    .spacing(8)
+                    .wrap(),
+                );
+            }
+            if !plan.skipped.is_empty() {
+                col = col.push(
+                    text(format!("Skips {}:", crate::format::plural(plan.skipped.len() as i64, "song", "songs")))
+                        .size(theme::SMALL)
+                        .font(theme::MEDIUM)
+                        .color(k.muted_fg),
+                );
+                for (file, why) in plan.skipped.iter().take(3) {
+                    col = col.push(text(format!("{file} — {why}")).size(theme::SMALL).color(k.muted_fg));
+                }
+            }
+            col.into()
+        }
+    };
+    let ready = d.result.as_ref().is_ok_and(|p| !p.changes.is_empty());
+    let body = column![
+        row![mode(NameMode::TagsFromNames, "Tags from file names"), mode(NameMode::Rename, "Rename files")].spacing(4),
+        ui::muted(about, theme::SMALL),
+        text_input("Pattern", &d.pattern)
+            .on_input(|s| tm(Msg::NamesPattern(s)))
+            .on_submit(tm(Msg::ConfirmNames))
+            .size(theme::BODY)
+            .padding(Padding::from([4.0, 8.0]))
+            .style(theme::input_muted),
+        chips.wrap(),
+        container(summary)
+            .padding(Padding::from([8.0, 10.0]))
+            .width(Length::Fill)
+            .height(Length::Fixed(170.0))
+            .clip(true)
+            .style(theme::muted_box(0.35, theme::R_MD)),
+    ]
+    .spacing(12);
+    let footer = row![
+        iced::widget::space().width(Length::Fill),
+        btn("Cancel".into(), theme::btn_outline, Some(tm(Msg::Dismiss))),
+        btn("Preview changes".into(), theme::btn_primary, ready.then(|| tm(Msg::ConfirmNames))),
+    ]
+    .spacing(8);
+    ui::modal("File names", body, Some(footer.into()), 560.0, tm(Msg::Dismiss))
 }
 
 /// A dialog without a close button: work in progress.
