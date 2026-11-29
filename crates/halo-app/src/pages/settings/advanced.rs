@@ -72,7 +72,7 @@ pub fn on_confirm(app: &mut Halo, a: ConfirmAction) -> Task<Message> {
         ConfirmAction::ClearDatabase => bg(&app.backend, scan::clear_database, |r| {
             am(Msg::DbCleared(r))
         }),
-        ConfirmAction::DeletePlaylist(_) => Task::none(),
+        ConfirmAction::DeletePlaylist(_) | ConfirmAction::RestoreCovers => Task::none(),
     }
 }
 

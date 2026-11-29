@@ -29,6 +29,7 @@ pub enum ConfirmAction {
     DeletePlaylist(i64),
     ResetStats,
     ClearDatabase,
+    RestoreCovers,
 }
 
 #[derive(Debug, Clone)]

@@ -75,5 +75,10 @@ pub fn run(conn: &Connection) -> Result<()> {
         conn.execute_batch("PRAGMA user_version = 14;")?;
     }
 
+    if version < 15 {
+        conn.execute_batch(include_str!("../../migrations/015_cover_optimizer.sql"))?;
+        conn.execute_batch("PRAGMA user_version = 15;")?;
+    }
+
     Ok(())
 }

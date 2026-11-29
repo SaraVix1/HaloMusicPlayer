@@ -6,6 +6,7 @@ pub mod library;
 pub mod metadata_editor;
 pub mod tag_editor;
 pub mod composer_images;
+pub mod cover_optimizer;
 pub mod lyrics;
 pub mod player;
 pub mod playlists;

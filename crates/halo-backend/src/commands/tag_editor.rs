@@ -821,6 +821,16 @@ fn set_cover(tag: &mut Tag, new: &[(String, u8)]) -> Result<(), String> {
     Ok(())
 }
 
+/// The file's cover pictures (see `cover_slots`), as they are.
+pub(crate) fn read_cover(path: &str) -> Result<Vec<lofty::picture::Picture>, String> {
+    guarded(|| {
+        let tagged = Probe::open(path).and_then(|p| p.read()).map_err(|e| e.to_string())?;
+        let Some(tag) = tagged.primary_tag().or_else(|| tagged.first_tag()) else { return Ok(Vec::new()) };
+        let pics = tag.pictures();
+        Ok(cover_slots(pics).1.into_iter().map(|i| pics[i].clone()).collect())
+    })
+}
+
 /// The file's cover pictures (see `cover_slots`), saved in `cache_dir`.
 fn cover_pictures(path: &str, cache_dir: &Path) -> Result<Vec<(String, u8)>, String> {
     guarded(|| {
@@ -1576,6 +1586,7 @@ fn now_unix() -> i64 {
 /// reported and skipped; the rest go on. Call `finish_batch` after the last
 /// chunk.
 pub fn apply_changes(db: &Mutex<Connection>, batch_id: i64, changes: &[TrackChange]) -> Vec<WriteResult> {
+    let _busy = crate::busy::Guard::new();
     let delims = db.lock().map(|c| delimiters(&c)).unwrap_or_else(|_| ",;|:&".into());
     changes
         .iter()
@@ -1665,6 +1676,7 @@ pub fn undo_batch(app: &Backend, batch_id: i64) -> Result<Vec<WriteResult>, Stri
 }
 
 fn undo_batch_in(db: &Mutex<Connection>, batch_id: i64) -> Result<Vec<WriteResult>, String> {
+    let _busy = crate::busy::Guard::new();
     let (rows, delims) = {
         let conn = db.lock().map_err(|e| e.to_string())?;
         let mut stmt = conn

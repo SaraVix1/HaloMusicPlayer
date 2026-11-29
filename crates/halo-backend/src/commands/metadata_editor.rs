@@ -185,10 +185,12 @@ pub fn process_art(
     };
 
     let rgb = resized.to_rgb8();
-    let max_bytes: usize = 350 * 1024;
+    // New covers: ≤ 750 px and under 500 KB, at the best quality that fits
+    // (the same limit the cover optimiser applies to existing ones).
+    let max_bytes: usize = super::cover_optimizer::LIMIT - 1;
     let mut final_bytes = Vec::new();
 
-    for &quality in &[90u8, 80, 70, 60, 50, 40] {
+    for &quality in &[92u8, 88, 84, 80, 75, 70, 60, 50, 40] {
         let mut buf = Vec::new();
         JpegEncoder::new_with_quality(&mut buf, quality)
             .write_image(

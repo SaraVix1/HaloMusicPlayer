@@ -8,11 +8,6 @@ The one place for what's planned, in flight and next. Keep entries short; when a
 
 ## Pending
 
-### 6. Album art optimization
-- New images: resized right away to at most 750×750 px and compressed to under 500 KB.
-- Existing images: the database marks oversized art, and a slow, low-priority background job optimizes it without affecting the app or playback. Each image is marked done once processed.
-- Display copies: Halo makes resized copies at the sizes it needs and keeps them in a local cache for display, instead of showing the original. The original is replaced only when it is over 500 KB; otherwise it stays untouched.
-
 ### 7. Audiobook mode
 - Uses the same SQLite database.
 - Its own audiobook settings, with a master switch to turn the whole feature off.
@@ -62,6 +57,7 @@ The one place for what's planned, in flight and next. Keep entries short; when a
 - **iced port** — Tauri v2 + React → native iced 0.14 (`halo-backend` + `halo-app`, cargo-packager installers + `.rpm`), merged in [PR #9](https://github.com/SaraVix1/HaloMusicPlayer/pull/9), shipping since v0.1.4.
 - **Architecture A–C** — `halo-core` extraction, event-driven audio (sample-clock position, `AudioEvent`s), unified OS media controls (SMTC / MPRIS / macOS).
 - **Features** — equalizer (presets, per-device profiles, stereo expander, dynamic EQ); lyrics (synced LRC + embedded); metadata editor (single track, album-art pipeline); ratings and play / skip stats; smart playlists; sleep timer; mini player; Last.fm scrobbling, now playing and love; command palette; queue panel; drag-and-drop; Home, Recently Played and Most Played views; accent colour from album art; resume on launch; folder watcher; follow the OS output device; persisted Fisher–Yates shuffle.
+- **6. Album art optimization** (29 Nov) — new covers ≤ 750 px under 500 KB; a slow background job shrinks existing covers over 500 KB in music files and Halo's cache (type / position kept, originals kept 30 days with Restore, skips the playing song, waits for scans / saves); an 800 px display copy for the full-screen player; setting + status in Settings → Library. Your library: 357 songs, ~230 MB to save.
 - **5. Composer images** (29 Nov) — photos fetched in the background when a composer is shown (MusicBrainz → Wikidata → Deezer, ≤ 1 MusicBrainz request/s, cached), on composer cards, composer pages and album pages; Change image (suggestions / file / remove); setting in Settings → Library.
 - **4. Album detail page** (29 Nov) — the album header shows its composers (prominent, clickable) and album artists (small, muted; hidden when none or the same as the composers).
 - **3. Full metadata editor** (29 Nov) — a Tag editor page (sidebar, or Edit Tags… on songs / albums / artists; replaces the single-song dialog) with cover art for one song or one album, a read-only song info view (ⓘ on rows, right-click, now-playing cover): browse by any field, multi-select, bulk edit with preview and undo, name suggestions (library + MusicBrainz) and merging, extra fields (lyricist, BPM, mood, ISRC, sort names, …), find & replace, tags ⇄ file names. Branch `feat/metadata-window`.

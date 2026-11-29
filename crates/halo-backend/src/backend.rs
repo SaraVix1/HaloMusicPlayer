@@ -60,6 +60,8 @@ pub enum BackendEvent {
     RevealMain,
     /// A composer's photo was looked up (`None`: none found).
     ComposerImage { name: String, path: Option<String> },
+    /// The cover optimiser shrank another cover (Settings → Library status).
+    CoversOptimised,
 }
 
 /// Resolved per-user directories.

@@ -340,6 +340,7 @@ pub fn on_confirm(app: &mut Halo, action: dialogs::ConfirmAction) -> Task<Messag
         dialogs::ConfirmAction::ResetStats | dialogs::ConfirmAction::ClearDatabase => {
             settings::on_confirm(app, action)
         }
+        dialogs::ConfirmAction::RestoreCovers => settings::library::restore_covers(app),
     }
 }
 

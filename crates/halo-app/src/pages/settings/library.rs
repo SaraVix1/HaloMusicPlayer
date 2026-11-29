@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use halo_backend::commands::{folders, scan, ui as prefs};
+use halo_backend::commands::{cover_optimizer as covers, folders, scan, ui as prefs};
 use halo_backend::scanner::{ScanProgress, ScanSummary};
 use iced::widget::{button, column, container, hover, row, text, text_input, Space};
 use iced::{Alignment, Element, Length, Padding, Subscription, Task};
@@ -30,6 +30,10 @@ pub struct State {
     pub watch_folders: bool,
     /// "Download composer images" (on by default).
     pub composer_images: bool,
+    /// "Shrink oversized covers" (on by default) and how far it got.
+    pub shrink_covers: bool,
+    pub cover_status: Option<covers::Status>,
+    pub restoring: bool,
     pub delimiters: String,
     pub extensions: String,
 }
@@ -46,6 +50,9 @@ impl Default for State {
             auto_scan_on_add: false,
             watch_folders: false,
             composer_images: true,
+            shrink_covers: true,
+            cover_status: None,
+            restoring: false,
             delimiters: ",;|:&".into(),
             extensions: "mp3,flac,m4a,aac,ogg,wav,opus,wma,aiff,aif".into(),
         }
@@ -66,6 +73,10 @@ pub enum Msg {
     AutoScan(bool),
     Watch(bool),
     ComposerImages(bool),
+    ShrinkCovers(bool),
+    CoverStatus(Result<covers::Status, String>),
+    AskRestoreCovers,
+    Restored(Result<(usize, Vec<String>), String>),
     Delimiters(String),
     Extensions(String),
 }
@@ -77,6 +88,7 @@ pub struct Loaded {
     auto_scan: bool,
     watch: bool,
     composer_images: bool,
+    shrink_covers: bool,
 }
 
 fn lm(m: Msg) -> Message {
@@ -92,9 +104,21 @@ pub fn load(app: &mut Halo) -> Task<Message> {
             auto_scan: prefs::get_pref(AUTO_SCAN_KEY.into(), b.db()).ok().flatten().as_deref() == Some("true"),
             watch: prefs::get_pref(WATCH_KEY.into(), b.db()).ok().flatten().as_deref() == Some("true"),
             composer_images: halo_backend::commands::composer_images::enabled(b.db()),
+            shrink_covers: covers::enabled(b.db()),
         },
         |l| lm(Msg::Loaded(Box::new(l))),
     )
+}
+
+/// Reload the cover optimiser's status line.
+pub fn cover_status(app: &Halo) -> Task<Message> {
+    bg(&app.backend, |b| covers::status(b.db()), |r| lm(Msg::CoverStatus(r)))
+}
+
+/// "Restore original covers" was confirmed.
+pub fn restore_covers(app: &mut Halo) -> Task<Message> {
+    app.pages.settings.library.restoring = true;
+    bg(&app.backend, |b| covers::restore_all(&b), |r| lm(Msg::Restored(r)))
 }
 
 pub fn on_progress(app: &mut Halo, p: ScanProgress) -> Task<Message> {
@@ -136,7 +160,8 @@ pub fn update(app: &mut Halo, m: Msg) -> Task<Message> {
             st.auto_scan_on_add = l.auto_scan;
             st.watch_folders = l.watch;
             st.composer_images = l.composer_images;
-            Task::none()
+            st.shrink_covers = l.shrink_covers;
+            cover_status(app)
         }
         Msg::AddFolder => Task::perform(
             async {
@@ -240,6 +265,41 @@ pub fn update(app: &mut Halo, m: Msg) -> Task<Message> {
                 move |b| prefs::set_pref(halo_backend::commands::composer_images::PREF.into(), v.to_string(), b.db()),
                 done,
             )
+        }
+        Msg::ShrinkCovers(v) => {
+            st.shrink_covers = v;
+            bg(&app.backend, move |b| prefs::set_pref(covers::PREF.into(), v.to_string(), b.db()), done)
+        }
+        Msg::CoverStatus(r) => {
+            st.cover_status = r.ok();
+            Task::none()
+        }
+        Msg::AskRestoreCovers => {
+            let n = st.cover_status.as_ref().map_or(0, |s| s.restorable);
+            super::super::dialogs::open_confirm(
+                app,
+                super::super::dialogs::Confirm {
+                    title: "Restore original covers?".into(),
+                    body: format!(
+                        "This puts the original full-size covers back into {} and keeps \
+                         Halo from shrinking them again.",
+                        crate::format::plural(n, "song", "songs")
+                    ),
+                    confirm_label: "Restore".into(),
+                    destructive: false,
+                    action: super::super::dialogs::ConfirmAction::RestoreCovers,
+                },
+            )
+        }
+        Msg::Restored(r) => {
+            st.restoring = false;
+            match r {
+                Ok((_, failed)) if !failed.is_empty() => {
+                    Task::batch([cover_status(app), Task::done(err(format!("{} couldn't be restored: {}", crate::format::plural(failed.len() as i64, "cover", "covers"), failed[0])))])
+                }
+                Ok(_) => cover_status(app),
+                Err(e) => Task::done(err(e)),
+            }
         }
         Msg::Delimiters(s) => {
             st.delimiters = s;
@@ -438,9 +498,62 @@ pub fn view(app: &Halo) -> Element<'_, Message> {
         ui::vspace(20.0),
         hline(),
         ui::vspace(20.0),
+        covers_section(st),
+        ui::vspace(20.0),
+        hline(),
+        ui::vspace(20.0),
         formats,
     ]
     .into()
+}
+
+/// Covers: the optimiser's switch, how far it got, and Restore.
+fn covers_section(st: &State) -> Element<'_, Message> {
+    let mb = |b: i64| format!("{:.0} MB", b as f64 / 1_048_576.0);
+    let progress = match &st.cover_status {
+        None => String::new(),
+        Some(s) if s.pending > 0 => format!(
+            "Checking covers: {} to go. Shrunk {} so far · {} saved.",
+            s.pending,
+            crate::format::plural(s.shrunk, "cover", "covers"),
+            mb(s.saved)
+        ),
+        Some(s) => format!("All covers checked. Shrunk {} · {} saved.", crate::format::plural(s.shrunk, "cover", "covers"), mb(s.saved)),
+    };
+    let restorable = st.cover_status.as_ref().map_or(0, |s| s.restorable);
+    let mut col = column![
+        label("Covers"),
+        setting_row(
+            "Shrink oversized covers",
+            "Slowly, in the background: covers over 500 KB in your music files and in Halo's cache become \
+             JPEGs of at most 750 × 750 under 500 KB. Smaller covers are never touched.",
+            toggle(st.shrink_covers, lm(Msg::ShrinkCovers(!st.shrink_covers))),
+        ),
+    ]
+    .spacing(4);
+    if !progress.is_empty() {
+        col = col.push(container(ui::muted(progress, theme::SMALL)).padding(Padding::ZERO.top(4.0)));
+    }
+    if restorable > 0 || st.restoring {
+        col = col.push(
+            row![
+                ui::muted(
+                    format!("The originals of {} are kept for 30 days.", crate::format::plural(restorable, "cover", "covers")),
+                    theme::SMALL
+                )
+                .width(Length::Fill),
+                outline_btn(
+                    None,
+                    if st.restoring { "Restoring…" } else { "Restore original covers" },
+                    (!st.restoring).then(|| lm(Msg::AskRestoreCovers)),
+                ),
+            ]
+            .spacing(12)
+            .align_y(Alignment::Center)
+            .padding(Padding::ZERO.top(8.0)),
+        );
+    }
+    col.into()
 }
 
 fn field<'a>(

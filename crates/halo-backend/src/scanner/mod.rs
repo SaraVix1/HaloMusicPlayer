@@ -68,6 +68,7 @@ pub fn read_scan_options(conn: &Connection) -> rusqlite::Result<(String, Vec<Str
 }
 
 pub fn run_scan(app: Backend, options: ScanOptions) -> Result<ScanSummary, String> {
+    let _busy = crate::busy::Guard::new();
     let state = app.state::<Mutex<Connection>>();
     let cache_dir = app
         .path()

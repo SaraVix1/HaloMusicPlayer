@@ -1,8 +1,8 @@
 //! Cover thumbnails: downscaled JPEG copies of album art in
 //! `<cache>/com.saravix.halo/thumbs`, so lists and cards never decode a
 //! full-size cover (up to 1440 px, ~8 MB of pixels each) to draw it at
-//! 40–200 px. Only the full-screen player and the metadata editor's crop
-//! view use the original.
+//! 40–200 px, and the full-screen player gets an 800 px copy. Only the tag
+//! editor's crop view uses the original.
 //!
 //! [`pick`] is called from `view`: a ready thumbnail is returned at once
 //! (an existing file costs two `stat`s, once per session); a missing one is
@@ -21,16 +21,19 @@ use std::time::{Duration, Instant};
 pub const SMALL: u32 = 128;
 /// Cards, tiles, album / folder covers (≤ 192 px).
 pub const MEDIUM: u32 = 384;
+/// The full-screen player's big cover (anything larger).
+pub const LARGE: u32 = 800;
 
 /// The thumbnail size for art drawn `display` logical px wide (2× for
-/// HiDPI); `None`: big enough to need the original.
+/// HiDPI); covers drawn larger than 192 px get the 800 px copy (sharp up to
+/// 400 px at 2×, and covers are ≤ 750 px after the optimiser anyway).
 pub fn tier(display: f32) -> Option<u32> {
     if display <= 64.0 {
         Some(SMALL)
     } else if display <= 192.0 {
         Some(MEDIUM)
     } else {
-        None
+        Some(LARGE)
     }
 }
 
@@ -207,7 +210,7 @@ mod tests {
         assert_eq!(tier(40.0), Some(SMALL));
         assert_eq!(tier(64.0), Some(SMALL));
         assert_eq!(tier(160.0), Some(MEDIUM));
-        assert_eq!(tier(400.0), None);
+        assert_eq!(tier(400.0), Some(LARGE));
     }
 
     #[test]

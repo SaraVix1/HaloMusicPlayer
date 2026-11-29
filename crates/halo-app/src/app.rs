@@ -244,6 +244,11 @@ impl Halo {
                 open.map(Message::WindowOpened),
                 iced::system::theme().map(Message::SystemTheme),
                 bg(&backend, |b| commands::composer_images::all(b.db()).unwrap_or_default(), Message::ComposerImages),
+                // The cover optimiser starts itself a minute later, slowly.
+                fire(&backend, |b| {
+                    commands::cover_optimizer::start(&b);
+                    Ok(())
+                }),
                 track_task,
                 page_task,
             ]),
@@ -527,6 +532,10 @@ impl Halo {
                 self.player.sleep_timer = info;
                 Task::none()
             }
+            BackendEvent::CoversOptimised => match self.route() {
+                Route::Settings(Some(crate::route::SettingsTab::Library)) => pages::settings::library::cover_status(self),
+                _ => Task::none(),
+            },
             BackendEvent::ComposerImage { name, path } => {
                 self.composer_images.insert(commands::tag_editor::name_key(&name), path);
                 Task::none()

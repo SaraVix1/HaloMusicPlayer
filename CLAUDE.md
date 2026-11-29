@@ -51,7 +51,7 @@ crates/
 ├── halo-core/                  # Pure domain logic — no I/O, no UI, no rodio (queue/shuffle/repeat, play &
 │                               # scrobble thresholds, NowPlayingController trait, RemoteCommand) + tests
 ├── halo-backend/               # Everything except the UI (lib crate)
-│   ├── migrations/*.sql        # 001–014, wired by hand in db/migrations.rs
+│   ├── migrations/*.sql        # 001–015, wired by hand in db/migrations.rs
 │   └── src/
 │       ├── backend.rs          # Backend service container (Arc<Inner>): DB, PlayerHandle, ShuffleState,
 │       │                       # SleepTimer, LastFmState, OpenFilesState, FolderWatcher, media controls,
@@ -59,6 +59,7 @@ crates/
 │       │                       # start_media_controls(hwnd); handle_launch_files / handle_forwarded_args
 │       ├── mem.rs              # glibc arena cap + malloc_trim (Linux)
 │       ├── profile.rs          # HALO_PROFILE=1 startup marks / counters (scripts/perf-measure.py)
+│       ├── busy.rs             # "writing to the library" guard (scans, tag saves) background jobs wait on
 │       ├── platform.rs         # Windows AUMID + Start-menu shortcut (SMTC name); call before any window
 │       ├── open_files.rs       # "Open with Halo": argv → playable paths, 300ms-coalesced enqueue
 │       ├── watcher.rs          # notify-based folder watcher, 2s debounce → rescan
@@ -68,7 +69,7 @@ crates/
 │       ├── scanner/            # walker, lofty metadata, art cache, waveform peaks, import_paths
 │       └── commands/           # Plain functions the UI calls (formerly Tauri commands):
 │                               # library, player, playlists, smart_playlists, search, eq, lyrics,
-│                               # metadata_editor, tag_editor, composer_images, lastfm, scan, folders, stats, sleep_timer, ui (prefs),
+│                               # metadata_editor, tag_editor, composer_images, cover_optimizer, lastfm, scan, folders, stats, sleep_timer, ui (prefs),
 │                               # mini (mini-player prefs)
 └── halo-app/                   # The iced application, package/binary `halo`
     ├── Cargo.toml              # deps + [package.metadata.packager] (installers, file associations)
@@ -91,7 +92,7 @@ crates/
         ├── fade.rs             # cover cross-fade + accent glide on song change (tick only while running)
         ├── renderer.rs         # Settings → Appearance → Renderer (GPU / Software): sets ICED_BACKEND at
         │                       # the start of main from `ui.renderer` (read_pref_early); next launch
-        ├── thumbs.rs           # cover thumbnails on disk (128 / 384 px) + worker; `ui::art` picks by drawn size
+        ├── thumbs.rs           # cover display copies on disk (128 / 384 / 800 px) + worker; `ui::art` picks by drawn size
         ├── shortcuts.rs        # Space / ←→ / Ctrl+←→ / Ctrl+L and which keys reach on_key (not while typing)
         ├── tray.rs             # tray-icon + menu (GTK thread on Linux), events subscription
         ├── single_instance.rs  # per-user local socket, claimed before Backend::start: forward

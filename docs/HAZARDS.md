@@ -160,6 +160,16 @@ The per-user **session** (`lastfm.session_key` / `lastfm.username` in `app_state
 
 ---
 
+## Cover optimiser: it rewrites music files — slowly, reversibly, never while busy
+
+**Symptom.** Covers in music files changed without the user editing them; or a scan / tag-editor save and the optimiser fight over a file; or the folder watcher rescans again and again.
+
+**Cause.** `cover_optimizer` (Settings → Library → "Shrink oversized covers", on by default) shrinks covers over 500 KB (`LIMIT`) inside the music files to ≤ 750 px JPEGs, one song at a time, starting a minute after launch.
+
+**Fix / rules.** It only touches covers over 500 KB; keeps each picture's type and position (`tag_editor::set_cover`); backs the originals up in `<cache>/cover-backups` + `cover_backups` for 30 days ("Restore original covers" puts them back byte for byte and marks the songs `cover_state = 3`, never shrunk again); waits while `busy::is_busy()` (scans and tag-editor saves hold a `busy::Guard` — new writers to music files should too); skips the playing song; registers its writes with `watcher::ignore_own_write` so they don't trigger rescans. Halo-only copies (folder images) are shrunk in the cache only. Unreferenced album-art cache files (not in tracks, tag-editor undo history or backups) older than a day are swept at start. `tracks.cover_state`: NULL unchecked, 1 done, 2 failed (retried after a week), 3 restored.
+
+---
+
 ## MusicBrainz: one request per second, with a real User-Agent
 
 **Symptom.** MusicBrainz lookups start failing with HTTP 503, or the client gets blocked.
