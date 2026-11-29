@@ -110,6 +110,16 @@ The per-user **session** (`lastfm.session_key` / `lastfm.username` in `app_state
 
 ---
 
+## lofty: several items with one key → ID3v2 keeps only the last
+
+**Symptom.** A song edited with several composers (or artists, genres) comes back with only the last name — in MP3 / WAV files; FLAC is fine.
+
+**Cause.** `Tag::push` with the same `ItemKey` several times looks right in memory, but when lofty converts the generic tag to ID3v2 on save each item becomes the same text frame, and the last one wins.
+
+**Fix.** Write multi-value fields through `tag_editor::set_items`, which picks the format's own form: one NUL-separated value for ID3v2 / APE (lofty reads it back as separate values), repeated fields for Vorbis comments, one `"; "`-joined value elsewhere (the scanner splits it again). The single-song editor uses it too. `write_read_and_undo_a_real_file` in `tag_editor.rs` covers it with a generated WAV.
+
+---
+
 ## Migration files must be wired into `migrations.rs` by hand
 
 **Symptom.** A table defined in `crates/halo-backend/migrations/*.sql` doesn't exist at runtime. Code that writes to it with `let _ = conn.execute(...)` fails silently (this is how the Last.fm offline scrobble queue lost every queued scrobble).

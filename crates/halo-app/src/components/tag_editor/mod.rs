@@ -1,0 +1,476 @@
+//! Tag editor window: bulk-edit tags across many songs.
+//!
+//! - `mod.rs`  — state, messages, opening / closing the window, loading,
+//!   selection, preview → chunked save → undo
+//! - `form.rs` — the edit panel (one row per field, "(keep)" for mixed values,
+//!   Replace / Add / Remove for multi-name fields)
+//! - `view.rs` — the window: title bar, names | songs | edit panels, preview
+//!   and progress overlays
+//!
+//! Nothing is written until the preview is confirmed. Files are written in
+//! chunks off the UI thread; each batch can be undone (backend
+//! `tag_editor::undo_batch`). The window reloads on `LibraryChanged`.
+
+pub mod form;
+pub mod view;
+
+use std::collections::BTreeSet;
+
+use halo_backend::commands::tag_editor::{
+    self as te, BatchInfo, BrowseField, NameCount, TrackChange, TrackTags, WriteResult,
+};
+use iced::keyboard::{self, Modifiers};
+use iced::{event, window, Size, Subscription, Task};
+
+use crate::app::{bg, Halo, Message};
+
+pub use form::Form;
+
+/// Files written per background call (progress updates between chunks).
+const CHUNK: usize = 20;
+
+#[derive(Debug, Clone)]
+pub enum Stage {
+    Editing,
+    /// The exact changes, waiting for "Save".
+    Preview(Vec<TrackChange>),
+    Saving {
+        batch_id: i64,
+        changes: Vec<TrackChange>,
+        done: usize,
+        failed: Vec<WriteResult>,
+    },
+    Undoing,
+    Done {
+        undo: bool,
+        ok: usize,
+        failed: Vec<WriteResult>,
+    },
+}
+
+pub struct State {
+    pub field: BrowseField,
+    pub names: Vec<NameCount>,
+    pub names_loading: bool,
+    pub name_filter: String,
+    /// Picked names in the left panel (empty string = "no value").
+    pub picked: BTreeSet<String>,
+    pub tracks: Vec<TrackTags>,
+    pub tracks_loading: bool,
+    load_seq: u64,
+    /// Selected rows (indices into `tracks`) and the Shift-click anchor.
+    pub selected: BTreeSet<usize>,
+    anchor: Option<usize>,
+    mods: Modifiers,
+    pub form: Form,
+    pub delims: String,
+    pub stage: Stage,
+    pub last_batch: Option<BatchInfo>,
+    pub error: Option<String>,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            field: BrowseField::Composer,
+            names: Vec::new(),
+            names_loading: false,
+            name_filter: String::new(),
+            picked: BTreeSet::new(),
+            tracks: Vec::new(),
+            tracks_loading: false,
+            load_seq: 0,
+            selected: BTreeSet::new(),
+            anchor: None,
+            mods: Modifiers::empty(),
+            form: Form::default(),
+            delims: ",;|:&".into(),
+            stage: Stage::Editing,
+            last_batch: None,
+            error: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum Msg {
+    Opened,
+    Close,
+    Minimize,
+    ToggleMaximize,
+    Mods(Modifiers),
+    SelectAllKey(window::Id),
+
+    Field(BrowseField),
+    NameFilter(String),
+    Names(BrowseField, Result<(Vec<NameCount>, String), String>),
+    PickName(String),
+    Tracks(u64, Result<Vec<TrackTags>, String>),
+    LastBatch(Option<BatchInfo>),
+
+    ClickRow(usize),
+    SelectAll,
+    SelectNone,
+
+    Form(form::Msg),
+    Preview,
+    CancelPreview,
+    Save,
+    Chunk(Vec<WriteResult>),
+    Finished,
+    Undo,
+    Undone(Result<Vec<WriteResult>, String>),
+    Dismiss,
+}
+
+fn tm(m: Msg) -> Message {
+    Message::TagEditor(m)
+}
+
+pub fn is_open(app: &Halo) -> bool {
+    app.tag_editor_id.is_some()
+}
+
+fn settings() -> window::Settings {
+    window::Settings {
+        size: Size::new(1100.0, 700.0),
+        min_size: Some(Size::new(820.0, 480.0)),
+        decorations: false,
+        exit_on_close_request: false,
+        icon: crate::app_icon(),
+        #[cfg(target_os = "linux")]
+        platform_specific: window::settings::PlatformSpecific {
+            application_id: halo_backend::APP_IDENTIFIER.into(),
+            ..Default::default()
+        },
+        #[cfg(windows)]
+        platform_specific: window::settings::PlatformSpecific {
+            undecorated_shadow: true,
+            ..Default::default()
+        },
+        ..window::Settings::default()
+    }
+}
+
+/// Open the window (or bring it forward), optionally browsing straight to
+/// `filter` — e.g. "Edit Tags…" on an album or artist.
+pub fn open(app: &mut Halo, filter: Option<(BrowseField, String)>) -> Task<Message> {
+    let focus = match app.tag_editor_id {
+        Some(id) => window::gain_focus(id),
+        None => {
+            app.tag_editor = State::default();
+            let (id, task) = window::open(settings());
+            app.tag_editor_id = Some(id);
+            task.map(|_| tm(Msg::Opened))
+        }
+    };
+    let st = &mut app.tag_editor;
+    if let Some((field, name)) = filter {
+        st.field = field;
+        st.picked = BTreeSet::from([name]);
+        st.selected.clear();
+    }
+    Task::batch([focus, load_names(app), load_tracks(app), load_last_batch(app)])
+}
+
+/// The window was closed (by us or the OS).
+pub fn on_closed(app: &mut Halo) {
+    app.tag_editor_id = None;
+    app.tag_editor = State::default();
+}
+
+fn load_names(app: &mut Halo) -> Task<Message> {
+    let field = app.tag_editor.field;
+    app.tag_editor.names_loading = true;
+    bg(
+        &app.backend,
+        move |b| {
+            let conn = b.db().lock().map_err(|e| e.to_string())?;
+            Ok((te::list_names(&conn, field)?, te::delimiters(&conn)))
+        },
+        move |r| tm(Msg::Names(field, r)),
+    )
+}
+
+fn load_tracks(app: &mut Halo) -> Task<Message> {
+    let st = &mut app.tag_editor;
+    st.load_seq += 1;
+    let seq = st.load_seq;
+    if st.picked.is_empty() {
+        st.tracks.clear();
+        st.selected.clear();
+        st.tracks_loading = false;
+        st.form.sync(&[], &st.delims);
+        return Task::none();
+    }
+    st.tracks_loading = true;
+    let (field, names) = (st.field, st.picked.iter().cloned().collect::<Vec<_>>());
+    bg(
+        &app.backend,
+        move |b| {
+            let ids = {
+                let conn = b.db().lock().map_err(|e| e.to_string())?;
+                te::track_ids_for(&conn, field, &names)?
+            };
+            te::load_tracks(b.db(), &ids)
+        },
+        move |r| tm(Msg::Tracks(seq, r)),
+    )
+}
+
+fn load_last_batch(app: &Halo) -> Task<Message> {
+    bg(
+        &app.backend,
+        |b| b.db().lock().ok().and_then(|c| te::last_batch(&c).ok().flatten()),
+        |r| tm(Msg::LastBatch(r)),
+    )
+}
+
+/// Library changed (our own save / undo, or a scan): reload, keeping the
+/// picked names and the selected songs.
+pub fn on_library_changed(app: &mut Halo) -> Task<Message> {
+    if !is_open(app) || matches!(app.tag_editor.stage, Stage::Saving { .. } | Stage::Undoing) {
+        return Task::none();
+    }
+    Task::batch([load_names(app), load_tracks(app), load_last_batch(app)])
+}
+
+/// The selected songs, in list order.
+pub fn selection(st: &State) -> Vec<&TrackTags> {
+    st.selected.iter().filter_map(|i| st.tracks.get(*i)).collect()
+}
+
+fn sync_form(st: &mut State) {
+    let sel: Vec<TrackTags> = selection(st).into_iter().cloned().collect();
+    st.form.sync(&sel, &st.delims);
+}
+
+pub fn update(app: &mut Halo, m: Msg) -> Task<Message> {
+    let id = app.tag_editor_id;
+    let st = &mut app.tag_editor;
+    match m {
+        Msg::Opened => Task::none(),
+        Msg::Close => id.map(window::close).unwrap_or_else(Task::none),
+        Msg::Minimize => id.map(|i| window::minimize(i, true)).unwrap_or_else(Task::none),
+        Msg::ToggleMaximize => id.map(window::toggle_maximize).unwrap_or_else(Task::none),
+        Msg::Mods(m) => {
+            st.mods = m;
+            Task::none()
+        }
+        Msg::SelectAllKey(w) if Some(w) == id => update(app, Msg::SelectAll),
+        Msg::SelectAllKey(_) => Task::none(),
+
+        Msg::Field(f) => {
+            if st.field == f {
+                return Task::none();
+            }
+            st.field = f;
+            st.picked.clear();
+            st.name_filter.clear();
+            st.names.clear();
+            Task::batch([load_names(app), load_tracks(app)])
+        }
+        Msg::NameFilter(s) => {
+            st.name_filter = s;
+            Task::none()
+        }
+        Msg::Names(field, r) => {
+            if field != st.field {
+                return Task::none();
+            }
+            st.names_loading = false;
+            match r {
+                Ok((names, delims)) => {
+                    st.names = names;
+                    st.delims = delims;
+                    // Drop picks that no longer exist (e.g. merged away).
+                    let exist: BTreeSet<&String> = st.names.iter().map(|n| &n.name).collect();
+                    st.picked.retain(|p| exist.contains(p));
+                }
+                Err(e) => st.error = Some(e),
+            }
+            Task::none()
+        }
+        Msg::PickName(name) => {
+            let cmd = st.mods.command() || st.mods.control();
+            if cmd {
+                if !st.picked.remove(&name) {
+                    st.picked.insert(name);
+                }
+            } else {
+                st.picked = BTreeSet::from([name]);
+                st.selected.clear();
+            }
+            load_tracks(app)
+        }
+        Msg::Tracks(seq, r) => {
+            if seq != st.load_seq {
+                return Task::none();
+            }
+            st.tracks_loading = false;
+            match r {
+                Ok(tracks) => {
+                    // Keep the same songs selected across reloads.
+                    let keep: BTreeSet<i64> = selection(st).iter().map(|t| t.id).collect();
+                    st.tracks = tracks;
+                    st.selected = st
+                        .tracks
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, t)| keep.contains(&t.id))
+                        .map(|(i, _)| i)
+                        .collect();
+                    if st.selected.is_empty() {
+                        // A fresh pick selects every song, ready to edit.
+                        st.selected = (0..st.tracks.len()).collect();
+                    }
+                    st.anchor = None;
+                    sync_form(st);
+                }
+                Err(e) => st.error = Some(e),
+            }
+            Task::none()
+        }
+        Msg::LastBatch(b) => {
+            st.last_batch = b;
+            Task::none()
+        }
+
+        Msg::ClickRow(i) => {
+            let (cmd, shift) = (st.mods.command() || st.mods.control(), st.mods.shift());
+            match (shift, st.anchor) {
+                (true, Some(a)) => {
+                    let (lo, hi) = (a.min(i), a.max(i));
+                    if !cmd {
+                        st.selected.clear();
+                    }
+                    st.selected.extend(lo..=hi);
+                }
+                _ if cmd => {
+                    if !st.selected.remove(&i) {
+                        st.selected.insert(i);
+                    }
+                    st.anchor = Some(i);
+                }
+                _ => {
+                    st.selected = BTreeSet::from([i]);
+                    st.anchor = Some(i);
+                }
+            }
+            sync_form(st);
+            Task::none()
+        }
+        Msg::SelectAll => {
+            st.selected = (0..st.tracks.len()).collect();
+            sync_form(st);
+            Task::none()
+        }
+        Msg::SelectNone => {
+            st.selected.clear();
+            sync_form(st);
+            Task::none()
+        }
+
+        Msg::Form(m) => {
+            let sel: Vec<TrackTags> = selection(st).into_iter().cloned().collect();
+            st.form.update(m, &sel, &st.delims);
+            Task::none()
+        }
+        Msg::Preview => {
+            let edit = match st.form.bulk_edit() {
+                Ok(e) => e,
+                Err(e) => {
+                    st.error = Some(e);
+                    return Task::none();
+                }
+            };
+            let sel: Vec<TrackTags> = selection(st).into_iter().cloned().collect();
+            st.error = None;
+            st.stage = Stage::Preview(te::plan(&sel, &edit, &st.delims));
+            Task::none()
+        }
+        Msg::CancelPreview => {
+            st.stage = Stage::Editing;
+            Task::none()
+        }
+        Msg::Save => {
+            let Stage::Preview(changes) = std::mem::replace(&mut st.stage, Stage::Editing) else {
+                return Task::none();
+            };
+            let batch_id = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as i64)
+                .unwrap_or(0);
+            st.stage = Stage::Saving { batch_id, changes, done: 0, failed: Vec::new() };
+            next_chunk(app)
+        }
+        Msg::Chunk(results) => {
+            if let Stage::Saving { done, failed, .. } = &mut st.stage {
+                *done += results.len();
+                failed.extend(results.into_iter().filter(|r| r.error.is_some()));
+            }
+            next_chunk(app)
+        }
+        Msg::Finished => {
+            if let Stage::Saving { changes, failed, .. } = std::mem::replace(&mut st.stage, Stage::Editing) {
+                let ok = changes.len() - failed.len();
+                st.stage = Stage::Done { undo: false, ok, failed };
+                st.form.clear_edits();
+            }
+            // Our LibraryChanged arrived while saving and was skipped: reload.
+            on_library_changed(app)
+        }
+        Msg::Undo => {
+            let Some(b) = st.last_batch.clone() else { return Task::none() };
+            st.stage = Stage::Undoing;
+            bg(&app.backend, move |b2| te::undo_batch(&b2, b.batch_id), |r| tm(Msg::Undone(r)))
+        }
+        Msg::Undone(r) => {
+            st.stage = match r {
+                Ok(results) => {
+                    let failed: Vec<WriteResult> = results.iter().filter(|r| r.error.is_some()).cloned().collect();
+                    Stage::Done { undo: true, ok: results.len() - failed.len(), failed }
+                }
+                Err(e) => {
+                    st.error = Some(e);
+                    Stage::Editing
+                }
+            };
+            on_library_changed(app)
+        }
+        Msg::Dismiss => {
+            st.stage = Stage::Editing;
+            Task::none()
+        }
+    }
+}
+
+/// Write the next chunk of the batch, or finish it.
+fn next_chunk(app: &mut Halo) -> Task<Message> {
+    let Stage::Saving { batch_id, changes, done, .. } = &app.tag_editor.stage else {
+        return Task::none();
+    };
+    if *done >= changes.len() {
+        return bg(&app.backend, |b| te::finish_batch(&b), |_| tm(Msg::Finished));
+    }
+    let chunk: Vec<TrackChange> = changes[*done..(*done + CHUNK).min(changes.len())].to_vec();
+    let batch_id = *batch_id;
+    bg(&app.backend, move |b| te::apply_changes(b.db(), batch_id, &chunk), |r| tm(Msg::Chunk(r)))
+}
+
+pub fn subscription(app: &Halo) -> Option<Subscription<Message>> {
+    is_open(app).then(|| {
+        event::listen_with(|e, status, id| match e {
+            iced::Event::Keyboard(keyboard::Event::ModifiersChanged(m)) => Some(tm(Msg::Mods(m))),
+            // Ctrl+A selects every song, unless a text field used it.
+            iced::Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. })
+                if status == event::Status::Ignored
+                    && (modifiers.command() || modifiers.control())
+                    && matches!(&key, keyboard::Key::Character(c) if c.eq_ignore_ascii_case("a")) =>
+            {
+                Some(tm(Msg::SelectAllKey(id)))
+            }
+            _ => None,
+        })
+    })
+}

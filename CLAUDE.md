@@ -51,7 +51,7 @@ crates/
 ├── halo-core/                  # Pure domain logic — no I/O, no UI, no rodio (queue/shuffle/repeat, play &
 │                               # scrobble thresholds, NowPlayingController trait, RemoteCommand) + tests
 ├── halo-backend/               # Everything except the UI (lib crate)
-│   ├── migrations/*.sql        # 001–011, wired by hand in db/migrations.rs
+│   ├── migrations/*.sql        # 001–012, wired by hand in db/migrations.rs
 │   └── src/
 │       ├── backend.rs          # Backend service container (Arc<Inner>): DB, PlayerHandle, ShuffleState,
 │       │                       # SleepTimer, LastFmState, OpenFilesState, FolderWatcher, media controls,
@@ -68,7 +68,7 @@ crates/
 │       ├── scanner/            # walker, lofty metadata, art cache, waveform peaks, import_paths
 │       └── commands/           # Plain functions the UI calls (formerly Tauri commands):
 │                               # library, player, playlists, smart_playlists, search, eq, lyrics,
-│                               # metadata_editor, lastfm, scan, folders, stats, sleep_timer, ui (prefs),
+│                               # metadata_editor, tag_editor, lastfm, scan, folders, stats, sleep_timer, ui (prefs),
 │                               # mini (mini-player prefs)
 └── halo-app/                   # The iced application, package/binary `halo`
     ├── Cargo.toml              # deps + [package.metadata.packager] (installers, file associations)
@@ -106,7 +106,9 @@ crates/
         │                       # drop (drag files / folders onto the window: Play now / queue / library),
         │                       # palette (Ctrl+K: multi-word ranked search, Top result, Enter =
         │                       # play now keeping the queue via `player::insert_next`, recent searches),
-        │                       # lyrics (panel), mini (mini-player window)
+        │                       # lyrics (panel), mini (mini-player window),
+        │                       # tag_editor/ (bulk tag editor window: browse | songs | edit form,
+        │                       # preview → chunked save → undo; backend commands/tag_editor.rs)
         └── pages/              # ONE FILE PER PAGE / TAB
             ├── mod.rs          # Pages state, page Msg, route dispatch, load-on-enter, refresh hooks
             ├── common.rs       # virtual list/grid, scroll memory, page header helpers
@@ -149,6 +151,7 @@ A 250 ms thread drives: sleep-timer tick, `player::handle_audio_events` (track e
 | Window | Notes |
 |---|---|
 | Main | 1200×750 (min 900×600), undecorated with custom title bar + 6px edge resize handles, `exit_on_close_request: false` — the close button hides to tray or quits per the "Close button" setting. Hidden (never closed) while the mini player is open; its HWND backs Windows SMTC. |
+| Tag editor | 1100×700 (min 820×480), undecorated with its own title bar + resize handles, opened from Library → More ▾ → Tag editor… or Edit Tags… on an album / artist. Closing it just closes it. |
 | Mini | 280×30, opened on demand, transparent (Linux), not resizable, always-on-top (pref, re-applied after map), skip-taskbar on Windows, position saved (300 ms debounce) in `app_state`. Hover controls appear once the pointer moves past the 30px art. |
 
 The tray (Play/Pause, Previous, Next, Show Halo, Mini player, Quit) and the single-instance socket both route through `Message`s.

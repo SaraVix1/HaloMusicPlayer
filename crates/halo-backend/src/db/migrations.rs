@@ -60,5 +60,10 @@ pub fn run(conn: &Connection) -> Result<()> {
         conn.execute_batch("PRAGMA user_version = 11;")?;
     }
 
+    if version < 12 {
+        conn.execute_batch(include_str!("../../migrations/012_tag_edit_history.sql"))?;
+        conn.execute_batch("PRAGMA user_version = 12;")?;
+    }
+
     Ok(())
 }

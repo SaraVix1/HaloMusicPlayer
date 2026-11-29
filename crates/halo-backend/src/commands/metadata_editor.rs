@@ -243,22 +243,13 @@ pub fn save_track_metadata(
         }
 
         // Multi-value text fields
-        tag.remove_key(&ItemKey::TrackArtist);
-        for name in &edit.artists {
-            let _ = tag.push(TagItem::new(ItemKey::TrackArtist, ItemValue::Text(name.clone())));
-        }
-        tag.remove_key(&ItemKey::AlbumArtist);
-        for name in &edit.album_artists {
-            let _ = tag.push(TagItem::new(ItemKey::AlbumArtist, ItemValue::Text(name.clone())));
-        }
-        tag.remove_key(&ItemKey::Composer);
-        for name in &edit.composers {
-            let _ = tag.push(TagItem::new(ItemKey::Composer, ItemValue::Text(name.clone())));
-        }
-        tag.remove_key(&ItemKey::Genre);
-        for name in &edit.genres {
-            let _ = tag.push(TagItem::new(ItemKey::Genre, ItemValue::Text(name.clone())));
-        }
+        // In the multi-value form each tag format keeps (one NUL-joined
+        // ID3v2 frame, repeated Vorbis fields, …) — see tag_editor::set_items.
+        use super::tag_editor::set_items;
+        set_items(tag, ItemKey::TrackArtist, &edit.artists);
+        set_items(tag, ItemKey::AlbumArtist, &edit.album_artists);
+        set_items(tag, ItemKey::Composer, &edit.composers);
+        set_items(tag, ItemKey::Genre, &edit.genres);
 
         // Extra single-value text fields
         set_text_tag(tag, &ItemKey::Comment, edit.comment.as_deref());

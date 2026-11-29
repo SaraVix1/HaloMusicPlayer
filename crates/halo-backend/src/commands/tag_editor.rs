@@ -1,0 +1,1058 @@
+//! Tag editor window (bulk editing): browse the library by a field, load the
+//! matching tracks' tags from their files, work out exactly what a bulk edit
+//! changes per file (`plan`), write only those fields (`apply_changes`) and
+//! undo the last batch (`undo_batch`).
+//!
+//! Multi-value fields (artists, album artists, composers, genres) are read as
+//! the raw tag items and compared *split* by the scan delimiters, the same way
+//! the scanner fills the database. Fields a bulk edit doesn't touch are never
+//! rewritten. Each written file's old values go into `tag_edit_history`, so a
+//! batch can be undone exactly (raw items restored as they were).
+
+use std::collections::HashSet;
+use std::path::Path;
+use std::sync::Mutex;
+
+use lofty::config::WriteOptions;
+use lofty::file::{AudioFile, TaggedFileExt};
+use lofty::probe::Probe;
+use lofty::tag::{Accessor, ItemKey, ItemValue, Tag, TagItem, TagType};
+use rusqlite::{params, Connection};
+use serde::{Deserialize, Serialize};
+
+use crate::backend::{Backend, BackendEvent};
+use crate::scanner::{read_scan_options, split_multi};
+
+// ── Fields and values ─────────────────────────────────────────────────────────
+
+/// Library field the left panel browses by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum BrowseField {
+    Composer,
+    Artist,
+    AlbumArtist,
+    Album,
+    Genre,
+    Year,
+    Folder,
+}
+
+impl BrowseField {
+    pub const ALL: [BrowseField; 7] = [
+        BrowseField::Composer,
+        BrowseField::Artist,
+        BrowseField::AlbumArtist,
+        BrowseField::Album,
+        BrowseField::Genre,
+        BrowseField::Year,
+        BrowseField::Folder,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            BrowseField::Composer => "Composer",
+            BrowseField::Artist => "Artist",
+            BrowseField::AlbumArtist => "Album artist",
+            BrowseField::Album => "Album",
+            BrowseField::Genre => "Genre",
+            BrowseField::Year => "Year",
+            BrowseField::Folder => "Folder",
+        }
+    }
+
+    /// (name table, junction table, junction column) for multi-value fields.
+    fn junction(self) -> Option<(&'static str, &'static str, &'static str)> {
+        match self {
+            BrowseField::Composer => Some(("composers", "track_composers", "composer_id")),
+            BrowseField::Artist => Some(("artists", "track_artists", "artist_id")),
+            BrowseField::AlbumArtist => Some(("album_artists", "track_album_artists", "album_artist_id")),
+            BrowseField::Genre => Some(("genres", "track_genres", "genre_id")),
+            _ => None,
+        }
+    }
+}
+
+impl std::fmt::Display for BrowseField {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.label())
+    }
+}
+
+/// A tag field the editor can change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Field {
+    Title,
+    Album,
+    Artists,
+    AlbumArtists,
+    Composers,
+    Genres,
+    Year,
+    Track,
+    TrackTotal,
+    Disc,
+    DiscTotal,
+    Comment,
+    Publisher,
+    Copyright,
+    Language,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Text,
+    Number,
+    List,
+}
+
+impl Field {
+    pub const ALL: [Field; 15] = [
+        Field::Title,
+        Field::Artists,
+        Field::Album,
+        Field::AlbumArtists,
+        Field::Composers,
+        Field::Genres,
+        Field::Year,
+        Field::Track,
+        Field::TrackTotal,
+        Field::Disc,
+        Field::DiscTotal,
+        Field::Comment,
+        Field::Publisher,
+        Field::Copyright,
+        Field::Language,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Field::Title => "Title",
+            Field::Album => "Album",
+            Field::Artists => "Artist",
+            Field::AlbumArtists => "Album artist",
+            Field::Composers => "Composer",
+            Field::Genres => "Genre",
+            Field::Year => "Year",
+            Field::Track => "Track #",
+            Field::TrackTotal => "Track total",
+            Field::Disc => "Disc #",
+            Field::DiscTotal => "Disc total",
+            Field::Comment => "Comment",
+            Field::Publisher => "Publisher",
+            Field::Copyright => "Copyright",
+            Field::Language => "Language",
+        }
+    }
+
+    pub fn kind(self) -> Kind {
+        match self {
+            Field::Artists | Field::AlbumArtists | Field::Composers | Field::Genres => Kind::List,
+            Field::Year | Field::Track | Field::TrackTotal | Field::Disc | Field::DiscTotal => Kind::Number,
+            _ => Kind::Text,
+        }
+    }
+}
+
+/// A field's value. Lists hold the raw tag items (one item may still contain
+/// several delimited names, e.g. "A, B").
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Value {
+    Text(Option<String>),
+    Number(Option<u32>),
+    List(Vec<String>),
+}
+
+impl Value {
+    /// For display / comparison: lists split by the scan delimiters and joined
+    /// with "; ", empty as "".
+    pub fn display(&self, delims: &str) -> String {
+        match self {
+            Value::Text(v) => v.clone().unwrap_or_default(),
+            Value::Number(n) => n.map(|n| n.to_string()).unwrap_or_default(),
+            Value::List(items) => split_multi(items, delims).join("; "),
+        }
+    }
+}
+
+/// One track's editable tags, as read from its file.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TrackTags {
+    pub id: i64,
+    pub file_path: String,
+    /// Set when the file couldn't be read; such rows can't be edited.
+    pub error: Option<String>,
+    pub title: Option<String>,
+    pub album: Option<String>,
+    pub artists: Vec<String>,
+    pub album_artists: Vec<String>,
+    pub composers: Vec<String>,
+    pub genres: Vec<String>,
+    pub year: Option<u32>,
+    pub track: Option<u32>,
+    pub track_total: Option<u32>,
+    pub disc: Option<u32>,
+    pub disc_total: Option<u32>,
+    pub comment: Option<String>,
+    pub publisher: Option<String>,
+    pub copyright: Option<String>,
+    pub language: Option<String>,
+}
+
+impl TrackTags {
+    pub fn get(&self, f: Field) -> Value {
+        match f {
+            Field::Title => Value::Text(self.title.clone()),
+            Field::Album => Value::Text(self.album.clone()),
+            Field::Artists => Value::List(self.artists.clone()),
+            Field::AlbumArtists => Value::List(self.album_artists.clone()),
+            Field::Composers => Value::List(self.composers.clone()),
+            Field::Genres => Value::List(self.genres.clone()),
+            Field::Year => Value::Number(self.year),
+            Field::Track => Value::Number(self.track),
+            Field::TrackTotal => Value::Number(self.track_total),
+            Field::Disc => Value::Number(self.disc),
+            Field::DiscTotal => Value::Number(self.disc_total),
+            Field::Comment => Value::Text(self.comment.clone()),
+            Field::Publisher => Value::Text(self.publisher.clone()),
+            Field::Copyright => Value::Text(self.copyright.clone()),
+            Field::Language => Value::Text(self.language.clone()),
+        }
+    }
+
+    pub fn set(&mut self, f: Field, v: Value) {
+        let text = |v: Value| match v {
+            Value::Text(t) => t,
+            _ => None,
+        };
+        let num = |v: Value| match v {
+            Value::Number(n) => n,
+            _ => None,
+        };
+        let list = |v: Value| match v {
+            Value::List(l) => l,
+            _ => Vec::new(),
+        };
+        match f {
+            Field::Title => self.title = text(v),
+            Field::Album => self.album = text(v),
+            Field::Artists => self.artists = list(v),
+            Field::AlbumArtists => self.album_artists = list(v),
+            Field::Composers => self.composers = list(v),
+            Field::Genres => self.genres = list(v),
+            Field::Year => self.year = num(v),
+            Field::Track => self.track = num(v),
+            Field::TrackTotal => self.track_total = num(v),
+            Field::Disc => self.disc = num(v),
+            Field::DiscTotal => self.disc_total = num(v),
+            Field::Comment => self.comment = text(v),
+            Field::Publisher => self.publisher = text(v),
+            Field::Copyright => self.copyright = text(v),
+            Field::Language => self.language = text(v),
+        }
+    }
+
+    pub fn file_name(&self) -> &str {
+        Path::new(&self.file_path)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or(&self.file_path)
+    }
+}
+
+// ── Edits and the change plan ─────────────────────────────────────────────────
+
+/// What to do to a multi-value field on every selected track.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ListOp {
+    Replace(Vec<String>),
+    Add(Vec<String>),
+    Remove(Vec<String>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Op {
+    /// Set a text / number field on every track (`None` clears it).
+    Set(Value),
+    List(ListOp),
+}
+
+/// The edits the user made in the form: only these fields are touched.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BulkEdit {
+    pub ops: Vec<(Field, Op)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FieldChange {
+    pub field: Field,
+    pub old: Value,
+    pub new: Value,
+}
+
+/// Everything one file will get, for the preview and for writing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrackChange {
+    pub track_id: i64,
+    pub file_path: String,
+    pub changes: Vec<FieldChange>,
+}
+
+fn clean_text(v: &Option<String>) -> Option<String> {
+    v.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(String::from)
+}
+
+fn contains_ci(list: &[String], name: &str) -> bool {
+    list.iter().any(|x| x.eq_ignore_ascii_case(name))
+}
+
+/// The new value of `f` on a track after `op`, or `None` when it stays as is.
+fn apply_op(old: &Value, op: &Op, delims: &str) -> Option<Value> {
+    match (old, op) {
+        (Value::Text(o), Op::Set(Value::Text(n))) => {
+            let n = clean_text(n);
+            (clean_text(o) != n).then_some(Value::Text(n))
+        }
+        (Value::Number(o), Op::Set(Value::Number(n))) => (o != n).then_some(Value::Number(*n)),
+        (Value::List(raw), Op::List(lop)) => {
+            let current = split_multi(raw, delims);
+            let new: Vec<String> = match lop {
+                ListOp::Replace(names) => split_multi(names, delims),
+                ListOp::Add(names) => {
+                    let mut out = current.clone();
+                    for n in split_multi(names, delims) {
+                        if !contains_ci(&out, &n) {
+                            out.push(n);
+                        }
+                    }
+                    out
+                }
+                ListOp::Remove(names) => {
+                    let names = split_multi(names, delims);
+                    current.iter().filter(|c| !contains_ci(&names, c)).cloned().collect()
+                }
+            };
+            (new != current).then_some(Value::List(new))
+        }
+        _ => None,
+    }
+}
+
+/// Work out exactly what `edit` changes on each of `tracks` (unreadable files
+/// and fields that would stay the same are left out).
+pub fn plan(tracks: &[TrackTags], edit: &BulkEdit, delims: &str) -> Vec<TrackChange> {
+    tracks
+        .iter()
+        .filter(|t| t.error.is_none())
+        .filter_map(|t| {
+            let changes: Vec<FieldChange> = edit
+                .ops
+                .iter()
+                .filter_map(|(f, op)| {
+                    let old = t.get(*f);
+                    apply_op(&old, op, delims).map(|new| FieldChange { field: *f, old, new })
+                })
+                .collect();
+            (!changes.is_empty()).then(|| TrackChange {
+                track_id: t.id,
+                file_path: t.file_path.clone(),
+                changes,
+            })
+        })
+        .collect()
+}
+
+// ── Browsing ──────────────────────────────────────────────────────────────────
+
+/// A value of the browsed field with how many tracks have it. An empty name
+/// stands for tracks where the field is empty.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NameCount {
+    pub name: String,
+    pub count: i64,
+}
+
+fn parent_dir(path: &str) -> String {
+    Path::new(path)
+        .parent()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+fn query_pairs(conn: &Connection, sql: &str) -> Result<Vec<(String, i64)>, String> {
+    let mut stmt = conn.prepare(sql).map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([], |r| Ok((r.get::<_, Option<String>>(0)?.unwrap_or_default(), r.get::<_, i64>(1)?)))
+        .map_err(|e| e.to_string())?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+}
+
+/// Every value of `field` with its track count, sorted by name; tracks with
+/// the field empty come first as `""` (when there are any).
+pub fn list_names(conn: &Connection, field: BrowseField) -> Result<Vec<NameCount>, String> {
+    let mut pairs: Vec<(String, i64)> = match field {
+        f if f.junction().is_some() => {
+            let (table, junction, col) = f.junction().unwrap();
+            let mut v = query_pairs(
+                conn,
+                &format!(
+                    "SELECT n.name, COUNT(DISTINCT j.track_id) FROM {table} n
+                     JOIN {junction} j ON j.{col} = n.id
+                     GROUP BY n.id ORDER BY n.name COLLATE NOCASE"
+                ),
+            )?;
+            let empty: i64 = conn
+                .query_row(
+                    &format!(
+                        "SELECT COUNT(*) FROM tracks t
+                         WHERE NOT EXISTS (SELECT 1 FROM {junction} j WHERE j.track_id = t.id)"
+                    ),
+                    [],
+                    |r| r.get(0),
+                )
+                .map_err(|e| e.to_string())?;
+            v.insert(0, (String::new(), empty));
+            v
+        }
+        BrowseField::Album => query_pairs(
+            conn,
+            "SELECT COALESCE(TRIM(album_name), ''), COUNT(*) FROM tracks
+             GROUP BY 1 ORDER BY 1 COLLATE NOCASE",
+        )?,
+        BrowseField::Year => query_pairs(
+            conn,
+            "SELECT COALESCE(CAST(year AS TEXT), ''), COUNT(*) FROM tracks
+             GROUP BY 1 ORDER BY 1 DESC",
+        )?,
+        _ => {
+            // Folder: the directory each file is in.
+            let mut stmt = conn.prepare("SELECT file_path FROM tracks").map_err(|e| e.to_string())?;
+            let paths = stmt
+                .query_map([], |r| r.get::<_, String>(0))
+                .map_err(|e| e.to_string())?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| e.to_string())?;
+            let mut counts: std::collections::BTreeMap<String, i64> = Default::default();
+            for p in paths {
+                *counts.entry(parent_dir(&p)).or_default() += 1;
+            }
+            counts.into_iter().collect()
+        }
+    };
+    // Year sorts newest first, but "no year" belongs at the top like the rest.
+    if let Some(i) = pairs.iter().position(|(n, _)| n.is_empty()) {
+        let e = pairs.remove(i);
+        pairs.insert(0, e);
+    }
+    Ok(pairs
+        .into_iter()
+        .filter(|(_, c)| *c > 0)
+        .map(|(name, count)| NameCount { name, count })
+        .collect())
+}
+
+/// Ids of the tracks that have any of `names` in `field`, in album order.
+pub fn track_ids_for(conn: &Connection, field: BrowseField, names: &[String]) -> Result<Vec<i64>, String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, file_path, COALESCE(TRIM(album_name), ''), COALESCE(CAST(year AS TEXT), '')
+             FROM tracks
+             ORDER BY album_name COLLATE NOCASE, disc_number, track_number, title COLLATE NOCASE",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?)))
+        .map_err(|e| e.to_string())?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())?;
+
+    let wanted: HashSet<&str> = names.iter().map(String::as_str).collect();
+    let keep: HashSet<i64> = match field.junction() {
+        Some((table, junction, col)) => {
+            let mut ids = HashSet::new();
+            let mut by_name = conn
+                .prepare(&format!(
+                    "SELECT j.track_id FROM {junction} j JOIN {table} n ON n.id = j.{col} WHERE n.name = ?1"
+                ))
+                .map_err(|e| e.to_string())?;
+            for name in names.iter().filter(|n| !n.is_empty()) {
+                let found = by_name
+                    .query_map([name], |r| r.get::<_, i64>(0))
+                    .map_err(|e| e.to_string())?;
+                for id in found {
+                    ids.insert(id.map_err(|e| e.to_string())?);
+                }
+            }
+            if wanted.contains("") {
+                let mut empty = conn
+                    .prepare(&format!(
+                        "SELECT t.id FROM tracks t
+                         WHERE NOT EXISTS (SELECT 1 FROM {junction} j WHERE j.track_id = t.id)"
+                    ))
+                    .map_err(|e| e.to_string())?;
+                for id in empty.query_map([], |r| r.get::<_, i64>(0)).map_err(|e| e.to_string())? {
+                    ids.insert(id.map_err(|e| e.to_string())?);
+                }
+            }
+            ids
+        }
+        None => rows
+            .iter()
+            .filter(|(_, path, album, year)| {
+                let v = match field {
+                    BrowseField::Album => album.clone(),
+                    BrowseField::Year => year.clone(),
+                    _ => parent_dir(path),
+                };
+                wanted.contains(v.as_str())
+            })
+            .map(|(id, ..)| *id)
+            .collect(),
+    };
+    Ok(rows.into_iter().map(|(id, ..)| id).filter(|id| keep.contains(id)).collect())
+}
+
+// ── Reading and writing files ─────────────────────────────────────────────────
+
+/// Read one file's editable tags (primary tag, else the first one).
+pub fn read_file(id: i64, file_path: &str) -> TrackTags {
+    let mut t = TrackTags {
+        id,
+        file_path: file_path.to_string(),
+        ..Default::default()
+    };
+    let tagged = match Probe::open(file_path).and_then(|p| p.read()) {
+        Ok(f) => f,
+        Err(e) => {
+            t.error = Some(e.to_string());
+            return t;
+        }
+    };
+    let Some(tag) = tagged.primary_tag().or_else(|| tagged.first_tag()) else {
+        return t;
+    };
+    let strings = |k: &ItemKey| tag.get_strings(k).map(String::from).collect::<Vec<_>>();
+    t.title = tag.title().map(|s| s.to_string());
+    t.album = tag.album().map(|s| s.to_string());
+    t.artists = strings(&ItemKey::TrackArtist);
+    if t.artists.is_empty() {
+        t.artists.extend(tag.artist().map(|s| s.to_string()));
+    }
+    t.album_artists = strings(&ItemKey::AlbumArtist);
+    t.composers = strings(&ItemKey::Composer);
+    t.genres = strings(&ItemKey::Genre);
+    if t.genres.is_empty() {
+        t.genres.extend(tag.genre().map(|s| s.to_string()));
+    }
+    t.year = tag.year();
+    t.track = tag.track();
+    t.track_total = tag.track_total();
+    t.disc = tag.disk();
+    t.disc_total = tag.disk_total();
+    t.comment = tag.get_string(&ItemKey::Comment).map(String::from);
+    t.publisher = tag.get_string(&ItemKey::Label).map(String::from);
+    t.copyright = tag.get_string(&ItemKey::CopyrightMessage).map(String::from);
+    t.language = tag.get_string(&ItemKey::Language).map(String::from);
+    t
+}
+
+/// Read the tags of `ids` from their files (in the given order).
+pub fn load_tracks(db: &Mutex<Connection>, ids: &[i64]) -> Result<Vec<TrackTags>, String> {
+    let paths: Vec<(i64, String)> = {
+        let conn = db.lock().map_err(|e| e.to_string())?;
+        let mut stmt = conn
+            .prepare("SELECT file_path FROM tracks WHERE id = ?1")
+            .map_err(|e| e.to_string())?;
+        ids.iter()
+            .filter_map(|id| stmt.query_row([id], |r| r.get::<_, String>(0)).ok().map(|p| (*id, p)))
+            .collect()
+    };
+    Ok(paths.iter().map(|(id, p)| read_file(*id, p)).collect())
+}
+
+/// Replace `key` with `items`, in the multi-value form the tag format keeps:
+/// Vorbis comments repeat the field; ID3v2 and APE separate values with NUL
+/// (pushing several ID3v2 items keeps only the last one!); MP4 and the rest
+/// get one "; "-joined value, which the scanner splits again.
+pub(crate) fn set_items(tag: &mut Tag, key: ItemKey, items: &[String]) {
+    tag.remove_key(&key);
+    let items: Vec<&String> = items.iter().filter(|s| !s.trim().is_empty()).collect();
+    if items.is_empty() {
+        return;
+    }
+    let joined = |sep: &str| vec![items.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(sep)];
+    let values: Vec<String> = match tag.tag_type() {
+        TagType::VorbisComments => items.into_iter().cloned().collect(),
+        TagType::Id3v2 | TagType::Ape => joined("\0"),
+        _ => joined("; "),
+    };
+    for v in values {
+        let _ = tag.push(TagItem::new(key.clone(), ItemValue::Text(v)));
+    }
+}
+
+fn set_one(tag: &mut Tag, key: ItemKey, v: &Option<String>) {
+    set_items(tag, key, v.as_slice());
+}
+
+/// Write `fields` (and nothing else) into the file at `path`. Files without
+/// any tag get one of their format's primary type.
+pub fn write_fields(path: &str, fields: &[(Field, Value)]) -> Result<(), String> {
+    let mut tagged = Probe::open(path)
+        .and_then(|p| p.read())
+        .map_err(|e| format!("Cannot read tags: {e}"))?;
+    if tagged.primary_tag().is_none() && tagged.first_tag().is_none() {
+        let kind = tagged.primary_tag_type();
+        tagged.insert_tag(Tag::new(kind));
+    }
+    let tag = match tagged.primary_tag().is_some() {
+        true => tagged.primary_tag_mut(),
+        false => tagged.first_tag_mut(),
+    }
+    .ok_or("No tag found in file")?;
+
+    for (f, v) in fields {
+        match (f, v) {
+            (Field::Title, Value::Text(t)) => match t {
+                Some(t) => tag.set_title(t.clone()),
+                None => tag.remove_title(),
+            },
+            (Field::Album, Value::Text(t)) => match t {
+                Some(t) => tag.set_album(t.clone()),
+                None => tag.remove_album(),
+            },
+            (Field::Artists, Value::List(l)) => set_items(tag, ItemKey::TrackArtist, l),
+            (Field::AlbumArtists, Value::List(l)) => set_items(tag, ItemKey::AlbumArtist, l),
+            (Field::Composers, Value::List(l)) => set_items(tag, ItemKey::Composer, l),
+            (Field::Genres, Value::List(l)) => set_items(tag, ItemKey::Genre, l),
+            (Field::Year, Value::Number(n)) => match n {
+                Some(n) => tag.set_year(*n),
+                None => tag.remove_year(),
+            },
+            (Field::Track, Value::Number(n)) => match n {
+                Some(n) => tag.set_track(*n),
+                None => tag.remove_track(),
+            },
+            (Field::TrackTotal, Value::Number(n)) => match n {
+                Some(n) => tag.set_track_total(*n),
+                None => tag.remove_track_total(),
+            },
+            (Field::Disc, Value::Number(n)) => match n {
+                Some(n) => tag.set_disk(*n),
+                None => tag.remove_disk(),
+            },
+            (Field::DiscTotal, Value::Number(n)) => match n {
+                Some(n) => tag.set_disk_total(*n),
+                None => tag.remove_disk_total(),
+            },
+            (Field::Comment, Value::Text(t)) => set_one(tag, ItemKey::Comment, t),
+            (Field::Publisher, Value::Text(t)) => set_one(tag, ItemKey::Label, t),
+            (Field::Copyright, Value::Text(t)) => set_one(tag, ItemKey::CopyrightMessage, t),
+            (Field::Language, Value::Text(t)) => set_one(tag, ItemKey::Language, t),
+            _ => return Err(format!("{} got the wrong kind of value", f.label())),
+        }
+    }
+    tagged
+        .save_to_path(path, WriteOptions::default())
+        .map_err(|e| format!("Failed to save tags: {e}"))
+}
+
+fn upsert_name(conn: &Connection, table: &str, name: &str) -> Result<i64, String> {
+    conn.execute(&format!("INSERT OR IGNORE INTO {table} (name) VALUES (?1)"), [name])
+        .map_err(|e| e.to_string())?;
+    conn.query_row(&format!("SELECT id FROM {table} WHERE name = ?1"), [name], |r| r.get(0))
+        .map_err(|e| e.to_string())
+}
+
+/// Mirror written fields into Halo's database (the columns and junction tables
+/// it keeps; comment, publisher, … live only in the file).
+pub fn update_db(conn: &Connection, track_id: i64, fields: &[(Field, Value)], delims: &str) -> Result<(), String> {
+    let err = |e: rusqlite::Error| e.to_string();
+    for (f, v) in fields {
+        let column = match f {
+            Field::Title => Some("title"),
+            Field::Album => Some("album_name"),
+            Field::Year => Some("year"),
+            Field::Track => Some("track_number"),
+            Field::Disc => Some("disc_number"),
+            _ => None,
+        };
+        if let Some(col) = column {
+            let sql = format!("UPDATE tracks SET {col} = ?2 WHERE id = ?1");
+            match v {
+                Value::Text(t) => conn.execute(&sql, params![track_id, t]).map_err(err)?,
+                Value::Number(n) => conn.execute(&sql, params![track_id, n]).map_err(err)?,
+                Value::List(_) => 0,
+            };
+            continue;
+        }
+        let browse = match f {
+            Field::Artists => BrowseField::Artist,
+            Field::AlbumArtists => BrowseField::AlbumArtist,
+            Field::Composers => BrowseField::Composer,
+            Field::Genres => BrowseField::Genre,
+            _ => continue,
+        };
+        let (table, junction, col) = browse.junction().expect("list field");
+        let Value::List(items) = v else { continue };
+        conn.execute(&format!("DELETE FROM {junction} WHERE track_id = ?1"), [track_id])
+            .map_err(err)?;
+        for name in split_multi(items, delims) {
+            let id = upsert_name(conn, table, &name)?;
+            conn.execute(
+                &format!("INSERT OR IGNORE INTO {junction} (track_id, {col}) VALUES (?1, ?2)"),
+                params![track_id, id],
+            )
+            .map_err(err)?;
+        }
+    }
+    Ok(())
+}
+
+pub fn delimiters(conn: &Connection) -> String {
+    read_scan_options(conn).map(|(d, _)| d).unwrap_or_else(|_| ",;|:&".into())
+}
+
+/// Result of writing one file.
+#[derive(Debug, Clone)]
+pub struct WriteResult {
+    pub track_id: i64,
+    pub file_path: String,
+    pub error: Option<String>,
+}
+
+fn now_unix() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// Write `changes` (one chunk of a batch) to the files and the database, and
+/// record the old values under `batch_id` for undo. A file that fails is
+/// reported and skipped; the rest go on. Call `finish_batch` after the last
+/// chunk.
+pub fn apply_changes(db: &Mutex<Connection>, batch_id: i64, changes: &[TrackChange]) -> Vec<WriteResult> {
+    let delims = db.lock().map(|c| delimiters(&c)).unwrap_or_else(|_| ",;|:&".into());
+    changes
+        .iter()
+        .map(|c| {
+            let fields: Vec<(Field, Value)> = c.changes.iter().map(|fc| (fc.field, fc.new.clone())).collect();
+            let result = write_fields(&c.file_path, &fields).and_then(|()| {
+                let conn = db.lock().map_err(|e| e.to_string())?;
+                update_db(&conn, c.track_id, &fields, &delims)?;
+                let json = serde_json::to_string(&c.changes).map_err(|e| e.to_string())?;
+                conn.execute(
+                    "INSERT INTO tag_edit_history (batch_id, track_id, file_path, changes, created_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![batch_id, c.track_id, c.file_path, json, now_unix()],
+                )
+                .map_err(|e| e.to_string())?;
+                Ok(())
+            });
+            WriteResult {
+                track_id: c.track_id,
+                file_path: c.file_path.clone(),
+                error: result.err(),
+            }
+        })
+        .collect()
+}
+
+/// How many batches of undo history to keep.
+const KEEP_BATCHES: i64 = 20;
+
+/// After the last chunk: drop old undo history and tell every view the library
+/// changed (once per batch, not once per file).
+pub fn finish_batch(app: &Backend) -> Result<(), String> {
+    {
+        let conn = app.db().lock().map_err(|e| e.to_string())?;
+        conn.execute(
+            "DELETE FROM tag_edit_history WHERE batch_id NOT IN
+             (SELECT DISTINCT batch_id FROM tag_edit_history ORDER BY batch_id DESC LIMIT ?1)",
+            [KEEP_BATCHES],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    app.emit(BackendEvent::LibraryChanged);
+    Ok(())
+}
+
+/// The newest batch that can be undone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BatchInfo {
+    pub batch_id: i64,
+    pub files: i64,
+}
+
+pub fn last_batch(conn: &Connection) -> Result<Option<BatchInfo>, String> {
+    conn.query_row(
+        "SELECT batch_id, COUNT(*) FROM tag_edit_history
+         GROUP BY batch_id ORDER BY batch_id DESC LIMIT 1",
+        [],
+        |r| Ok(BatchInfo { batch_id: r.get(0)?, files: r.get(1)? }),
+    )
+    .map(Some)
+    .or_else(|e| match e {
+        rusqlite::Error::QueryReturnedNoRows => Ok(None),
+        e => Err(e.to_string()),
+    })
+}
+
+/// Put back the old values of every file in `batch_id`, then forget the
+/// batch. Files that fail keep their history row so undo can be retried.
+pub fn undo_batch(app: &Backend, batch_id: i64) -> Result<Vec<WriteResult>, String> {
+    let results = undo_batch_in(app.db(), batch_id)?;
+    app.emit(BackendEvent::LibraryChanged);
+    Ok(results)
+}
+
+fn undo_batch_in(db: &Mutex<Connection>, batch_id: i64) -> Result<Vec<WriteResult>, String> {
+    let (rows, delims) = {
+        let conn = db.lock().map_err(|e| e.to_string())?;
+        let mut stmt = conn
+            .prepare("SELECT id, track_id, file_path, changes FROM tag_edit_history WHERE batch_id = ?1")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([batch_id], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?))
+            })
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+        (rows, delimiters(&conn))
+    };
+    let results = rows
+        .into_iter()
+        .map(|(row_id, track_id, file_path, json)| {
+            let result = serde_json::from_str::<Vec<FieldChange>>(&json)
+                .map_err(|e| e.to_string())
+                .and_then(|changes| {
+                    let fields: Vec<(Field, Value)> = changes.into_iter().map(|c| (c.field, c.old)).collect();
+                    write_fields(&file_path, &fields)?;
+                    let conn = db.lock().map_err(|e| e.to_string())?;
+                    update_db(&conn, track_id, &fields, &delims)?;
+                    conn.execute("DELETE FROM tag_edit_history WHERE id = ?1", [row_id])
+                        .map_err(|e| e.to_string())?;
+                    Ok(())
+                });
+            WriteResult { track_id, file_path, error: result.err() }
+        })
+        .collect();
+    Ok(results)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const D: &str = ",;|:&";
+
+    fn track(id: i64) -> TrackTags {
+        TrackTags {
+            id,
+            file_path: format!("/music/{id}.mp3"),
+            title: Some(format!("Song {id}")),
+            album: Some("Album".into()),
+            artists: vec!["A".into()],
+            composers: vec!["Ilaiyaraaja".into()],
+            year: Some(1990),
+            ..Default::default()
+        }
+    }
+
+    fn edit(ops: Vec<(Field, Op)>) -> BulkEdit {
+        BulkEdit { ops }
+    }
+
+    #[test]
+    fn untouched_and_unchanged_fields_are_left_out() {
+        let tracks = vec![track(1), track(2)];
+        // Same album as before: nothing to write.
+        let e = edit(vec![(Field::Album, Op::Set(Value::Text(Some("Album".into()))))]);
+        assert!(plan(&tracks, &e, D).is_empty());
+        // New year on both, nothing else listed.
+        let e = edit(vec![(Field::Year, Op::Set(Value::Number(Some(1991))))]);
+        let p = plan(&tracks, &e, D);
+        assert_eq!(p.len(), 2);
+        assert_eq!(
+            p[0].changes,
+            vec![FieldChange { field: Field::Year, old: Value::Number(Some(1990)), new: Value::Number(Some(1991)) }]
+        );
+    }
+
+    #[test]
+    fn text_is_trimmed_and_empty_clears() {
+        let tracks = vec![track(1)];
+        let e = edit(vec![(Field::Album, Op::Set(Value::Text(Some("  Album  ".into()))))]);
+        assert!(plan(&tracks, &e, D).is_empty());
+        let e = edit(vec![(Field::Album, Op::Set(Value::Text(Some("  ".into()))))]);
+        assert_eq!(plan(&tracks, &e, D)[0].changes[0].new, Value::Text(None));
+        // Clearing an already-empty field changes nothing.
+        let e = edit(vec![(Field::Comment, Op::Set(Value::Text(None)))]);
+        assert!(plan(&tracks, &e, D).is_empty());
+    }
+
+    #[test]
+    fn list_ops_replace_add_remove() {
+        let mut t = track(1);
+        t.artists = vec!["A, B".into()]; // one raw item holding two names
+        let tracks = vec![t];
+        let run = |op: ListOp| plan(&tracks, &edit(vec![(Field::Artists, Op::List(op))]), D);
+
+        assert_eq!(run(ListOp::Add(vec!["C".into()]))[0].changes[0].new, Value::List(vec!["A".into(), "B".into(), "C".into()]));
+        // Adding a name that's already there (any case) changes nothing.
+        assert!(run(ListOp::Add(vec!["b".into()])).is_empty());
+        assert_eq!(run(ListOp::Remove(vec!["a".into()]))[0].changes[0].new, Value::List(vec!["B".into()]));
+        assert!(run(ListOp::Remove(vec!["Z".into()])).is_empty());
+        // Replace with the same names (split) is no change; old keeps the raw item.
+        assert!(run(ListOp::Replace(vec!["A; B".into()])).is_empty());
+        let p = run(ListOp::Replace(vec!["X".into()]));
+        assert_eq!(p[0].changes[0].old, Value::List(vec!["A, B".into()]));
+        assert_eq!(p[0].changes[0].new, Value::List(vec!["X".into()]));
+    }
+
+    #[test]
+    fn unreadable_files_are_skipped() {
+        let mut bad = track(2);
+        bad.error = Some("missing".into());
+        let e = edit(vec![(Field::Year, Op::Set(Value::Number(Some(2000))))]);
+        let p = plan(&[track(1), bad], &e, D);
+        assert_eq!(p.iter().map(|c| c.track_id).collect::<Vec<_>>(), vec![1]);
+    }
+
+    fn db() -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::db::migrations::run(&conn).unwrap();
+        for (id, path, album, year) in [
+            (1, "/m/a/1.mp3", "X", Some(1990)),
+            (2, "/m/a/2.mp3", "X", None),
+            (3, "/m/b/3.mp3", "Y", Some(1990)),
+        ] {
+            conn.execute(
+                "INSERT INTO tracks (id, file_path, title, album_name, year) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![id, path, format!("T{id}"), album, year],
+            )
+            .unwrap();
+        }
+        update_db(&conn, 1, &[(Field::Composers, Value::List(vec!["Deva, Ilaiyaraaja".into()]))], D).unwrap();
+        update_db(&conn, 3, &[(Field::Composers, Value::List(vec!["Deva".into()]))], D).unwrap();
+        conn
+    }
+
+    #[test]
+    fn browse_names_counts_and_empty() {
+        let conn = db();
+        let names = list_names(&conn, BrowseField::Composer).unwrap();
+        let got: Vec<(&str, i64)> = names.iter().map(|n| (n.name.as_str(), n.count)).collect();
+        assert_eq!(got, vec![("", 1), ("Deva", 2), ("Ilaiyaraaja", 1)]);
+        let years: Vec<String> = list_names(&conn, BrowseField::Year).unwrap().into_iter().map(|n| n.name).collect();
+        assert_eq!(years, vec!["", "1990"]);
+        let folders = list_names(&conn, BrowseField::Folder).unwrap();
+        assert_eq!(folders.iter().map(|n| n.count).collect::<Vec<_>>(), vec![2, 1]);
+    }
+
+    #[test]
+    fn browse_track_ids() {
+        let conn = db();
+        assert_eq!(track_ids_for(&conn, BrowseField::Composer, &["Deva".into()]).unwrap(), vec![1, 3]);
+        assert_eq!(track_ids_for(&conn, BrowseField::Composer, &["".into()]).unwrap(), vec![2]);
+        assert_eq!(track_ids_for(&conn, BrowseField::Year, &["".into()]).unwrap(), vec![2]);
+        assert_eq!(track_ids_for(&conn, BrowseField::Album, &["Y".into(), "X".into()]).unwrap(), vec![1, 2, 3]);
+        assert_eq!(track_ids_for(&conn, BrowseField::Folder, &["/m/b".into()]).unwrap(), vec![3]);
+    }
+
+    #[test]
+    fn update_db_mirrors_columns_and_names() {
+        let conn = db();
+        update_db(
+            &conn,
+            2,
+            &[
+                (Field::Title, Value::Text(Some("New".into()))),
+                (Field::Year, Value::Number(Some(2001))),
+                (Field::Composers, Value::List(vec!["Deva".into()])),
+            ],
+            D,
+        )
+        .unwrap();
+        let (title, year): (String, i64) =
+            conn.query_row("SELECT title, year FROM tracks WHERE id = 2", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        assert_eq!((title.as_str(), year), ("New", 2001));
+        let mut ids = track_ids_for(&conn, BrowseField::Composer, &["Deva".into()]).unwrap();
+        ids.sort();
+        assert_eq!(ids, vec![1, 2, 3]);
+    }
+
+    /// A tiny valid WAV (0.01 s of silence, no tags).
+    fn wav_file(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("halo-tag-editor-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("song.wav");
+        let data = vec![0u8; 882]; // 441 frames, 16-bit mono, 44.1 kHz
+        let mut b = Vec::new();
+        b.extend(b"RIFF");
+        b.extend(&(36 + data.len() as u32).to_le_bytes());
+        b.extend(b"WAVEfmt ");
+        b.extend(&16u32.to_le_bytes());
+        b.extend(&1u16.to_le_bytes()); // PCM
+        b.extend(&1u16.to_le_bytes()); // mono
+        b.extend(&44100u32.to_le_bytes());
+        b.extend(&88200u32.to_le_bytes());
+        b.extend(&2u16.to_le_bytes());
+        b.extend(&16u16.to_le_bytes());
+        b.extend(b"data");
+        b.extend(&(data.len() as u32).to_le_bytes());
+        b.extend(&data);
+        std::fs::write(&path, b).unwrap();
+        path
+    }
+
+    #[test]
+    fn write_read_and_undo_a_real_file() {
+        let path = wav_file("roundtrip");
+        let p = path.to_str().unwrap().to_string();
+        let conn = Connection::open_in_memory().unwrap();
+        crate::db::migrations::run(&conn).unwrap();
+        conn.execute("INSERT INTO tracks (id, file_path, title) VALUES (1, ?1, 'Old')", [&p]).unwrap();
+        let db = Mutex::new(conn);
+
+        // An untagged file gets a tag; only the listed fields are written.
+        write_fields(&p, &[(Field::Title, Value::Text(Some("Old".into()))), (Field::Comment, Value::Text(Some("keep me".into())))]).unwrap();
+        let before = load_tracks(&db, &[1]).unwrap().remove(0);
+        assert_eq!(before.error, None);
+
+        let e = BulkEdit {
+            ops: vec![
+                (Field::Title, Op::Set(Value::Text(Some("New".into())))),
+                (Field::Composers, Op::List(ListOp::Replace(vec!["Deva; Ilaiyaraaja".into()]))),
+                (Field::Year, Op::Set(Value::Number(Some(1995)))),
+            ],
+        };
+        let changes = plan(std::slice::from_ref(&before), &e, D);
+        let results = apply_changes(&db, 42, &changes);
+        assert!(results.iter().all(|r| r.error.is_none()), "{results:?}");
+
+        let after = read_file(1, &p);
+        assert_eq!(after.title.as_deref(), Some("New"));
+        assert_eq!(after.composers, vec!["Deva", "Ilaiyaraaja"]);
+        assert_eq!(after.year, Some(1995));
+        assert_eq!(after.comment.as_deref(), Some("keep me"));
+        {
+            let conn = db.lock().unwrap();
+            assert_eq!(last_batch(&conn).unwrap(), Some(BatchInfo { batch_id: 42, files: 1 }));
+            assert_eq!(track_ids_for(&conn, BrowseField::Composer, &["Ilaiyaraaja".into()]).unwrap(), vec![1]);
+        }
+
+        let undone = undo_batch_in(&db, 42).unwrap();
+        assert!(undone.iter().all(|r| r.error.is_none()), "{undone:?}");
+        let restored = read_file(1, &p);
+        assert_eq!(restored, before);
+        let conn = db.lock().unwrap();
+        assert_eq!(last_batch(&conn).unwrap(), None);
+        let title: String = conn.query_row("SELECT title FROM tracks WHERE id = 1", [], |r| r.get(0)).unwrap();
+        assert_eq!(title, "Old");
+        assert!(track_ids_for(&conn, BrowseField::Composer, &["Ilaiyaraaja".into()]).unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+}

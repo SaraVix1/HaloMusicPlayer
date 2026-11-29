@@ -812,6 +812,23 @@ pub fn btn_list_item(selected: bool, r: f32) -> impl Fn(&Theme, button::Status) 
     }
 }
 
+/// A row in a selectable list (tag editor names / songs): accent-tinted when
+/// selected, a light fill on hover.
+pub fn list_row(selected: bool, hovered: bool) -> container::Style {
+    let k = t();
+    let fill = match (selected, hovered) {
+        (true, _) => Some(a(k.primary, if hovered { 0.28 } else { 0.2 })),
+        (false, true) => Some(a(k.muted, 0.5)),
+        _ => None,
+    };
+    container::Style {
+        background: fill.map(Into::into),
+        text_color: Some(k.foreground),
+        border: no_border(R_SM),
+        ..container::Style::default()
+    }
+}
+
 /// Link-style text button (`hover:underline` approximated with a colour shift).
 pub fn btn_link(_: &Theme, status: button::Status) -> button::Style {
     let k = t();

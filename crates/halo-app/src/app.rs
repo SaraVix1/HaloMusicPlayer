@@ -10,7 +10,7 @@ use iced::keyboard::{self, key, Key, Modifiers};
 use iced::widget::{column, container, mouse_area, row, stack};
 use iced::{event, mouse, window, Element, Length, Point, Size, Subscription, Task, Theme};
 
-use crate::components::{context_menu, drop, fullscreen, lyrics, mini, now_playing, palette, sidebar, title_bar, queue_panel};
+use crate::components::{context_menu, drop, fullscreen, lyrics, mini, now_playing, palette, sidebar, tag_editor, title_bar, queue_panel};
 use crate::pages;
 use crate::route::{History, Route};
 use crate::theme;
@@ -95,6 +95,7 @@ pub enum Message {
     Mini(mini::Msg),
     Lyrics(lyrics::Msg),
     Palette(palette::Msg),
+    TagEditor(tag_editor::Msg),
     Page(pages::Msg),
 }
 
@@ -121,6 +122,8 @@ pub struct Halo {
     pub main_size: Size,
     pub main_visible: bool,
     pub mini_id: Option<window::Id>,
+    /// The tag editor window, while it is open.
+    pub tag_editor_id: Option<window::Id>,
 
     pub theme_pref: String,
     /// Settings → Appearance → "Accent from album art".
@@ -142,6 +145,7 @@ pub struct Halo {
     pub context: context_menu::State,
     pub drop: drop::State,
     pub palette: palette::State,
+    pub tag_editor: tag_editor::State,
     pub pages: pages::Pages,
     media_started: bool,
 }
@@ -201,6 +205,7 @@ impl Halo {
             main_size: Size::new(1200.0, 750.0),
             main_visible: true,
             mini_id: None,
+            tag_editor_id: None,
             theme_pref,
             fades: crate::fade::Fades::default(),
             accent_from_art: commands::ui::get_pref(ACCENT_PREF.into(), backend.db())
@@ -222,6 +227,7 @@ impl Halo {
             context: context_menu::State::default(),
             drop: drop::State::default(),
             palette: palette::State::default(),
+            tag_editor: tag_editor::State::default(),
             pages: pages::Pages {
                 library: pages::library::LibraryState::new(&backend),
                 ..Default::default()
@@ -275,6 +281,8 @@ impl Halo {
     pub fn title(&self, id: window::Id) -> String {
         if Some(id) == self.mini_id {
             "Halo Mini".into()
+        } else if Some(id) == self.tag_editor_id {
+            "Tag editor — Halo".into()
         } else {
             "Halo".into()
         }
@@ -386,6 +394,9 @@ impl Halo {
                 if Some(id) == self.mini_id {
                     return self.restore_main();
                 }
+                if Some(id) == self.tag_editor_id {
+                    return window::close(id);
+                }
                 let behavior = self
                     .backend
                     .db()
@@ -445,6 +456,7 @@ impl Halo {
             Message::Mini(m) => mini::update(self, m),
             Message::Lyrics(m) => lyrics::update(self, m),
             Message::Palette(m) => palette::update(self, m),
+            Message::TagEditor(m) => tag_editor::update(self, m),
             Message::Page(m) => pages::update(self, m),
         }
     }
@@ -485,7 +497,7 @@ impl Halo {
             BackendEvent::LibraryChanged => {
                 crate::ui::invalidate_art_cache();
                 crate::thumbs::invalidate();
-                pages::on_library_changed(self)
+                Task::batch([pages::on_library_changed(self), tag_editor::on_library_changed(self)])
             }
             BackendEvent::ScanProgress(p) => pages::on_scan_progress(self, p),
             BackendEvent::EqStateChanged(cfg) => pages::on_eq_changed(self, cfg),
@@ -571,6 +583,19 @@ impl Halo {
             }
             return Task::none();
         }
+        if Some(id) == self.tag_editor_id {
+            return match &key {
+                Key::Named(key::Named::Escape) => match self.tag_editor.stage {
+                    tag_editor::Stage::Preview(_) => self.update(Message::TagEditor(tag_editor::Msg::CancelPreview)),
+                    tag_editor::Stage::Done { .. } => self.update(Message::TagEditor(tag_editor::Msg::Dismiss)),
+                    _ => Task::none(),
+                },
+                _ if crate::shortcuts::shortcut(&key, mods) == Some(crate::shortcuts::Shortcut::TogglePlay) => {
+                    self.update(Message::Player(PlayerCmd::TogglePlay))
+                }
+                _ => Task::none(),
+            };
+        }
         match &key {
             Key::Character(c) if cmd && c.eq_ignore_ascii_case("k") => {
                 palette::toggle(self)
@@ -637,6 +662,10 @@ impl Halo {
             window::Event::Moved(pos) if Some(id) == self.mini_id => mini::on_moved(self, pos),
             window::Event::Closed if Some(id) == self.mini_id => {
                 self.mini_id = None;
+                Task::none()
+            }
+            window::Event::Closed if Some(id) == self.tag_editor_id => {
+                tag_editor::on_closed(self);
                 Task::none()
             }
             window::Event::Closed if Some(id) == self.main_id => iced::exit(),
@@ -708,6 +737,9 @@ impl Halo {
     pub fn view(&self, id: window::Id) -> Element<'_, Message> {
         if Some(id) == self.mini_id {
             return mini::view(self);
+        }
+        if Some(id) == self.tag_editor_id {
+            return tag_editor::view::view(self, id);
         }
         let main_id = id;
         static FIRST_VIEW: std::sync::Once = std::sync::Once::new();
@@ -817,6 +849,9 @@ impl Halo {
         if let Some(s) = fullscreen::subscription(self) {
             subs.push(s);
         }
+        if let Some(s) = tag_editor::subscription(self) {
+            subs.push(s);
+        }
         Subscription::batch(subs)
     }
 }
@@ -833,7 +868,7 @@ pub fn random_index(len: usize) -> usize {
 
 /// Invisible 6px edges/corners on the undecorated main window that start an
 /// OS resize drag (Tauri's undecorated windows were resizable too).
-fn resize_handles<'a>(id: window::Id) -> Element<'a, Message> {
+pub(crate) fn resize_handles<'a>(id: window::Id) -> Element<'a, Message> {
     use window::Direction as D;
     const E: f32 = 6.0;
     let edge = |dir: D, w: Length, h: Length, cursor: mouse::Interaction| -> Element<'a, Message> {

@@ -4,6 +4,7 @@ pub mod smart_playlists;
 pub mod folders;
 pub mod library;
 pub mod metadata_editor;
+pub mod tag_editor;
 pub mod lyrics;
 pub mod player;
 pub mod playlists;
