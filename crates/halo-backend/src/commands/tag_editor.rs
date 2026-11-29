@@ -354,6 +354,51 @@ pub enum Op {
     /// Merge names: every value matching (ignoring case) a name in `.0`
     /// becomes `.1`; other values stay. Works on text and list fields.
     Rename(Vec<String>, String),
+    /// Find & replace inside text and list values.
+    Replace(FindReplace),
+}
+
+/// A find & replace: `find` → `with`, optionally matching case / whole words.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct FindReplace {
+    pub find: String,
+    pub with: String,
+    pub match_case: bool,
+    pub whole_word: bool,
+}
+
+impl FindReplace {
+    /// `s` with every match replaced, or `None` when nothing matched. Runs
+    /// of spaces a replacement leaves behind collapse to one and the ends are
+    /// trimmed ("Song (Remix) Live" − "(Remix)" → "Song Live").
+    pub fn apply(&self, s: &str) -> Option<String> {
+        let find: Vec<char> = self.find.chars().collect();
+        if find.is_empty() {
+            return None;
+        }
+        let chars: Vec<char> = s.chars().collect();
+        let same = |a: char, b: char| {
+            if self.match_case { a == b } else { a == b || a.to_lowercase().eq(b.to_lowercase()) }
+        };
+        let is_word = |c: Option<&char>| c.is_some_and(|c| c.is_alphanumeric());
+        let mut out = String::with_capacity(s.len());
+        let (mut i, mut hit) = (0, false);
+        while i < chars.len() {
+            let fits = i + find.len() <= chars.len()
+                && chars[i..i + find.len()].iter().zip(&find).all(|(a, b)| same(*a, *b))
+                && (!self.whole_word
+                    || (!is_word(i.checked_sub(1).and_then(|j| chars.get(j))) && !is_word(chars.get(i + find.len()))));
+            if fits {
+                out.push_str(&self.with);
+                i += find.len();
+                hit = true;
+            } else {
+                out.push(chars[i]);
+                i += 1;
+            }
+        }
+        hit.then(|| out.split_whitespace().collect::<Vec<_>>().join(" "))
+    }
 }
 
 /// The edits the user made in the form: only these fields are touched.
@@ -396,6 +441,22 @@ fn apply_op(old: &Value, op: &Op, delims: &str) -> Option<Value> {
         (Value::Text(o), Op::Rename(from, to)) => {
             let cur = o.as_deref().map(str::trim).unwrap_or("");
             (!cur.is_empty() && contains_ci(from, cur) && cur != to.trim()).then(|| Value::Text(Some(to.trim().to_string())))
+        }
+        (Value::Text(o), Op::Replace(fr)) => {
+            let new = fr.apply(o.as_deref()?)?;
+            let new = (!new.is_empty()).then_some(new);
+            (new != *o).then_some(Value::Text(new))
+        }
+        (Value::List(raw), Op::Replace(fr)) => {
+            let current = split_multi(raw, delims);
+            let mut new: Vec<String> = Vec::new();
+            for c in &current {
+                let v = fr.apply(c).unwrap_or_else(|| c.clone());
+                if !v.is_empty() && !contains_ci(&new, &v) {
+                    new.push(v);
+                }
+            }
+            (new != current).then_some(Value::List(new))
         }
         (Value::List(raw), Op::Rename(from, to)) => {
             let current = split_multi(raw, delims);
@@ -1362,6 +1423,49 @@ mod tests {
         t.artists = vec!["A".into(), "a.".into()];
         let p = plan(&[t], &edit(vec![(Field::Artists, Op::Rename(vec!["a.".into()], "A".into()))]), D);
         assert_eq!(p[0].changes[0].new, Value::List(vec!["A".into()]));
+    }
+
+    fn fr(find: &str, with: &str, match_case: bool, whole_word: bool) -> FindReplace {
+        FindReplace { find: find.into(), with: with.into(), match_case, whole_word }
+    }
+
+    #[test]
+    fn find_replace_text() {
+        assert_eq!(fr("(F)", "", false, false).apply("Poove Mudhal Poove (F)").as_deref(), Some("Poove Mudhal Poove"));
+        assert_eq!(fr("remix", "Mix", false, false).apply("Song (Remix) REMIX").as_deref(), Some("Song (Mix) Mix"));
+        assert_eq!(fr("remix", "Mix", true, false).apply("Song (Remix)"), None);
+        // Whole words only: "Raja" inside "Rajarajan" stays.
+        assert_eq!(fr("raja", "Raaja", false, true).apply("Raja Rajarajan raja").as_deref(), Some("Raaja Rajarajan Raaja"));
+        // Non-Latin text and case folding.
+        assert_eq!(fr("ÉTÉ", "x", false, false).apply("un été").as_deref(), Some("un x"));
+        assert_eq!(fr("", "x", false, false).apply("abc"), None);
+        assert_eq!(fr("a", "b", false, false).apply("xyz"), None);
+    }
+
+    #[test]
+    fn find_replace_in_plan() {
+        let mut t = track(1);
+        t.title = Some("Hey Keechu Kiliye (M)".into());
+        t.comment = Some("MassTamilan.com".into());
+        t.artists = vec!["Mano, Swarnalatha (Chorus)".into()];
+        let op = |f: &FindReplace| Op::Replace(f.clone());
+        let strip = fr("MassTamilan.com", "", false, false);
+        let e = edit(vec![
+            (Field::Title, op(&fr("(M)", "", false, false))),
+            (Field::Comment, op(&strip)),
+            (Field::Artists, op(&fr(" (Chorus)", "", false, false))),
+            (Field::Album, op(&strip)), // no match: left out
+        ]);
+        let p = plan(&[t], &e, D);
+        let ch: Vec<(Field, Value)> = p[0].changes.iter().map(|c| (c.field, c.new.clone())).collect();
+        assert_eq!(
+            ch,
+            vec![
+                (Field::Title, Value::Text(Some("Hey Keechu Kiliye".into()))),
+                (Field::Comment, Value::Text(None)), // emptied → cleared
+                (Field::Artists, Value::List(vec!["Mano".into(), "Swarnalatha".into()])),
+            ]
+        );
     }
 
     const MB_REPLY: &str = r#"{"artists":[

@@ -5,7 +5,7 @@ use halo_backend::commands::tag_editor::{BrowseField, Field, TrackChange, WriteR
 use iced::widget::{button, column, container, mouse_area, pick_list, row, scrollable, stack, text, text_input};
 use iced::{window, Alignment, Element, Length, Padding};
 
-use super::{alias_matches, form, tm, MergeDraft, Msg, Online, Stage, State};
+use super::{alias_matches, form, tm, MergeDraft, Msg, Online, ReplaceDraft, ReplaceIn, Stage, State};
 use crate::app::{Halo, Message};
 use crate::icons::Icon;
 use crate::pages::common;
@@ -248,6 +248,10 @@ fn edit_panel(st: &State) -> Element<'_, Message> {
     };
     let head = row![
         text(title).size(theme::BODY).font(theme::MEDIUM).width(Length::Fill),
+        button(text("Find & replace").size(theme::SMALL))
+            .padding(Padding::from([2.0, 8.0]))
+            .style(theme::btn_ghost)
+            .on_press_maybe((sel > 0).then(|| tm(Msg::OpenReplace))),
         button(text("Reset").size(theme::SMALL))
             .padding(Padding::from([2.0, 8.0]))
             .style(theme::btn_ghost)
@@ -475,6 +479,7 @@ fn dialog(st: &State) -> Option<Element<'_, Message>> {
     Some(match &st.stage {
         Stage::Editing => return None,
         Stage::Merge(d) => merge_dialog(st, d),
+        Stage::Replace(d) => replace_dialog(st, d),
         Stage::Preview(changes) if changes.is_empty() => ui::modal(
             "Nothing to change",
             ui::muted("The selected songs already have these values.", theme::BODY),
@@ -585,6 +590,81 @@ fn merge_dialog<'a>(st: &'a State, d: &'a MergeDraft) -> Element<'a, Message> {
     ]
     .spacing(8);
     ui::modal("Merge names", body, Some(footer.into()), 480.0, tm(Msg::Dismiss))
+}
+
+/// "Find & replace" in the selected songs, with a live count and examples.
+fn replace_dialog<'a>(st: &'a State, d: &'a ReplaceDraft) -> Element<'a, Message> {
+    let k = t();
+    let input = |ph: &'static str, v: &'a str, f: fn(String) -> Msg| {
+        text_input(ph, v)
+            .on_input(move |s| tm(f(s)))
+            .on_submit(tm(Msg::ConfirmReplace))
+            .size(theme::BODY)
+            .padding(Padding::from([4.0, 8.0]))
+            .style(theme::input_muted)
+    };
+    let label = |s: &'static str| text(s).size(theme::SMALL).font(theme::MEDIUM).color(k.muted_fg);
+    let within = pick_list(ReplaceIn::options(), Some(d.within), |w| tm(Msg::ReplaceWithin(w)))
+        .text_size(theme::BODY)
+        .padding(Padding::from([4.0, 8.0]))
+        .width(Length::Fill)
+        .style(theme::pick)
+        .menu_style(theme::pick_menu);
+
+    let n = st.selected.len();
+    let summary: Element<'a, Message> = if d.fr.find.is_empty() {
+        ui::muted("Type the text to find.", theme::SMALL).into()
+    } else if d.result.is_empty() {
+        ui::muted(format!("No matches in the {} selected.", crate::format::plural(n as i64, "song", "songs")), theme::SMALL).into()
+    } else {
+        let mut col = column![text(format!(
+            "Changes {} of {} selected.",
+            d.result.len(),
+            crate::format::plural(n as i64, "song", "songs")
+        ))
+        .size(theme::SMALL)
+        .font(theme::MEDIUM)]
+        .spacing(4);
+        let show = |s: String| if s.is_empty() { "(empty)".to_string() } else { s };
+        for fc in d.result.iter().flat_map(|c| c.changes.iter()).take(5) {
+            col = col.push(
+                row![
+                    text(fc.field.label()).size(theme::SMALL).color(k.muted_fg).width(96),
+                    text(show(fc.old.display(&st.delims))).size(theme::SMALL).color(a(k.foreground, 0.6)),
+                    text("→").size(theme::SMALL).color(k.muted_fg),
+                    text(show(fc.new.display(&st.delims))).size(theme::SMALL).color(k.primary),
+                ]
+                .spacing(8)
+                .wrap(),
+            );
+        }
+        col.into()
+    };
+    let body = column![
+        column![label("In"), within].spacing(4),
+        column![label("Find"), input("Text to find", &d.fr.find, Msg::ReplaceFind)].spacing(4),
+        column![label("Replace with"), input("Leave empty to remove it", &d.fr.with, Msg::ReplaceWith)].spacing(4),
+        row![
+            ui::check(d.fr.match_case, "Match case", tm(Msg::ReplaceCase(!d.fr.match_case))),
+            ui::check(d.fr.whole_word, "Whole words only", tm(Msg::ReplaceWord(!d.fr.whole_word))),
+        ]
+        .spacing(16),
+        // Fixed height: the dialog doesn't resize (and jump) as you type.
+        container(summary)
+            .padding(Padding::from([8.0, 10.0]))
+            .width(Length::Fill)
+            .height(Length::Fixed(140.0))
+            .clip(true)
+            .style(theme::muted_box(0.35, theme::R_MD)),
+    ]
+    .spacing(12);
+    let footer = row![
+        iced::widget::space().width(Length::Fill),
+        btn("Cancel".into(), theme::btn_outline, Some(tm(Msg::Dismiss))),
+        btn("Preview changes".into(), theme::btn_primary, (!d.result.is_empty()).then(|| tm(Msg::ConfirmReplace))),
+    ]
+    .spacing(8);
+    ui::modal("Find & replace", body, Some(footer.into()), 520.0, tm(Msg::Dismiss))
 }
 
 /// A dialog without a close button: work in progress.

@@ -587,7 +587,7 @@ impl Halo {
             return match &key {
                 Key::Named(key::Named::Escape) => match self.tag_editor.stage {
                     tag_editor::Stage::Preview(_) => self.update(Message::TagEditor(tag_editor::Msg::CancelPreview)),
-                    tag_editor::Stage::Done { .. } | tag_editor::Stage::Merge(_) => {
+                    tag_editor::Stage::Done { .. } | tag_editor::Stage::Merge(_) | tag_editor::Stage::Replace(_) => {
                         self.update(Message::TagEditor(tag_editor::Msg::Dismiss))
                     }
                     _ => Task::none(),

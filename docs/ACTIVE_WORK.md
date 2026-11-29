@@ -9,7 +9,7 @@ The one place for what's planned, in flight and next. Keep entries short; when a
 ## Pending
 
 ### 3. Full metadata editor
-**In progress** on `feat/metadata-window`, in 5 stages: ✅ 1. window, browse by field, multi-select, bulk edit, preview → save → undo · ✅ 2. name suggestions (similar library names + MusicBrainz official spelling / aliases, on request) and merge · ✅ 3. more tag fields (lyricist, conductor, BPM, original date, mood, ISRC, sort names) · 4. find & replace · 5. tags ↔ file names. The single-song dialog stays.
+**In progress** on `feat/metadata-window`, in 5 stages: ✅ 1. window, browse by field, multi-select, bulk edit, preview → save → undo · ✅ 2. name suggestions (similar library names + MusicBrainz official spelling / aliases, on request) and merge · ✅ 3. more tag fields (lyricist, conductor, BPM, original date, mood, ISRC, sort names) · ✅ 4. find & replace (one field or every text field, match case / whole words, live result) · 5. tags ↔ file names. The single-song dialog stays.
 - Opens in its own window.
 - Filter by any field: composer, artist, album artist, and more.
 - Select whole groups or all related names and edit them in bulk.
@@ -43,6 +43,7 @@ The one place for what's planned, in flight and next. Keep entries short; when a
 
 ### 9. Small UI tweaks
 - To be added here as they come up while using the UI.
+- **Software renderer repaint glitch** (found 29 Nov): with Settings → Appearance → Renderer = Software, overlays with a text field (Ctrl+K search, tag editor dialogs) leave black / faded areas after typing — seen under the headless KWin test session; the GPU renderer is fine. Check on a real desktop; likely iced tiny-skia damage tracking with stacked layers + shadows.
 
 ### 10. Mini player redesign
 - Free drag-resize with a minimum and maximum size.

@@ -17,7 +17,8 @@ pub mod view;
 use std::collections::BTreeSet;
 
 use halo_backend::commands::tag_editor::{
-    self as te, BatchInfo, BrowseField, NameCount, OnlineArtist, TrackChange, TrackTags, WriteResult,
+    self as te, BatchInfo, BrowseField, BulkEdit, Field, FindReplace, Kind, NameCount, Op, OnlineArtist,
+    TrackChange, TrackTags, WriteResult,
 };
 use iced::keyboard::{self, Modifiers};
 use iced::{event, window, Size, Subscription, Task};
@@ -57,10 +58,51 @@ pub struct MergeDraft {
     pub loading: bool,
 }
 
+/// Where find & replace looks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReplaceIn {
+    Every,
+    One(Field),
+}
+
+impl ReplaceIn {
+    /// "Every text field", then each text / name field.
+    pub fn options() -> Vec<ReplaceIn> {
+        std::iter::once(ReplaceIn::Every)
+            .chain(Field::ALL.iter().filter(|f| f.kind() != Kind::Number).map(|f| ReplaceIn::One(*f)))
+            .collect()
+    }
+
+    fn fields(self) -> Vec<Field> {
+        match self {
+            ReplaceIn::Every => Field::ALL.iter().copied().filter(|f| f.kind() != Kind::Number).collect(),
+            ReplaceIn::One(f) => vec![f],
+        }
+    }
+}
+
+impl std::fmt::Display for ReplaceIn {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ReplaceIn::Every => f.write_str("Every text field"),
+            ReplaceIn::One(field) => f.write_str(field.label()),
+        }
+    }
+}
+
+/// The find & replace dialog; `result` is recomputed as you type.
+#[derive(Debug, Clone)]
+pub struct ReplaceDraft {
+    pub within: ReplaceIn,
+    pub fr: FindReplace,
+    pub result: Vec<TrackChange>,
+}
+
 #[derive(Debug, Clone)]
 pub enum Stage {
     Editing,
     Merge(MergeDraft),
+    Replace(ReplaceDraft),
     /// The exact changes, waiting for "Save".
     Preview(Vec<TrackChange>),
     Saving {
@@ -163,6 +205,14 @@ pub enum Msg {
     MergeTarget(String),
     ConfirmMerge,
     MergePlanned(Result<Vec<TrackChange>, String>),
+
+    OpenReplace,
+    ReplaceWithin(ReplaceIn),
+    ReplaceFind(String),
+    ReplaceWith(String),
+    ReplaceCase(bool),
+    ReplaceWord(bool),
+    ConfirmReplace,
 }
 
 fn tm(m: Msg) -> Message {
@@ -556,6 +606,44 @@ pub fn update(app: &mut Halo, m: Msg) -> Task<Message> {
                 |r| tm(Msg::MergePlanned(r)),
             )
         }
+        Msg::OpenReplace => {
+            st.error = None;
+            st.stage = Stage::Replace(ReplaceDraft {
+                within: ReplaceIn::Every,
+                fr: FindReplace::default(),
+                result: Vec::new(),
+            });
+            Task::none()
+        }
+        Msg::ReplaceWithin(_)
+        | Msg::ReplaceFind(_)
+        | Msg::ReplaceWith(_)
+        | Msg::ReplaceCase(_)
+        | Msg::ReplaceWord(_) => {
+            let Stage::Replace(d) = &mut st.stage else { return Task::none() };
+            match m {
+                Msg::ReplaceWithin(w) => d.within = w,
+                Msg::ReplaceFind(s) => d.fr.find = s,
+                Msg::ReplaceWith(s) => d.fr.with = s,
+                Msg::ReplaceCase(b) => d.fr.match_case = b,
+                Msg::ReplaceWord(b) => d.fr.whole_word = b,
+                _ => {}
+            }
+            let (within, fr) = (d.within, d.fr.clone());
+            let result = replace_result(st, within, &fr);
+            if let Stage::Replace(d) = &mut st.stage {
+                d.result = result;
+            }
+            Task::none()
+        }
+        Msg::ConfirmReplace => {
+            if let Stage::Replace(d) = &st.stage {
+                if !d.result.is_empty() {
+                    st.stage = Stage::Preview(d.result.clone());
+                }
+            }
+            Task::none()
+        }
         Msg::MergePlanned(r) => {
             match r {
                 Ok(changes) => st.stage = Stage::Preview(changes),
@@ -570,6 +658,16 @@ pub fn update(app: &mut Halo, m: Msg) -> Task<Message> {
             Task::none()
         }
     }
+}
+
+/// What the find & replace would change in the selected songs.
+fn replace_result(st: &State, within: ReplaceIn, fr: &FindReplace) -> Vec<TrackChange> {
+    if fr.find.is_empty() {
+        return Vec::new();
+    }
+    let ops = within.fields().into_iter().map(|f| (f, Op::Replace(fr.clone()))).collect();
+    let sel: Vec<TrackTags> = selection(st).into_iter().cloned().collect();
+    te::plan(&sel, &BulkEdit { ops }, &st.delims)
 }
 
 /// Suggestions for the picked name, when exactly one is picked in a field
