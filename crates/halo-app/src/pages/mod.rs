@@ -49,6 +49,8 @@ pub struct Pages {
     pub library_count: Option<i64>,
     pub songs: tracks::TrackList,
     pub songs_query: Option<TracksQuery>,
+    /// Composers / album artists of the open album page (album name, credits).
+    pub album_credits: Option<(String, halo_backend::commands::library::AlbumCredits)>,
     pub recent: tracks::TrackList,
     pub most: tracks::TrackList,
     pub library: library::LibraryState,
@@ -68,6 +70,7 @@ pub enum Msg {
     HomeLoaded(Result<halo_backend::commands::library::HomeShelves, String>),
     LibraryCount(i64),
     SongsLoaded(TracksQuery, Result<Vec<Track>, String>),
+    AlbumCredits(String, Result<halo_backend::commands::library::AlbumCredits, String>),
     RecentLoaded(Result<Vec<Track>, String>),
     MostLoaded(Result<Vec<Track>, String>),
     Library(library::LMsg),
@@ -116,6 +119,13 @@ pub fn update(app: &mut Halo, msg: Msg) -> Task<Message> {
         }
         Msg::HomeLoaded(r) => {
             home::on_loaded(app, r);
+            Task::none()
+        }
+        Msg::AlbumCredits(album, r) => {
+            match r {
+                Ok(c) => app.pages.album_credits = Some((album, c)),
+                Err(e) => eprintln!("album credits: {e}"),
+            }
             Task::none()
         }
         Msg::SongsLoaded(q, r) => {

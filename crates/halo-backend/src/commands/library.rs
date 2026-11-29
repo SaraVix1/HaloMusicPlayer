@@ -702,6 +702,119 @@ pub fn get_years(db: &Mutex<Connection>) -> Result<Vec<YearStat>, String> {
     rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
 }
 
+// ── Album credits ─────────────────────────────────────────────────────────────
+
+/// Who made an album, for its page header: composers and album artists of
+/// its songs, most songs first (then by name).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AlbumCredits {
+    pub composers: Vec<String>,
+    pub album_artists: Vec<String>,
+}
+
+fn names_for_album(conn: &Connection, album: &str, table: &str, junction: &str, col: &str) -> Result<Vec<String>, String> {
+    let mut stmt = conn
+        .prepare(&format!(
+            "SELECT n.name, COUNT(DISTINCT j.track_id) AS c
+             FROM tracks t
+             JOIN {junction} j ON j.track_id = t.id
+             JOIN {table} n ON n.id = j.{col}
+             WHERE t.album_name = ?1
+             GROUP BY n.id
+             ORDER BY c DESC, n.name COLLATE NOCASE"
+        ))
+        .map_err(|e| e.to_string())?;
+    let rows = stmt.query_map([album], |r| r.get::<_, String>(0)).map_err(|e| e.to_string())?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+}
+
+/// The album's credits (matched by name, like `get_tracks` with `album`).
+pub fn album_credits(album: &str, db: &Mutex<Connection>) -> Result<AlbumCredits, String> {
+    let conn = db.lock().map_err(|e| e.to_string())?;
+    Ok(AlbumCredits {
+        composers: names_for_album(&conn, album, "composers", "track_composers", "composer_id")?,
+        album_artists: names_for_album(&conn, album, "album_artists", "track_album_artists", "album_artist_id")?,
+    })
+}
+
+impl AlbumCredits {
+    /// Names shown on a line before "+N more".
+    pub const SHOWN: usize = 3;
+
+    /// (names to show, how many more) for one line; `None` when empty.
+    pub fn line(names: &[String]) -> Option<(&[String], usize)> {
+        let shown = names.len().min(Self::SHOWN);
+        (!names.is_empty()).then(|| (&names[..shown], names.len() - shown))
+    }
+
+    /// Album artists to show: none when there are none, or when they're just
+    /// the composers again (no point saying it twice).
+    pub fn album_artist_line(&self) -> Option<(&[String], usize)> {
+        let same = self.album_artists.len() == self.composers.len()
+            && self.album_artists.iter().all(|a| self.composers.iter().any(|c| c.eq_ignore_ascii_case(a)));
+        if same {
+            return None;
+        }
+        Self::line(&self.album_artists)
+    }
+}
+
+#[cfg(test)]
+mod credits_tests {
+    use super::*;
+
+    fn db() -> Mutex<Connection> {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::db::migrations::run(&conn).unwrap();
+        let link = |track: i64, table: &str, junction: &str, col: &str, name: &str| {
+            conn.execute(&format!("INSERT OR IGNORE INTO {table} (name) VALUES (?1)"), [name]).unwrap();
+            conn.execute(
+                &format!("INSERT INTO {junction} (track_id, {col}) SELECT ?1, id FROM {table} WHERE name = ?2"),
+                rusqlite::params![track, name],
+            )
+            .unwrap();
+        };
+        for (id, album) in [(1, "Bombay"), (2, "Bombay"), (3, "Bombay"), (4, "Other"), (5, "Western")] {
+            conn.execute(
+                "INSERT INTO tracks (id, file_path, album_name) VALUES (?1, ?2, ?3)",
+                rusqlite::params![id, format!("/m/{id}.mp3"), album],
+            )
+            .unwrap();
+        }
+        for t in [1, 2, 3] {
+            link(t, "composers", "track_composers", "composer_id", "A. R. Rahman");
+            link(t, "album_artists", "track_album_artists", "album_artist_id", "Arvind Swamy");
+        }
+        link(3, "composers", "track_composers", "composer_id", "Guest");
+        link(4, "composers", "track_composers", "composer_id", "Deva");
+        Mutex::new(conn)
+    }
+
+    #[test]
+    fn credits_are_per_album_most_songs_first() {
+        let db = db();
+        let c = album_credits("Bombay", &db).unwrap();
+        assert_eq!(c.composers, vec!["A. R. Rahman", "Guest"]);
+        assert_eq!(c.album_artists, vec!["Arvind Swamy"]);
+        // No album artists (common for Western music): no second line.
+        let w = album_credits("Western", &db).unwrap();
+        assert_eq!(w, AlbumCredits::default());
+        assert_eq!(w.album_artist_line(), None);
+        assert_eq!(AlbumCredits::line(&w.composers), None);
+    }
+
+    #[test]
+    fn lines_cap_at_three_and_skip_repeats() {
+        let names: Vec<String> = ["A", "B", "C", "D", "E"].iter().map(|s| s.to_string()).collect();
+        let (shown, more) = AlbumCredits::line(&names).unwrap();
+        assert_eq!((shown.len(), more), (3, 2));
+        let same = AlbumCredits { composers: vec!["Deva".into()], album_artists: vec!["deva".into()] };
+        assert_eq!(same.album_artist_line(), None);
+        let diff = AlbumCredits { composers: vec!["Deva".into()], album_artists: vec!["Vijay".into()] };
+        assert_eq!(diff.album_artist_line().map(|(s, m)| (s.to_vec(), m)), Some((vec!["Vijay".to_string()], 0)));
+    }
+}
+
 #[cfg(test)]
 mod home_tests {
     use super::*;
