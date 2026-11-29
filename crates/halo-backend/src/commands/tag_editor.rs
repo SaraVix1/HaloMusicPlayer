@@ -113,6 +113,16 @@ pub enum Field {
     Publisher,
     Copyright,
     Language,
+    Lyricist,
+    Conductor,
+    Bpm,
+    OriginalDate,
+    Mood,
+    Isrc,
+    SortTitle,
+    SortArtist,
+    SortAlbumArtist,
+    SortAlbum,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -123,7 +133,7 @@ pub enum Kind {
 }
 
 impl Field {
-    pub const ALL: [Field; 15] = [
+    pub const ALL: [Field; 25] = [
         Field::Title,
         Field::Artists,
         Field::Album,
@@ -139,6 +149,16 @@ impl Field {
         Field::Publisher,
         Field::Copyright,
         Field::Language,
+        Field::Lyricist,
+        Field::Conductor,
+        Field::Bpm,
+        Field::OriginalDate,
+        Field::Mood,
+        Field::Isrc,
+        Field::SortTitle,
+        Field::SortArtist,
+        Field::SortAlbumArtist,
+        Field::SortAlbum,
     ];
 
     pub fn label(self) -> &'static str {
@@ -158,13 +178,23 @@ impl Field {
             Field::Publisher => "Publisher",
             Field::Copyright => "Copyright",
             Field::Language => "Language",
+            Field::Lyricist => "Lyricist",
+            Field::Conductor => "Conductor",
+            Field::Bpm => "BPM",
+            Field::OriginalDate => "Original date",
+            Field::Mood => "Mood",
+            Field::Isrc => "ISRC",
+            Field::SortTitle => "Sort title",
+            Field::SortArtist => "Sort artist",
+            Field::SortAlbumArtist => "Sort album artist",
+            Field::SortAlbum => "Sort album",
         }
     }
 
     pub fn kind(self) -> Kind {
         match self {
-            Field::Artists | Field::AlbumArtists | Field::Composers | Field::Genres => Kind::List,
-            Field::Year | Field::Track | Field::TrackTotal | Field::Disc | Field::DiscTotal => Kind::Number,
+            Field::Artists | Field::AlbumArtists | Field::Composers | Field::Genres | Field::Lyricist => Kind::List,
+            Field::Year | Field::Track | Field::TrackTotal | Field::Disc | Field::DiscTotal | Field::Bpm => Kind::Number,
             _ => Kind::Text,
         }
     }
@@ -213,6 +243,16 @@ pub struct TrackTags {
     pub publisher: Option<String>,
     pub copyright: Option<String>,
     pub language: Option<String>,
+    pub lyricist: Vec<String>,
+    pub conductor: Option<String>,
+    pub bpm: Option<u32>,
+    pub original_date: Option<String>,
+    pub mood: Option<String>,
+    pub isrc: Option<String>,
+    pub sort_title: Option<String>,
+    pub sort_artist: Option<String>,
+    pub sort_album_artist: Option<String>,
+    pub sort_album: Option<String>,
 }
 
 impl TrackTags {
@@ -233,6 +273,16 @@ impl TrackTags {
             Field::Publisher => Value::Text(self.publisher.clone()),
             Field::Copyright => Value::Text(self.copyright.clone()),
             Field::Language => Value::Text(self.language.clone()),
+            Field::Lyricist => Value::List(self.lyricist.clone()),
+            Field::Conductor => Value::Text(self.conductor.clone()),
+            Field::Bpm => Value::Number(self.bpm),
+            Field::OriginalDate => Value::Text(self.original_date.clone()),
+            Field::Mood => Value::Text(self.mood.clone()),
+            Field::Isrc => Value::Text(self.isrc.clone()),
+            Field::SortTitle => Value::Text(self.sort_title.clone()),
+            Field::SortArtist => Value::Text(self.sort_artist.clone()),
+            Field::SortAlbumArtist => Value::Text(self.sort_album_artist.clone()),
+            Field::SortAlbum => Value::Text(self.sort_album.clone()),
         }
     }
 
@@ -265,6 +315,16 @@ impl TrackTags {
             Field::Publisher => self.publisher = text(v),
             Field::Copyright => self.copyright = text(v),
             Field::Language => self.language = text(v),
+            Field::Lyricist => self.lyricist = list(v),
+            Field::Conductor => self.conductor = text(v),
+            Field::Bpm => self.bpm = num(v),
+            Field::OriginalDate => self.original_date = text(v),
+            Field::Mood => self.mood = text(v),
+            Field::Isrc => self.isrc = text(v),
+            Field::SortTitle => self.sort_title = text(v),
+            Field::SortArtist => self.sort_artist = text(v),
+            Field::SortAlbumArtist => self.sort_album_artist = text(v),
+            Field::SortAlbum => self.sort_album = text(v),
         }
     }
 
@@ -737,8 +797,24 @@ pub fn lookup_artist(db: &Mutex<Connection>, name: &str) -> Result<Vec<OnlineArt
 
 // ── Reading and writing files ─────────────────────────────────────────────────
 
+/// Run a lofty call, turning a panic (lofty can panic on unusual files) into
+/// an error for that one file instead of taking the app down.
+fn guarded<T>(f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))
+        .unwrap_or_else(|_| Err("The tag library couldn't handle this file.".into()))
+}
+
 /// Read one file's editable tags (primary tag, else the first one).
 pub fn read_file(id: i64, file_path: &str) -> TrackTags {
+    guarded(|| Ok(read_file_inner(id, file_path))).unwrap_or_else(|e| TrackTags {
+        id,
+        file_path: file_path.to_string(),
+        error: Some(e),
+        ..Default::default()
+    })
+}
+
+fn read_file_inner(id: i64, file_path: &str) -> TrackTags {
     let mut t = TrackTags {
         id,
         file_path: file_path.to_string(),
@@ -776,6 +852,21 @@ pub fn read_file(id: i64, file_path: &str) -> TrackTags {
     t.publisher = tag.get_string(&ItemKey::Label).map(String::from);
     t.copyright = tag.get_string(&ItemKey::CopyrightMessage).map(String::from);
     t.language = tag.get_string(&ItemKey::Language).map(String::from);
+    let one = |k: ItemKey| tag.get_string(&k).map(String::from);
+    t.lyricist = strings(&ItemKey::Lyricist);
+    t.conductor = one(ItemKey::Conductor);
+    // ID3v2 TBPM / MP4 tmpo map to IntegerBpm, Vorbis / APE "BPM" to Bpm;
+    // "120.5" style values keep their whole part.
+    t.bpm = one(ItemKey::IntegerBpm)
+        .or_else(|| one(ItemKey::Bpm))
+        .and_then(|s| s.trim().split(['.', ',']).next().and_then(|n| n.parse().ok()));
+    t.original_date = one(ItemKey::OriginalReleaseDate);
+    t.mood = one(ItemKey::Mood);
+    t.isrc = one(ItemKey::Isrc);
+    t.sort_title = one(ItemKey::TrackTitleSortOrder);
+    t.sort_artist = one(ItemKey::TrackArtistSortOrder);
+    t.sort_album_artist = one(ItemKey::AlbumArtistSortOrder);
+    t.sort_album = one(ItemKey::AlbumTitleSortOrder);
     t
 }
 
@@ -821,6 +912,10 @@ fn set_one(tag: &mut Tag, key: ItemKey, v: &Option<String>) {
 /// Write `fields` (and nothing else) into the file at `path`. Files without
 /// any tag get one of their format's primary type.
 pub fn write_fields(path: &str, fields: &[(Field, Value)]) -> Result<(), String> {
+    guarded(|| write_fields_inner(path, fields))
+}
+
+fn write_fields_inner(path: &str, fields: &[(Field, Value)]) -> Result<(), String> {
     let mut tagged = Probe::open(path)
         .and_then(|p| p.read())
         .map_err(|e| format!("Cannot read tags: {e}"))?;
@@ -872,6 +967,26 @@ pub fn write_fields(path: &str, fields: &[(Field, Value)]) -> Result<(), String>
             (Field::Publisher, Value::Text(t)) => set_one(tag, ItemKey::Label, t),
             (Field::Copyright, Value::Text(t)) => set_one(tag, ItemKey::CopyrightMessage, t),
             (Field::Language, Value::Text(t)) => set_one(tag, ItemKey::Language, t),
+            (Field::Lyricist, Value::List(l)) => set_items(tag, ItemKey::Lyricist, l),
+            (Field::Conductor, Value::Text(t)) => set_one(tag, ItemKey::Conductor, t),
+            (Field::Bpm, Value::Number(n)) => {
+                tag.remove_key(&ItemKey::Bpm);
+                tag.remove_key(&ItemKey::IntegerBpm);
+                if let Some(n) = n {
+                    let key = match tag.tag_type() {
+                        TagType::VorbisComments | TagType::Ape => ItemKey::Bpm,
+                        _ => ItemKey::IntegerBpm,
+                    };
+                    let _ = tag.push(TagItem::new(key, ItemValue::Text(n.to_string())));
+                }
+            }
+            (Field::OriginalDate, Value::Text(t)) => set_one(tag, ItemKey::OriginalReleaseDate, t),
+            (Field::Mood, Value::Text(t)) => set_one(tag, ItemKey::Mood, t),
+            (Field::Isrc, Value::Text(t)) => set_one(tag, ItemKey::Isrc, t),
+            (Field::SortTitle, Value::Text(t)) => set_one(tag, ItemKey::TrackTitleSortOrder, t),
+            (Field::SortArtist, Value::Text(t)) => set_one(tag, ItemKey::TrackArtistSortOrder, t),
+            (Field::SortAlbumArtist, Value::Text(t)) => set_one(tag, ItemKey::AlbumArtistSortOrder, t),
+            (Field::SortAlbum, Value::Text(t)) => set_one(tag, ItemKey::AlbumTitleSortOrder, t),
             _ => return Err(format!("{} got the wrong kind of value", f.label())),
         }
     }
@@ -1288,6 +1403,68 @@ mod tests {
         assert!(found.iter().any(|a| name_key(&a.name) == "arrahman"));
     }
 
+    /// A minimal FLAC: STREAMINFO + PADDING, no audio frames, no tags.
+    fn flac_file(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("halo-tag-editor-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("song.flac");
+        let mut b = Vec::new();
+        b.extend(b"fLaC");
+        b.extend([0x00, 0x00, 0x00, 0x22]); // STREAMINFO, 34 bytes
+        b.extend(4096u16.to_be_bytes()); // min block size
+        b.extend(4096u16.to_be_bytes()); // max block size
+        b.extend([0u8; 6]); // min / max frame size (unknown)
+        // 44.1 kHz, mono, 16-bit, 0 samples.
+        let packed: u64 = (44100u64 << 44) | (15u64 << 36);
+        b.extend(packed.to_be_bytes());
+        b.extend([0u8; 16]); // MD5
+        b.extend([0x81, 0x00, 0x04, 0x00]); // last block: PADDING, 1024 bytes
+        b.extend([0u8; 1024]);
+        std::fs::write(&path, b).unwrap();
+        path
+    }
+
+    #[test]
+    fn flac_keeps_multi_values_and_bpm() {
+        let path = flac_file("vorbis");
+        let p = path.to_str().unwrap();
+        write_fields(
+            p,
+            &[
+                (Field::Composers, Value::List(vec!["Deva".into(), "Ilaiyaraaja".into()])),
+                (Field::Lyricist, Value::List(vec!["Vairamuthu".into(), "Vaali".into()])),
+                (Field::Bpm, Value::Number(Some(120))),
+                (Field::SortAlbum, Value::Text(Some("Album, The".into()))),
+            ],
+        )
+        .unwrap();
+        let t = read_file(1, p);
+        assert_eq!(t.error, None);
+        // Vorbis comments repeat the field: two separate values.
+        assert_eq!(t.composers, vec!["Deva", "Ilaiyaraaja"]);
+        assert_eq!(t.lyricist, vec!["Vairamuthu", "Vaali"]);
+        assert_eq!(t.bpm, Some(120));
+        assert_eq!(t.sort_album.as_deref(), Some("Album, The"));
+        // Clearing removes them.
+        write_fields(p, &[(Field::Bpm, Value::Number(None)), (Field::Lyricist, Value::List(vec![]))]).unwrap();
+        let t = read_file(1, p);
+        assert_eq!((t.bpm, t.lyricist.len()), (None, 0));
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn a_lofty_panic_becomes_an_error() {
+        // lofty 0.21 panics writing a FLAC whose last block isn't PADDING.
+        let path = flac_file("panic");
+        let mut b = std::fs::read(&path).unwrap();
+        b[4] = 0x80; // STREAMINFO is now the last block…
+        b.truncate(4 + 4 + 34); // …and the padding is gone
+        std::fs::write(&path, b).unwrap();
+        let r = write_fields(path.to_str().unwrap(), &[(Field::Mood, Value::Text(Some("x".into())))]);
+        assert!(r.is_err());
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
     /// A tiny valid WAV (0.01 s of silence, no tags).
     fn wav_file(name: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!("halo-tag-editor-{}-{name}", std::process::id()));
@@ -1331,6 +1508,16 @@ mod tests {
                 (Field::Title, Op::Set(Value::Text(Some("New".into())))),
                 (Field::Composers, Op::List(ListOp::Replace(vec!["Deva; Ilaiyaraaja".into()]))),
                 (Field::Year, Op::Set(Value::Number(Some(1995)))),
+                (Field::Lyricist, Op::List(ListOp::Replace(vec!["Vairamuthu; Vaali".into()]))),
+                (Field::Conductor, Op::Set(Value::Text(Some("Someone".into())))),
+                (Field::Bpm, Op::Set(Value::Number(Some(96)))),
+                (Field::OriginalDate, Op::Set(Value::Text(Some("1994".into())))),
+                (Field::Mood, Op::Set(Value::Text(Some("Calm".into())))),
+                (Field::Isrc, Op::Set(Value::Text(Some("INH109400001".into())))),
+                (Field::SortTitle, Op::Set(Value::Text(Some("New, The".into())))),
+                (Field::SortArtist, Op::Set(Value::Text(Some("Rahman, A. R.".into())))),
+                (Field::SortAlbumArtist, Op::Set(Value::Text(Some("Various".into())))),
+                (Field::SortAlbum, Op::Set(Value::Text(Some("Album, The".into())))),
             ],
         };
         let changes = plan(std::slice::from_ref(&before), &e, D);
@@ -1342,6 +1529,16 @@ mod tests {
         assert_eq!(after.composers, vec!["Deva", "Ilaiyaraaja"]);
         assert_eq!(after.year, Some(1995));
         assert_eq!(after.comment.as_deref(), Some("keep me"));
+        assert_eq!(after.lyricist, vec!["Vairamuthu", "Vaali"]);
+        assert_eq!(after.conductor.as_deref(), Some("Someone"));
+        assert_eq!(after.bpm, Some(96));
+        assert_eq!(after.original_date.as_deref(), Some("1994"));
+        assert_eq!(after.mood.as_deref(), Some("Calm"));
+        assert_eq!(after.isrc.as_deref(), Some("INH109400001"));
+        assert_eq!(after.sort_title.as_deref(), Some("New, The"));
+        assert_eq!(after.sort_artist.as_deref(), Some("Rahman, A. R."));
+        assert_eq!(after.sort_album_artist.as_deref(), Some("Various"));
+        assert_eq!(after.sort_album.as_deref(), Some("Album, The"));
         {
             let conn = db.lock().unwrap();
             assert_eq!(last_batch(&conn).unwrap(), Some(BatchInfo { batch_id: 42, files: 1 }));

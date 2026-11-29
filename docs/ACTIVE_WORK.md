@@ -9,7 +9,7 @@ The one place for what's planned, in flight and next. Keep entries short; when a
 ## Pending
 
 ### 3. Full metadata editor
-**In progress** on `feat/metadata-window`, in 5 stages: ✅ 1. window, browse by field, multi-select, bulk edit, preview → save → undo · ✅ 2. name suggestions (similar library names + MusicBrainz official spelling / aliases, on request) and merge · 3. more tag fields · 4. find & replace · 5. tags ↔ file names. The single-song dialog stays.
+**In progress** on `feat/metadata-window`, in 5 stages: ✅ 1. window, browse by field, multi-select, bulk edit, preview → save → undo · ✅ 2. name suggestions (similar library names + MusicBrainz official spelling / aliases, on request) and merge · ✅ 3. more tag fields (lyricist, conductor, BPM, original date, mood, ISRC, sort names) · 4. find & replace · 5. tags ↔ file names. The single-song dialog stays.
 - Opens in its own window.
 - Filter by any field: composer, artist, album artist, and more.
 - Select whole groups or all related names and edit them in bulk.

@@ -120,6 +120,16 @@ The per-user **session** (`lastfm.session_key` / `lastfm.username` in `app_state
 
 ---
 
+## lofty can panic on unusual files — guard tag reads / writes
+
+**Symptom.** Halo quits while saving tags (or reading them in the tag editor) for one odd file.
+
+**Cause.** lofty 0.21 panics on some inputs instead of returning an error (e.g. writing a FLAC whose last metadata block isn't PADDING indexes out of bounds), and `app::bg` treats a panicking background task as fatal.
+
+**Fix.** `tag_editor::read_file` / `write_fields` run lofty inside `guarded` (`catch_unwind`), so a panic becomes that file's error and the batch goes on (`a_lofty_panic_becomes_an_error`). The single-song editor and the scanner don't do this yet. Also: BPM lives under `ItemKey::IntegerBpm` for ID3v2 (TBPM) and MP4 (tmpo) but `ItemKey::Bpm` for Vorbis / APE — `write_fields` picks by tag type.
+
+---
+
 ## MusicBrainz: one request per second, with a real User-Agent
 
 **Symptom.** MusicBrainz lookups start failing with HTTP 503, or the client gets blocked.

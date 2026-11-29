@@ -230,6 +230,12 @@ fn pair<'a>(a: Element<'a, Message>, b: Element<'a, Message>) -> Element<'a, Mes
     row![a, b].spacing(10).into()
 }
 
+fn section<'a>(title: &'a str) -> Element<'a, Message> {
+    container(text(title).size(theme::BODY).font(theme::MEDIUM))
+        .padding(Padding::ZERO.top(8.0))
+        .into()
+}
+
 /// The scrollable list of fields.
 pub fn view(form: &Form) -> Element<'_, Message> {
     let fr = |f| field_row(form, f);
@@ -246,6 +252,17 @@ pub fn view(form: &Form) -> Element<'_, Message> {
         fr(Field::Comment),
         fr(Field::Publisher),
         fr(Field::Copyright),
+        section("Credits"),
+        fr(Field::Lyricist),
+        fr(Field::Conductor),
+        section("Music"),
+        pair(fr(Field::Bpm), fr(Field::OriginalDate)),
+        pair(fr(Field::Mood), fr(Field::Isrc)),
+        section("Sorting"),
+        fr(Field::SortTitle),
+        fr(Field::SortArtist),
+        fr(Field::SortAlbumArtist),
+        fr(Field::SortAlbum),
     ]
     .spacing(12)
     .padding(Padding::from([4.0, 16.0]).right(20.0));
