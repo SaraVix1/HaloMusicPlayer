@@ -245,7 +245,7 @@ struct TrackMeta {
 fn fetch_meta(conn: &Connection, track_id: i64) -> Option<TrackMeta> {
     let row: Option<(Option<String>, Option<String>, Option<i64>)> = conn
         .query_row(
-            "SELECT title, album_name, duration_ms FROM tracks WHERE id = ?1 AND kind = 'music'",
+            "SELECT title, album_name, duration_ms FROM tracks WHERE id = ?1 AND kind IN ('music', 'temp')",
             [track_id],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )

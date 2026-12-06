@@ -932,6 +932,8 @@ pub fn set_queue_and_play(
         }
     }
     emit_state(&app);
+    // Temporary songs that were only in the old queue go (the new queue and the playing song stay).
+    crate::scanner::purge_temporary(&app);
     Ok(())
 }
 
@@ -1068,6 +1070,8 @@ pub fn clear_queue(app: Backend) -> Result<(), String> {
         clear_shuffle(&app, &conn)?;
     }
     emit_state(&app);
+    // Temporary songs that were only in the old queue go.
+    crate::scanner::purge_temporary(&app);
     Ok(())
 }
 

@@ -92,5 +92,11 @@ pub fn run(conn: &Connection) -> Result<()> {
         conn.execute_batch("PRAGMA user_version = 17;")?;
     }
 
+    if version < 18 {
+        // Loose songs added by opening / dropping files (no library folder) become temporary.
+        let _ = crate::scanner::temporary::convert_loose_songs(conn);
+        conn.execute_batch("PRAGMA user_version = 18;")?;
+    }
+
     Ok(())
 }

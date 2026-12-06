@@ -109,7 +109,7 @@ fn open_now(app: &Backend, mut paths: Vec<PathBuf>) {
     let mut seen = std::collections::HashSet::new();
     paths.retain(|p| seen.insert(p.clone()));
 
-    let ids = crate::scanner::import_paths(app, &paths);
+    let ids = crate::scanner::import_paths(app, &paths, crate::scanner::ImportMode::Temporary);
     if !ids.is_empty() {
         app.emit(BackendEvent::LibraryChanged);
         if let Err(e) = crate::commands::player::set_queue_and_play(app.clone(), ids, 0) {
@@ -155,9 +155,9 @@ pub fn expand(paths: &[PathBuf]) -> Dropped {
     out
 }
 
-/// "Play now": import (if new) and replace the queue.
+/// "Play now": play the files (temporarily if they are outside the library) and replace the queue.
 pub fn play_dropped(app: &Backend, songs: &[PathBuf]) -> Result<(), String> {
-    let ids = crate::scanner::import_paths(app, songs);
+    let ids = crate::scanner::import_paths(app, songs, crate::scanner::ImportMode::Temporary);
     app.emit(BackendEvent::LibraryChanged);
     if ids.is_empty() {
         return Err("None of the dropped files could be read.".into());
@@ -165,9 +165,9 @@ pub fn play_dropped(app: &Backend, songs: &[PathBuf]) -> Result<(), String> {
     crate::commands::player::set_queue_and_play(app.clone(), ids, 0)
 }
 
-/// "Add to queue": import (if new) and append.
+/// "Add to queue": queue the files (temporarily if they are outside the library).
 pub fn queue_dropped(app: &Backend, songs: &[PathBuf]) -> Result<(), String> {
-    let ids = crate::scanner::import_paths(app, songs);
+    let ids = crate::scanner::import_paths(app, songs, crate::scanner::ImportMode::Temporary);
     app.emit(BackendEvent::LibraryChanged);
     crate::commands::player::add_tracks_to_queue(app.clone(), ids)
 }
@@ -179,7 +179,7 @@ pub fn add_dropped_to_library(app: &Backend, d: &Dropped) -> Result<(), String> 
         crate::commands::folders::add_folder(f.to_string_lossy().into_owned(), app.clone(), app.db())?;
     }
     if !d.files.is_empty() {
-        crate::scanner::import_paths(app, &d.files);
+        crate::scanner::import_paths(app, &d.files, crate::scanner::ImportMode::Library);
     }
     if !d.folders.is_empty() {
         crate::commands::scan::scan_library(app.clone(), false)?;

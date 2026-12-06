@@ -1,6 +1,7 @@
 pub mod art;
 pub mod metadata;
 pub mod reconcile;
+pub mod temporary;
 pub mod walker;
 pub mod waveform;
 
@@ -163,6 +164,9 @@ pub fn run_scan(app: Backend, options: ScanOptions) -> Result<ScanSummary, Strin
             if let Err(e) = reconcile::purge_missing(&conn, reconcile::KEEP_DAYS) {
                 eprintln!("scan: purging old missing songs failed: {e}");
             }
+            if let Err(e) = temporary::purge_temp(&conn, playing) {
+                eprintln!("scan: purging temporary songs failed: {e}");
+            }
         }
     }
 
@@ -223,13 +227,22 @@ fn track_id_for_path(state: &Mutex<Connection>, path: &Path) -> Option<i64> {
     .ok()
 }
 
+/// How `import_paths` treats files that aren't in the library yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImportMode {
+    /// Played from outside: a hidden temporary row (see `temporary`).
+    Temporary,
+    /// "Add to library": a normal song (a temporary one is promoted).
+    Library,
+}
+
 /// Resolve individual audio files to library track ids, importing any that
 /// aren't in the library yet — used when files are opened from the OS file
 /// manager. New files go through the same `process_file` pipeline as a scan
 /// (tags, artist/genre junctions, album art, lyrics) and are attached to the
 /// deepest managed folder that contains them, or to no folder. Returns ids in
 /// input order; unreadable files are skipped.
-pub fn import_paths(app: &Backend, paths: &[PathBuf]) -> Vec<i64> {
+pub fn import_paths(app: &Backend, paths: &[PathBuf], mode: ImportMode) -> Vec<i64> {
     let state = app.state::<Mutex<Connection>>();
     let Ok(cache_dir) = app.path().app_cache_dir().map(|d| d.join("album-art")) else {
         return Vec::new();
@@ -252,6 +265,11 @@ pub fn import_paths(app: &Backend, paths: &[PathBuf]) -> Vec<i64> {
             .chain(canonical.as_deref())
             .collect();
         if let Some(id) = candidates.iter().find_map(|p| track_id_for_path(state, p)) {
+            if mode == ImportMode::Library {
+                if let Ok(conn) = state.lock() {
+                    let _ = temporary::promote(&conn, id);
+                }
+            }
             ids.push(id);
             continue;
         }
@@ -268,6 +286,12 @@ pub fn import_paths(app: &Backend, paths: &[PathBuf]) -> Vec<i64> {
         match process_file(app, state, folder_id, path, &options, &cache_dir) {
             Ok(_) => {
                 if let Some(id) = track_id_for_path(state, path) {
+                    if mode == ImportMode::Temporary {
+                        // Outside every library folder: played, not added.
+                        if let Ok(conn) = state.lock() {
+                            let _ = temporary::mark_temporary(&conn, id);
+                        }
+                    }
                     ids.push(id);
                 }
             }
@@ -276,6 +300,16 @@ pub fn import_paths(app: &Backend, paths: &[PathBuf]) -> Vec<i64> {
     }
     reclassify_audiobooks(state);
     ids
+}
+
+/// Delete temporary songs that are no longer queued, in a playlist or playing.
+pub fn purge_temporary(app: &Backend) {
+    let playing = app.state::<crate::audio::PlayerHandle>().snapshot().track_id;
+    if let Ok(conn) = app.db().lock() {
+        if let Err(e) = temporary::purge_temp(&conn, playing) {
+            eprintln!("purging temporary songs failed: {e}");
+        }
+    }
 }
 
 /// New or re-tagged files may be audiobooks (genre, `.m4b`, audiobook folder).
@@ -314,14 +348,14 @@ fn process_file(
     let existing: Option<(i64, Option<i64>, bool)> = {
         let conn = state.lock().map_err(|e| e.to_string())?;
         conn.query_row(
-            "SELECT id, CAST(strftime('%s', modified_at) AS INTEGER), kind = 'missing' FROM tracks WHERE file_path = ?1",
+            "SELECT id, CAST(strftime('%s', modified_at) AS INTEGER), kind IN ('missing', 'temp') FROM tracks WHERE file_path = ?1",
             [&path_str],
             |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Option<i64>>(1).ok().flatten(), row.get::<_, bool>(2)?)),
         )
         .ok()
     };
 
-    // A missing song whose file is back is re-read and restored.
+    // A missing or temporary song found in a library folder is re-read and becomes a normal song.
     if let Some((_, existing_modified, false)) = existing {
         if !options.override_metadata {
             let unchanged = match (existing_modified, modified_at_fs) {
@@ -383,7 +417,7 @@ fn upsert_track(
                 folder_id = ?13, modified_at = datetime(?14, 'unixepoch'),
                 scanned_at = CURRENT_TIMESTAMP,
                 lyrics = COALESCE(?15, lyrics),
-                kind = CASE WHEN kind = 'missing' THEN 'music' ELSE kind END,
+                kind = CASE WHEN kind IN ('missing', 'temp') THEN 'music' ELSE kind END,
                 missing_since = NULL
             WHERE file_path = ?1",
             params![

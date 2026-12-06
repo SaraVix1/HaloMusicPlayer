@@ -451,6 +451,14 @@ Saves multiply by the same scale and clamp again; a window dropped outside the w
 
 ---
 
+## Played-from-outside songs are `kind = 'temp'` rows
+
+**Symptom.** Files opened with Halo / dropped with "Play now" show up in the library, or disappear while still in a playlist or the queue.
+
+**Rule.** [crates/halo-backend/src/scanner/temporary.rs](../crates/halo-backend/src/scanner/temporary.rs): `import_paths(app, paths, ImportMode::Temporary)` marks a newly imported file with no library folder `temp` (hidden by the `kind = 'music'` filters); `ImportMode::Library` ("Add to library") leaves it a normal song and promotes an existing temp row. `purge_temp` deletes temp rows not in `queue` / `playlist_tracks` and not playing — it runs at startup, after a scan, in `set_queue_and_play` / `clear_queue` and every ~5 min; never delete queue rows by hand (positions must stay contiguous). `reclassify` skips `temp`; Last.fm's `fetch_meta` accepts `music` and `temp`. `process_file` (a scan finding the file in a library folder) turns `temp` / `missing` into `music` and sets `folder_id`, keeping the row and its stats — so `import_paths` must not call it for files that already exist.
+
+---
+
 ## Profiling: `HALO_PROFILE=1`
 
 `HALO_PROFILE=1` prints startup marks (`profile::mark`), every 5 s the number of messages per kind (`app::profile_count`; printed when the **next** message arrives, so a quiet stretch shows up late, not as zeros) and which player-state fields changed. [scripts/perf-measure.py](../scripts/perf-measure.py) measures startup / memory / CPU on a sandboxed copy of the library (volume 0, Last.fm signed out). The ticker sends `PlayerState` only when it changed; something that redraws 4×/s while paused is a regression.

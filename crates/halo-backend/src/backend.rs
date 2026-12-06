@@ -158,6 +158,10 @@ impl Backend {
         if let Err(e) = crate::scanner::reconcile::purge_missing(&conn, crate::scanner::reconcile::KEEP_DAYS) {
             eprintln!("startup: purging missing songs failed: {e}");
         }
+        // Temporary songs left over from the last session (the queue is kept).
+        if let Err(e) = crate::scanner::temporary::purge_temp(&conn, None) {
+            eprintln!("startup: purging temporary songs failed: {e}");
+        }
 
         let saved_volume: Option<f32> = read_app_state(&conn, "player.volume")
             .and_then(|s| s.parse::<f32>().ok());
@@ -372,6 +376,10 @@ impl Backend {
                     if tick_count.is_multiple_of(4) {
                         commands::player::persist_playback_progress(&app);
                         commands::audiobooks::tick(&app);
+                    }
+                    // Every ~5 minutes: temporary songs nobody needs any more (e.g. removed from the queue).
+                    if tick_count.is_multiple_of(1200) {
+                        crate::scanner::purge_temporary(&app);
                     }
                     let state = match commands::player::get_player_state(app.clone()) {
                         Ok(s) => s,
