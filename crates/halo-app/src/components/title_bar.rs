@@ -86,6 +86,7 @@ pub fn view(app: &Halo, id: window::Id) -> Element<'_, Message> {
     group = match style {
         ButtonStyle::Windows => group,
         ButtonStyle::Mac => group.spacing(8).padding(Padding::from([0.0, 12.0])),
+        ButtonStyle::Soft | ButtonStyle::Colour => group.spacing(4).padding(Padding::from([0.0, 8.0])),
         _ => group.spacing(6).padding(Padding::from([0.0, 8.0])),
     };
 
@@ -156,6 +157,37 @@ fn window_button<'a>(kind: Kind, style: ButtonStyle, corner: f32, left: bool) ->
                 ),
                 border: Border { radius: 6.0.into(), ..Border::default() },
                 ..button::Style::default()
+            })
+        }
+        ButtonStyle::Soft => button(icon_box(ic, size - 2.0, 28.0, 24.0)).padding(0).style(move |_, st| {
+            let k = t();
+            let hot = matches!(st, button::Status::Hovered | button::Status::Pressed);
+            let (bg, fg): (Color, Color) = match (hot, close) {
+                (true, true) => (k.destructive, theme::WHITE),
+                (true, false) => (k.muted, k.foreground),
+                (false, _) => (a(k.muted, 0.5), k.muted_fg),
+            };
+            button::Style {
+                background: Some(bg.into()),
+                text_color: fg,
+                border: Border { radius: 7.0.into(), ..Border::default() },
+                ..button::Style::default()
+            }
+        }),
+        ButtonStyle::Colour => {
+            let color = match kind {
+                Kind::Close => theme::MAC_CLOSE,
+                Kind::Min => theme::MAC_MIN,
+                Kind::Max => theme::MAC_MAX,
+            };
+            button(icon_box(ic, size, 28.0, 24.0)).padding(0).style(move |_, st| {
+                let hot = matches!(st, button::Status::Hovered | button::Status::Pressed);
+                button::Style {
+                    background: hot.then(|| a(color, 0.18).into()),
+                    text_color: color,
+                    border: Border { radius: 7.0.into(), ..Border::default() },
+                    ..button::Style::default()
+                }
             })
         }
         ButtonStyle::Round => button(icon_box(ic, size - 2.0, 22.0, 22.0)).padding(0).style(move |_, st| {

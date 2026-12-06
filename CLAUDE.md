@@ -93,7 +93,7 @@ crates/
         ├── renderer.rs         # Settings → Appearance → Renderer (GPU / Software): sets ICED_BACKEND at
         │                       # the start of main from `ui.renderer` (read_pref_early); next launch
         ├── chrome.rs           # Settings → Appearance → Window: corners (square / rounded, read at launch like the
-        │                       # renderer), window-button style (Auto / Windows / macOS / Round) and side
+        │                       # renderer), window-button style (Auto / Windows / macOS / Round / Soft / Coloured) and side
         ├── thumbs.rs           # cover display copies on disk (128 / 384 / 800 px) + worker; `ui::art` picks by drawn size
         ├── shortcuts.rs        # Space / ←→ / Ctrl+←→ / Ctrl+L and which keys reach on_key (not while typing)
         ├── tray.rs             # tray-icon + menu (GTK thread on Linux), events subscription
