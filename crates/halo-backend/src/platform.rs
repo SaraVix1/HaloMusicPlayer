@@ -98,6 +98,27 @@ pub fn set_window_icon_from_exe(hwnd: *mut std::ffi::c_void) {
     }
 }
 
+/// Windows 11: round (or don't round) the corners of a window through DWM.
+/// Older Windows versions ignore the attribute.
+#[cfg(windows)]
+pub fn set_corner_rounding(hwnd: *mut std::ffi::c_void, round: bool) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::Graphics::Dwm::{
+        DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DWMWCP_ROUND,
+        DWM_WINDOW_CORNER_PREFERENCE,
+    };
+    let pref: DWM_WINDOW_CORNER_PREFERENCE = if round { DWMWCP_ROUND } else { DWMWCP_DONOTROUND };
+    // SAFETY: a plain DWM call on a live window handle; `pref` outlives the call.
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            HWND(hwnd),
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            &pref as *const _ as *const std::ffi::c_void,
+            std::mem::size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32,
+        );
+    }
+}
+
 /// Windows: tray icon size in physical pixels (the small-icon metric at the
 /// system DPI: 16 at 100 %, 24 at 150 %, 32 at 200 %).
 #[cfg(windows)]

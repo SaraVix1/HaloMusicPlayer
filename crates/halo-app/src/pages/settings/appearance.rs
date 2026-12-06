@@ -1,5 +1,6 @@
 //! Settings → Appearance: Light / Dark / System theme, song list view,
-//! "Accent from album art" and the renderer (GPU / Software).
+//! "Accent from album art", the renderer (GPU / Software) and the Window
+//! section (corners, title-bar buttons).
 
 use halo_backend::commands::ui;
 use iced::widget::{button, column, container, row, text};
@@ -8,6 +9,7 @@ use iced::{Alignment, Element, Padding, Task};
 use super::{done, msg, section_header, setting_row, Msg as SMsg};
 use crate::app::{bg, Halo, Message};
 use crate::icons::{icon, Icon};
+use crate::chrome::{self, ButtonStyle, Corners, Side};
 use crate::renderer::{self, Renderer};
 use crate::theme::{self, t};
 
@@ -16,6 +18,12 @@ pub enum Msg {
     Theme(&'static str),
     AccentFromArt(bool),
     Renderer(Renderer),
+    Corners(Corners),
+    ButtonStyle(ButtonStyle),
+    Side(Side),
+    ShowMini(bool),
+    ShowMin(bool),
+    ShowMax(bool),
 }
 
 pub fn update(app: &mut Halo, m: Msg) -> Task<Message> {
@@ -37,11 +45,39 @@ pub fn update(app: &mut Halo, m: Msg) -> Task<Message> {
             );
             Task::batch([save, app.refresh_accent()])
         }
+        Msg::Corners(c) => {
+            app.chrome.corners = c;
+            save_chrome(app, chrome::CORNERS_PREF, c.as_pref().into())
+        }
+        Msg::ButtonStyle(b) => {
+            app.chrome.style = b;
+            save_chrome(app, chrome::STYLE_PREF, b.as_pref().into())
+        }
+        Msg::Side(side) => {
+            app.chrome.side = side;
+            save_chrome(app, chrome::SIDE_PREF, side.as_pref().into())
+        }
+        Msg::ShowMini(on) => {
+            app.chrome.show_mini = on;
+            save_chrome(app, chrome::SHOW_MINI_PREF, on.to_string())
+        }
+        Msg::ShowMin(on) => {
+            app.chrome.show_min = on;
+            save_chrome(app, chrome::SHOW_MIN_PREF, on.to_string())
+        }
+        Msg::ShowMax(on) => {
+            app.chrome.show_max = on;
+            save_chrome(app, chrome::SHOW_MAX_PREF, on.to_string())
+        }
         Msg::Renderer(r) => {
             app.renderer = r;
             bg(&app.backend, move |b| ui::set_pref(renderer::PREF.into(), r.as_pref().into(), b.db()), done)
         }
     }
+}
+
+fn save_chrome(app: &Halo, key: &'static str, value: String) -> Task<Message> {
+    bg(&app.backend, move |b| ui::set_pref(key.into(), value, b.db()), done)
 }
 
 pub fn view(app: &Halo) -> Element<'_, Message> {
@@ -64,6 +100,29 @@ pub fn view(app: &Halo) -> Element<'_, Message> {
     } else {
         "Restart Halo to switch renderers."
     };
+    let corners_seg = segmented(
+        [(Corners::Square, "Square"), (Corners::Rounded, "Rounded")]
+            .into_iter()
+            .map(|(c, label)| (label, None, app.chrome.corners == c, msg(SMsg::Appearance(Msg::Corners(c)))))
+            .collect(),
+    );
+    let corners_desc = if app.chrome.corners == chrome::corners_at_launch() {
+        "Square or rounded window corners. Applies the next time Halo starts."
+    } else {
+        "Restart Halo to change the corners."
+    };
+    let style_seg = segmented(
+        ButtonStyle::ALL
+            .into_iter()
+            .map(|b| (b.label(), None, app.chrome.style == b, msg(SMsg::Appearance(Msg::ButtonStyle(b)))))
+            .collect(),
+    );
+    let side_seg = segmented(
+        Side::ALL
+            .into_iter()
+            .map(|sd| (sd.label(), None, app.chrome.side == sd, msg(SMsg::Appearance(Msg::Side(sd)))))
+            .collect(),
+    );
     column![
         section_header("Appearance", "Colour scheme and visual style."),
         setting_row("Theme", "Choose how Halo looks.", theme_seg),
@@ -81,6 +140,25 @@ pub fn view(app: &Halo) -> Element<'_, Message> {
             ),
         ),
         setting_row("Renderer", render_desc, render_seg),
+        section_header("Window", "The main window's corners and title-bar buttons."),
+        setting_row("Corners", corners_desc, corners_seg),
+        setting_row("Button style", "Automatic follows your system: Windows, macOS or round.", style_seg),
+        setting_row("Button position", "Automatic: right, except on macOS. Back / forward move to the other side.", side_seg),
+        setting_row(
+            "Mini player button",
+            "Show the mini player button in the title bar.",
+            crate::ui::toggle(app.chrome.show_mini, msg(SMsg::Appearance(Msg::ShowMini(!app.chrome.show_mini)))),
+        ),
+        setting_row(
+            "Minimize button",
+            "Show the minimize button.",
+            crate::ui::toggle(app.chrome.show_min, msg(SMsg::Appearance(Msg::ShowMin(!app.chrome.show_min)))),
+        ),
+        setting_row(
+            "Maximize button",
+            "Show the maximize button. Close is always shown.",
+            crate::ui::toggle(app.chrome.show_max, msg(SMsg::Appearance(Msg::ShowMax(!app.chrome.show_max)))),
+        ),
     ]
     .into()
 }

@@ -78,6 +78,7 @@ pub enum Message {
     ResizeWindow(window::Id, window::Direction),
     Minimize,
     ToggleMaximize,
+    MainMaximized(bool),
     CloseMain,
     OpenMini,
 
@@ -129,6 +130,9 @@ pub struct Halo {
     pub accent_from_art: bool,
     /// Settings → Appearance → Renderer (saved; applies at next launch).
     pub renderer: crate::renderer::Renderer,
+    /// Window corners / buttons (Settings → Appearance → Window).
+    pub chrome: crate::chrome::Chrome,
+    pub main_maximized: bool,
     /// Cover cross-fade and accent glide on song change.
     pub fades: crate::fade::Fades,
     pub system_mode: iced::theme::Mode,
@@ -174,6 +178,8 @@ pub fn main_window_settings() -> window::Settings {
         size: Size::new(1200.0, 750.0),
         min_size: Some(Size::new(900.0, 600.0)),
         decorations: false,
+        // Painted rounded corners need a see-through window (Windows rounds via DWM).
+        transparent: crate::chrome::paints_corners(),
         visible: true,
         exit_on_close_request: false,
         icon: crate::app_icon(),
@@ -216,6 +222,10 @@ impl Halo {
             renderer: crate::renderer::Renderer::from_pref(
                 commands::ui::get_pref(crate::renderer::PREF.into(), backend.db()).ok().flatten().as_deref(),
             ),
+            chrome: crate::chrome::Chrome::from_prefs(|k| {
+                commands::ui::get_pref(k.into(), backend.db()).ok().flatten()
+            }),
+            main_maximized: false,
             system_mode: iced::theme::Mode::Dark,
             player,
             history: History::default(),
@@ -300,6 +310,16 @@ impl Halo {
                 _ => true,
             };
         theme::set_dark(dark);
+    }
+
+    /// Radius of the main window's painted corners: only when this run started
+    /// with rounded corners, and not while maximised or in full-screen now playing.
+    pub fn corner_radius(&self) -> f32 {
+        if crate::chrome::paints_corners() && !self.main_maximized && !self.fullscreen.open {
+            crate::chrome::RADIUS
+        } else {
+            0.0
+        }
     }
 
     pub fn theme(&self, _id: window::Id) -> Theme {
@@ -452,6 +472,10 @@ impl Halo {
             Message::DragWindow(id) => window::drag(id),
             Message::ResizeWindow(id, dir) => window::drag_resize(id, dir),
             Message::Minimize => self.main_id.map(|id| window::minimize(id, true)).unwrap_or_else(Task::none),
+            Message::MainMaximized(m) => {
+                self.main_maximized = m;
+                Task::none()
+            }
             Message::ToggleMaximize => self.main_id.map(window::toggle_maximize).unwrap_or_else(Task::none),
             Message::CloseMain => match self.main_id {
                 Some(id) => self.update(Message::CloseRequested(id)),
@@ -682,7 +706,8 @@ impl Halo {
         match ev {
             window::Event::Resized(size) if Some(id) == self.main_id => {
                 self.main_size = size;
-                Task::none()
+                // A maximised window is square: no corners to round.
+                window::is_maximized(id).map(Message::MainMaximized)
             }
             window::Event::Moved(pos) if Some(id) == self.mini_id => mini::on_moved(self, pos),
             window::Event::Resized(size) if Some(id) == self.mini_id => mini::on_resized(self, size),
@@ -805,7 +830,8 @@ impl Halo {
             .width(Length::Fill)
             .height(Length::Fill);
 
-        let mut layers = stack![container(shell).style(theme::page)]
+        let shell_style = if self.corner_radius() > 0.0 { theme::clear } else { theme::page };
+        let mut layers = stack![container(shell).style(shell_style)]
             .width(Length::Fill)
             .height(Length::Fill);
         if let Some(overlay) = pages::overlay(self) {
@@ -958,11 +984,14 @@ fn _unused(_: Point, _: Duration) {}
 fn exe_icon(id: window::Id) -> Task<Message> {
     #[cfg(windows)]
     {
-        window::run(id, |w| {
+        let round = crate::chrome::corners_at_launch() == crate::chrome::Corners::Rounded;
+        window::run(id, move |w| {
             // `window_handle()` comes with iced's `Window` trait.
             use raw_window_handle::RawWindowHandle;
             if let Ok(RawWindowHandle::Win32(h)) = w.window_handle().map(|h| h.as_raw()) {
-                halo_backend::platform::set_window_icon_from_exe(h.hwnd.get() as *mut std::ffi::c_void);
+                let hwnd = h.hwnd.get() as *mut std::ffi::c_void;
+                halo_backend::platform::set_window_icon_from_exe(hwnd);
+                halo_backend::platform::set_corner_rounding(hwnd, round);
             }
         })
         .discard()

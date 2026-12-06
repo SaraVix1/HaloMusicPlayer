@@ -8,6 +8,7 @@ mod components;
 mod format;
 mod icons;
 mod pages;
+mod chrome;
 mod renderer;
 mod route;
 mod shortcuts;
@@ -99,6 +100,7 @@ fn main() -> iced::Result {
     prefer_x11();
     prefer_one_gpu_backend();
     renderer::apply_saved();
+    chrome::apply_saved();
 
     // A second launch hands its argv (files to open) to the running Halo
     // and exits. Claimed before the backend starts, so launches racing a
@@ -143,7 +145,15 @@ fn main() -> iced::Result {
     .theme(app::Halo::theme)
     .subscription(app::Halo::subscription)
     .default_font(theme::SANS)
-    .antialiasing(true);
+    .antialiasing(true)
+    .style(|_, theme| {
+        let mut style = iced::theme::Base::base(theme);
+        if chrome::paints_corners() {
+            // A rounded window is transparent: don't fill it with the theme colour.
+            style.background_color = iced::Color::TRANSPARENT;
+        }
+        style
+    });
     for font in theme::FONT_BYTES {
         daemon = daemon.font(*font);
     }

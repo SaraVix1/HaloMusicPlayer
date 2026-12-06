@@ -89,6 +89,10 @@ pub const BLACK: Color = Color::BLACK;
 pub const AMBER_400: Color = hex(0xffb900);
 pub const AMBER_300: Color = hex(0xffd230);
 pub const RED_500: Color = hex(0xfb2c36);
+/// macOS-style window buttons: close / minimize / maximize.
+pub const MAC_CLOSE: Color = hex(0xff5f57);
+pub const MAC_MIN: Color = hex(0xfebc2e);
+pub const MAC_MAX: Color = hex(0x28c840);
 pub const RED_400: Color = hex(0xff6467);
 pub const RED_900: Color = hex(0x82181a);
 

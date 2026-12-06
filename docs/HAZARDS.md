@@ -405,6 +405,16 @@ Saves multiply by the same scale and clamp again; a window dropped outside the w
 
 ---
 
+## Rounded main-window corners: transparent window + painted corners (Linux / macOS), DWM (Windows)
+
+**Symptom.** With Settings → Appearance → Window → Corners = Rounded, the window corners are black or square, or the window is blank on Windows.
+
+**Cause.** iced can't clip children to a rounded rectangle, and a transparent wgpu surface can leave a Windows window blank (same reason as the mini player). A rounded window must also be created transparent, so the choice (`ui.window.corners`) is read from the DB at the start of `main` (`chrome::apply_saved`) and only applies from the next launch.
+
+**Fix.** [crates/halo-app/src/chrome.rs](../crates/halo-app/src/chrome.rs): on Linux / macOS the window is `transparent`, the daemon style drops the theme background, the outer shell container is `theme::clear`, and only the two bars that touch the corners (title bar, now-playing bar) draw rounded corners (`Halo::corner_radius`, 12 px). It is 0 while maximised (`window::is_maximized` after every `Resized`) and in full-screen now playing. On Windows the window stays opaque and DWM rounds it (`platform::set_corner_rounding`, `DWMWA_WINDOW_CORNER_PREFERENCE`; Windows 11 only). Known: dialog scrims dim the transparent corners a little. The Windows and macOS paths are untested (no hardware).
+
+---
+
 ## Profiling: `HALO_PROFILE=1`
 
 `HALO_PROFILE=1` prints startup marks (`profile::mark`), every 5 s the number of messages per kind (`app::profile_count`; printed when the **next** message arrives, so a quiet stretch shows up late, not as zeros) and which player-state fields changed. [scripts/perf-measure.py](../scripts/perf-measure.py) measures startup / memory / CPU on a sandboxed copy of the library (volume 0, Last.fm signed out). The ticker sends `PlayerState` only when it changed; something that redraws 4×/s while paused is a regression.

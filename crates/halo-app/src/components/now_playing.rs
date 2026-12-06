@@ -492,7 +492,17 @@ pub fn view(app: &Halo) -> Element<'_, Message> {
         .spacing(2)
         .padding(Padding::from([4.0, 16.0]).bottom(8.0));
 
-    container(bar).width(Length::Fill).style(theme::frame).into()
+    let r = app.corner_radius();
+    container(bar)
+        .width(Length::Fill)
+        .style(move |th| {
+            let mut s = theme::frame(th);
+            if r > 0.0 {
+                s.border.radius = iced::border::Radius { top_left: 0.0, top_right: 0.0, bottom_right: r, bottom_left: r };
+            }
+            s
+        })
+        .into()
 }
 
 fn sleep_timer(app: &Halo) -> Element<'_, Message> {
