@@ -40,8 +40,6 @@ const MAX_H: f32 = prefs::MAX_H as f32;
 /// Heights where the layout changes.
 pub const CARD_AT: f32 = 76.0;
 pub const FULL_AT: f32 = 150.0;
-/// From this width the card layout also shows a volume slider.
-const WIDE: f32 = 420.0;
 
 /// What the window shows at its current size.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -425,17 +423,29 @@ fn seek_row<'a>(app: &Halo, i: &Info) -> Element<'a, Message> {
     .into()
 }
 
-/// 🔈 and a horizontal volume slider.
-fn volume_row<'a>(app: &Halo, width: Length) -> Element<'a, Message> {
-    let v = app.player.player.volume;
-    row![
-        icon(if v > 0.0 { Icon::Volume2 } else { Icon::VolumeX }, 13.0).color(t().muted_fg),
-        slider(0.0..=1.0_f32, v, |v| mm(Msg::Volume(v))).step(0.01_f32).width(Length::Fill).style(theme::slider_style),
-    ]
-    .spacing(6)
-    .align_y(Alignment::Center)
-    .width(width)
-    .into()
+/// The 6px volume fill bar down the left edge (drag to set), shared by every layout.
+fn volume_bar<'a>(app: &Halo) -> Element<'a, Message> {
+    vertical_slider(0.0..=1.0_f32, app.player.player.volume, |v| mm(Msg::Volume(v)))
+        .step(0.01_f32)
+        .width(6)
+        .height(Length::Fill)
+        .style(|_, _| {
+            let k = t();
+            iced::widget::slider::Style {
+                rail: iced::widget::slider::Rail {
+                    backgrounds: (k.primary.into(), k.muted.into()),
+                    width: 6.0,
+                    border: theme::no_border(0.0),
+                },
+                handle: iced::widget::slider::Handle {
+                    shape: iced::widget::slider::HandleShape::Rectangle { width: 0, border_radius: 0.0.into() },
+                    background: iced::Color::TRANSPARENT.into(),
+                    border_width: 0.0,
+                    border_color: iced::Color::TRANSPARENT,
+                },
+            }
+        })
+        .into()
 }
 
 /// Small "back to the full window" button (card and full layouts).
@@ -479,10 +489,7 @@ fn card_view<'a>(app: &Halo, size: Size) -> Element<'a, Message> {
         .color(if i.has_track { k.foreground } else { a(k.foreground, 0.4) })
         .width(Length::Fill);
     let sub = line(sub_text(&i)).size(theme::SMALL).color(k.muted_fg).width(Length::Fill).looping();
-    let mut controls = row![transport(app, &i, 15.0, 24.0), seek_row(app, &i)].spacing(10).align_y(Alignment::Center);
-    if size.width >= WIDE {
-        controls = controls.push(volume_row(app, Length::Fixed(96.0)));
-    }
+    let controls = row![transport(app, &i, 15.0, 24.0), seek_row(app, &i)].spacing(10).align_y(Alignment::Center);
     let text_col = column![
         row![title, expand_btn()].spacing(6).align_y(Alignment::Center),
         sub,
@@ -492,7 +499,9 @@ fn card_view<'a>(app: &Halo, size: Size) -> Element<'a, Message> {
     .spacing(2)
     .height(Length::Fill)
     .width(Length::Fill);
-    row![cover, text_col].spacing(12).padding(pad).height(Length::Fill).into()
+    row![volume_bar(app), row![cover, text_col].spacing(12).padding(pad).height(Length::Fill).width(Length::Fill)]
+        .height(Length::Fill)
+        .into()
 }
 
 // ── Full (height ≥ 150) ───────────────────────────────────────────────────────
@@ -501,7 +510,7 @@ fn full_view<'a>(app: &Halo, size: Size) -> Element<'a, Message> {
     let k = t();
     let p = &app.player;
     let i = info(app);
-    let side = (size.width - 32.0).min(size.height - 190.0).clamp(60.0, 440.0);
+    let side = (size.width - 38.0).min(size.height - 190.0).clamp(60.0, 440.0);
     let cover = app.fades.cover(i.art.as_deref(), side, theme::R_LG);
     let centered = |el: Element<'a, Message>| -> Element<'a, Message> { container(el).width(Length::Fill).align_x(Alignment::Center).into() };
     let title = line(i.title.clone())
@@ -531,21 +540,17 @@ fn full_view<'a>(app: &Halo, size: Size) -> Element<'a, Message> {
     .spacing(14)
     .align_y(Alignment::Center);
     let col = column![
+        row![Space::new().width(Length::Fill), expand_btn()].height(24),
         centered(cover),
         column![centered(title.into()), centered(sub.into())].spacing(2),
         seek_row(app, &i),
         centered(controls.into()),
-        volume_row(app, Length::Fill),
     ]
     .spacing(8)
-    .padding(12)
+    .padding(Padding::new(6.0).bottom(12.0).left(12.0).right(12.0))
     .width(Length::Fill)
     .height(Length::Fill);
-    stack![
-        col,
-        container(expand_btn()).width(Length::Fill).align_x(Alignment::End).padding(Padding::from([6.0, 6.0]))
-    ]
-    .into()
+    row![volume_bar(app), col].height(Length::Fill).into()
 }
 
 // ── Strip (height < 76) ───────────────────────────────────────────────────────
@@ -558,30 +563,7 @@ fn strip_view<'a>(app: &Halo, size: Size) -> Element<'a, Message> {
     let art = strip_art(h);
     let text_w = (size.width * 0.42).clamp(120.0, 240.0);
 
-    // ── Volume fill bar (6px) ─────────────────────────────────────────────────
-    let vol = vertical_slider(0.0..=1.0_f32, app.player.player.volume, |v| mm(Msg::Volume(v)))
-        .step(0.01_f32)
-        .width(6)
-        .height(Length::Fill)
-        .style(|_, _| {
-            let k = t();
-            iced::widget::slider::Style {
-                rail: iced::widget::slider::Rail {
-                    backgrounds: (k.primary.into(), k.muted.into()),
-                    width: 6.0,
-                    border: theme::no_border(0.0),
-                },
-                handle: iced::widget::slider::Handle {
-                    shape: iced::widget::slider::HandleShape::Rectangle {
-                        width: 0,
-                        border_radius: 0.0.into(),
-                    },
-                    background: iced::Color::TRANSPARENT.into(),
-                    border_width: 0.0,
-                    border_color: iced::Color::TRANSPARENT,
-                },
-            }
-        });
+    let vol = volume_bar(app);
 
     // ── Default layer: art + two marquee lines ───────────────────────────────
     let dot = || text("·").size(theme::SMALL).color(a(k.muted_fg, 0.6));
