@@ -415,6 +415,16 @@ Saves multiply by the same scale and clamp again; a window dropped outside the w
 
 ---
 
+## Audiobooks are hidden by `tracks.kind`: every music query must filter it
+
+**Symptom.** Audiobook files show up in the music library, search, Home shelves, stats or a smart playlist; or music vanishes after a change to the book rules.
+
+**Cause.** Books live in the same `tracks` table as music. `tracks.kind` is `'music'` or `'audiobook'`, set by `commands::audiobooks::reclassify` (genre Audiobook / Spoken Word, `.m4b`, the folders in `audiobooks.folders`; master switch `audiobooks.enabled`, off = all music). Nothing filters automatically.
+
+**Fix / rule.** Any new user-facing listing of songs, albums, artists, genres … must add `t.kind = 'music'` (`library::MUSIC`); junction joins use `AND x.track_id IN (SELECT id FROM tracks WHERE kind = 'music')`. Lookups by track id (player, lyrics, covers) stay unfiltered; the tag editor shows books too. `reclassify` runs after migration 016, every scan, `import_paths` and tag-editor save / undo — call it after any new code path that changes genres or adds files. The test `music_views_do_not_see_books` covers the main views.
+
+---
+
 ## Profiling: `HALO_PROFILE=1`
 
 `HALO_PROFILE=1` prints startup marks (`profile::mark`), every 5 s the number of messages per kind (`app::profile_count`; printed when the **next** message arrives, so a quiet stretch shows up late, not as zeros) and which player-state fields changed. [scripts/perf-measure.py](../scripts/perf-measure.py) measures startup / memory / CPU on a sandboxed copy of the library (volume 0, Last.fm signed out). The ticker sends `PlayerState` only when it changed; something that redraws 4×/s while paused is a regression.

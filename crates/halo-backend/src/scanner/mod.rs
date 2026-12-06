@@ -58,7 +58,7 @@ pub fn read_scan_options(conn: &Connection) -> rusqlite::Result<(String, Vec<Str
             [],
             |row| row.get::<_, String>(0),
         )
-        .unwrap_or_else(|_| "mp3,flac,m4a,aac,ogg,wav,opus,wma,aiff,aif".to_string());
+        .unwrap_or_else(|_| "mp3,flac,m4a,m4b,aac,ogg,wav,opus,wma,aiff,aif".to_string());
     let exts: Vec<String> = extensions
         .split(',')
         .map(|s| s.trim().to_lowercase())
@@ -143,6 +143,7 @@ pub fn run_scan(app: Backend, options: ScanOptions) -> Result<ScanSummary, Strin
             done: true,
         }));
 
+    reclassify_audiobooks(state);
     app.emit(BackendEvent::LibraryChanged);
 
     Ok(summary)
@@ -225,7 +226,17 @@ pub fn import_paths(app: &Backend, paths: &[PathBuf]) -> Vec<i64> {
             Err(e) => eprintln!("open file: import failed for {}: {e}", path.display()),
         }
     }
+    reclassify_audiobooks(state);
     ids
+}
+
+/// New or re-tagged files may be audiobooks (genre, `.m4b`, audiobook folder).
+pub(crate) fn reclassify_audiobooks(state: &Mutex<Connection>) {
+    if let Ok(conn) = state.lock() {
+        if let Err(e) = crate::commands::audiobooks::reclassify(&conn) {
+            eprintln!("audiobooks: reclassify failed: {e}");
+        }
+    }
 }
 
 enum Outcome {

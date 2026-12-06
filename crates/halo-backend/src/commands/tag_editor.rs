@@ -1641,6 +1641,8 @@ pub fn finish_batch(app: &Backend) -> Result<(), String> {
             [KEEP_BATCHES],
         )
         .map_err(|e| e.to_string())?;
+        // A genre edit can turn a song into an audiobook (or back).
+        crate::commands::audiobooks::reclassify(&conn)?;
     }
     app.emit(BackendEvent::LibraryChanged);
     Ok(())
@@ -1671,6 +1673,10 @@ pub fn last_batch(conn: &Connection) -> Result<Option<BatchInfo>, String> {
 /// batch. Files that fail keep their history row so undo can be retried.
 pub fn undo_batch(app: &Backend, batch_id: i64) -> Result<Vec<WriteResult>, String> {
     let results = undo_batch_in(app.db(), batch_id)?;
+    {
+        let conn = app.db().lock().map_err(|e| e.to_string())?;
+        crate::commands::audiobooks::reclassify(&conn)?;
+    }
     app.emit(BackendEvent::LibraryChanged);
     Ok(results)
 }

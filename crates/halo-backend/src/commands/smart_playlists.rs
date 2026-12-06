@@ -248,11 +248,12 @@ fn build_tracks_query(
         }
     }
 
+    // Audiobooks never show up in a smart playlist.
     let where_clause = if conditions.is_empty() {
-        String::new()
+        "WHERE t.kind = 'music'".to_string()
     } else {
         let joiner = if playlist.match_mode == "any" { " OR " } else { " AND " };
-        format!("WHERE ({})", conditions.join(joiner))
+        format!("WHERE t.kind = 'music' AND ({})", conditions.join(joiner))
     };
 
     let dir = if playlist.sort_direction == "desc" { "DESC" } else { "ASC" };

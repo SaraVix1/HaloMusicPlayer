@@ -80,5 +80,12 @@ pub fn run(conn: &Connection) -> Result<()> {
         conn.execute_batch("PRAGMA user_version = 15;")?;
     }
 
+    if version < 16 {
+        conn.execute_batch(include_str!("../../migrations/016_audiobooks.sql"))?;
+        conn.execute_batch("PRAGMA user_version = 16;")?;
+        // Existing libraries: sort the audiobooks out right away.
+        let _ = crate::commands::audiobooks::reclassify(conn);
+    }
+
     Ok(())
 }

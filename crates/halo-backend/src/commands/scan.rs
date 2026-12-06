@@ -70,7 +70,7 @@ pub fn get_scan_settings(db: &Mutex<Connection>) -> Result<ScanSettings, String>
             [],
             |row| row.get(0),
         )
-        .unwrap_or_else(|_| "mp3,flac,m4a,aac,ogg,wav,opus,wma,aiff,aif".to_string());
+        .unwrap_or_else(|_| "mp3,flac,m4a,m4b,aac,ogg,wav,opus,wma,aiff,aif".to_string());
     Ok(ScanSettings {
         delimiters,
         extensions,

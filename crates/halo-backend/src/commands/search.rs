@@ -152,7 +152,7 @@ pub fn search_library(query: String, db: &Mutex<Connection>) -> Result<SearchRes
                  SELECT a.name FROM track_artists ta JOIN artists a ON a.id = ta.artist_id
                  WHERE ta.track_id = t.id ORDER BY a.name COLLATE NOCASE))
          FROM tracks t
-         WHERE {}
+         WHERE t.kind = 'music' AND ({})
          ORDER BY t.play_count DESC
          LIMIT {CANDIDATES}",
         all_words(
@@ -204,7 +204,7 @@ pub fn search_library(query: String, db: &Mutex<Connection>) -> Result<SearchRes
                  JOIN artists a ON a.id = ta.artist_id
                  WHERE t4.album_name = t.album_name ORDER BY a.name COLLATE NOCASE))
          FROM tracks t
-         WHERE t.album_name IS NOT NULL AND t.album_name != ''
+         WHERE t.kind = 'music' AND t.album_name IS NOT NULL AND t.album_name != ''
          GROUP BY t.album_name
          HAVING {}
          LIMIT {CANDIDATES}",
@@ -253,7 +253,7 @@ pub fn search_library(query: String, db: &Mutex<Connection>) -> Result<SearchRes
          FROM artists a
          JOIN track_artists ta ON ta.artist_id = a.id
          JOIN tracks t ON t.id = ta.track_id
-         WHERE {}
+         WHERE t.kind = 'music' AND ({})
          GROUP BY a.id, a.name
          LIMIT {CANDIDATES}",
         all_words(n, "a.name LIKE ?W ESCAPE '\\'")

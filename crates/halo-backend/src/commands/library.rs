@@ -38,6 +38,9 @@ pub struct TracksQuery {
     pub direction: Option<String>,
 }
 
+/// SQL condition (on alias `t`) that keeps only music: audiobooks live in their own view.
+pub const MUSIC: &str = "t.kind = 'music'";
+
 fn order_by_clause(sort: Option<&str>, direction: Option<&str>) -> String {
     let column = match sort.unwrap_or("title") {
         "title" => "t.title COLLATE NOCASE",
@@ -62,7 +65,7 @@ fn order_by_clause(sort: Option<&str>, direction: Option<&str>) -> String {
 }
 
 /// The `Track` columns (alias `t`), for `track_row`.
-const TRACK_COLUMNS: &str = "t.id, t.title, t.album_name, t.duration_ms, t.track_number, t.disc_number,
+pub(crate) const TRACK_COLUMNS: &str = "t.id, t.title, t.album_name, t.duration_ms, t.track_number, t.disc_number,
         t.year, t.album_art_path, t.file_path, t.folder_id,
         COALESCE(t.added_at, t.scanned_at, ''),
         t.rating, t.play_count, t.skip_count, t.last_played_at,
@@ -73,7 +76,7 @@ const TRACK_COLUMNS: &str = "t.id, t.title, t.album_name, t.duration_ms, t.track
          SELECT g.name FROM track_genres tg JOIN genres g ON g.id = tg.genre_id
          WHERE tg.track_id = t.id ORDER BY g.name COLLATE NOCASE)) AS genres_csv";
 
-fn track_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Track> {
+pub(crate) fn track_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Track> {
     let artists_csv: Option<String> = row.get(15)?;
     let genres_csv: Option<String> = row.get(16)?;
     let split = |s: Option<String>| s.map(|s| s.split("||").map(String::from).collect()).unwrap_or_default();
@@ -112,7 +115,7 @@ pub fn get_dir_tracks(dir: String, recursive: bool, db: &Mutex<Connection>) -> R
     let conn = db.lock().map_err(|e| e.to_string())?;
     let sql = format!(
         "SELECT {TRACK_COLUMNS} FROM tracks t
-         WHERE replace(t.file_path, '\\', '/') LIKE ?1 ESCAPE '!'
+         WHERE t.kind = 'music' AND replace(t.file_path, '\\', '/') LIKE ?1 ESCAPE '!'
          ORDER BY t.file_path COLLATE NOCASE"
     );
     let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
@@ -141,7 +144,7 @@ pub fn get_dir_tracks(dir: String, recursive: bool, db: &Mutex<Connection>) -> R
 pub fn get_tracks(query: TracksQuery, db: &Mutex<Connection>) -> Result<Vec<Track>, String> {
     let conn = db.lock().map_err(|e| e.to_string())?;
 
-    let mut conditions: Vec<String> = Vec::new();
+    let mut conditions: Vec<String> = vec![MUSIC.into()];
     let mut args: Vec<Box<dyn ToSql>> = Vec::new();
 
     if let Some(album) = &query.album {
@@ -216,7 +219,7 @@ pub fn get_recently_played(db: &Mutex<Connection>) -> Result<Vec<Track>, String>
                  SELECT g.name FROM track_genres tg JOIN genres g ON g.id = tg.genre_id
                  WHERE tg.track_id = t.id ORDER BY g.name COLLATE NOCASE)) AS genres_csv
          FROM tracks t
-         WHERE t.last_played_at IS NOT NULL
+         WHERE t.kind = 'music' AND t.last_played_at IS NOT NULL
          ORDER BY t.last_played_at DESC
          LIMIT 100";
     let mut stmt = conn.prepare(sql).map_err(|e| e.to_string())?;
@@ -267,7 +270,7 @@ pub fn get_most_played(db: &Mutex<Connection>) -> Result<Vec<Track>, String> {
                  SELECT g.name FROM track_genres tg JOIN genres g ON g.id = tg.genre_id
                  WHERE tg.track_id = t.id ORDER BY g.name COLLATE NOCASE)) AS genres_csv
          FROM tracks t
-         WHERE t.play_count > 0
+         WHERE t.kind = 'music' AND t.play_count > 0
          ORDER BY t.play_count DESC
          LIMIT 100";
     let mut stmt = conn.prepare(sql).map_err(|e| e.to_string())?;
@@ -335,7 +338,7 @@ pub fn get_albums(db: &Mutex<Connection>) -> Result<Vec<Album>, String> {
                      ORDER BY aa.name COLLATE NOCASE)) AS album_artists_csv,
                     MAX(COALESCE(t.added_at, t.scanned_at)) AS added
              FROM tracks t
-             WHERE t.album_name IS NOT NULL AND t.album_name != ''
+             WHERE t.kind = 'music' AND t.album_name IS NOT NULL AND t.album_name != ''
              GROUP BY t.album_name
              ORDER BY t.album_name COLLATE NOCASE",
         )
@@ -368,7 +371,7 @@ pub fn get_albums(db: &Mutex<Connection>) -> Result<Vec<Album>, String> {
 /// Tracks in the library (empty-library states).
 pub fn track_count(db: &Mutex<Connection>) -> Result<i64, String> {
     let conn = db.lock().map_err(|e| e.to_string())?;
-    conn.query_row("SELECT COUNT(*) FROM tracks", [], |r| r.get(0)).map_err(|e| e.to_string())
+    conn.query_row("SELECT COUNT(*) FROM tracks WHERE kind = 'music'", [], |r| r.get(0)).map_err(|e| e.to_string())
 }
 
 // ── Home shelves ──────────────────────────────────────────────────────────────
@@ -400,7 +403,7 @@ pub fn get_home_shelves(limit: usize, db: &Mutex<Connection>) -> Result<HomeShel
             limit,
         )?,
         library_tracks: conn
-            .query_row("SELECT COUNT(*) FROM tracks", [], |r| r.get(0))
+            .query_row("SELECT COUNT(*) FROM tracks WHERE kind = 'music'", [], |r| r.get(0))
             .map_err(|e| e.to_string())?,
     })
 }
@@ -414,7 +417,7 @@ fn album_shelf(conn: &Connection, key: &str, having: &str, limit: i64) -> Result
         "WITH top AS (
              SELECT t.album_name AS name, {key} AS k
              FROM tracks t
-             WHERE t.album_name IS NOT NULL AND t.album_name != ''
+             WHERE t.kind = 'music' AND t.album_name IS NOT NULL AND t.album_name != ''
              GROUP BY t.album_name
              HAVING {having}
              ORDER BY k DESC, t.album_name COLLATE NOCASE
@@ -491,7 +494,7 @@ pub fn get_artists(db: &Mutex<Connection>) -> Result<Vec<Artist>, String> {
                      WHERE ta2.artist_id = a.id AND t.album_art_path IS NOT NULL
                      LIMIT 1) AS album_art_path
              FROM artists a
-             LEFT JOIN track_artists ta ON ta.artist_id = a.id
+             LEFT JOIN track_artists ta ON ta.artist_id = a.id AND ta.track_id IN (SELECT id FROM tracks WHERE kind = 'music')
              GROUP BY a.id, a.name
              HAVING track_count > 0
              ORDER BY a.name COLLATE NOCASE",
@@ -527,7 +530,7 @@ pub fn get_genres(db: &Mutex<Connection>) -> Result<Vec<Genre>, String> {
         .prepare(
             "SELECT g.id, g.name, COUNT(DISTINCT tg.track_id) AS track_count
              FROM genres g
-             LEFT JOIN track_genres tg ON tg.genre_id = g.id
+             LEFT JOIN track_genres tg ON tg.genre_id = g.id AND tg.track_id IN (SELECT id FROM tracks WHERE kind = 'music')
              GROUP BY g.id, g.name
              HAVING track_count > 0
              ORDER BY g.name COLLATE NOCASE",
@@ -567,6 +570,7 @@ pub fn get_folder_tracks(db: &Mutex<Connection>) -> Result<Vec<FolderTrack>, Str
             "SELECT t.id, t.folder_id, f.path, t.file_path, t.title, t.duration_ms, t.album_art_path
              FROM tracks t
              JOIN folders f ON f.id = t.folder_id
+             WHERE t.kind = 'music'
              ORDER BY f.path, t.file_path",
         )
         .map_err(|e| e.to_string())?;
@@ -611,7 +615,7 @@ pub fn get_album_artists(db: &Mutex<Connection>) -> Result<Vec<AlbumArtist>, Str
                      WHERE taa2.album_artist_id = aa.id AND t2.album_art_path IS NOT NULL
                      LIMIT 1) AS album_art_path
              FROM album_artists aa
-             LEFT JOIN track_album_artists taa ON taa.album_artist_id = aa.id
+             LEFT JOIN track_album_artists taa ON taa.album_artist_id = aa.id AND taa.track_id IN (SELECT id FROM tracks WHERE kind = 'music')
              LEFT JOIN tracks t ON t.id = taa.track_id
              GROUP BY aa.id, aa.name
              HAVING track_count > 0
@@ -650,7 +654,7 @@ pub fn get_composers(db: &Mutex<Connection>) -> Result<Vec<Composer>, String> {
             "SELECT c.id, c.name,
                     COUNT(DISTINCT tc.track_id) AS track_count
              FROM composers c
-             LEFT JOIN track_composers tc ON tc.composer_id = c.id
+             LEFT JOIN track_composers tc ON tc.composer_id = c.id AND tc.track_id IN (SELECT id FROM tracks WHERE kind = 'music')
              GROUP BY c.id, c.name
              HAVING track_count > 0
              ORDER BY c.name COLLATE NOCASE",
@@ -684,7 +688,7 @@ pub fn get_years(db: &Mutex<Connection>) -> Result<Vec<YearStat>, String> {
         .prepare(
             "SELECT year, COUNT(*) AS track_count
              FROM tracks
-             WHERE year IS NOT NULL
+             WHERE kind = 'music' AND year IS NOT NULL
              GROUP BY year
              ORDER BY year DESC",
         )

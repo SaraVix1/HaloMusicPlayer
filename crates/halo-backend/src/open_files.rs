@@ -22,7 +22,7 @@ use crate::backend::{Backend, BackendEvent};
 /// Formats Halo can decode (the rodio/symphonia features in Cargo.toml).
 /// Keep in sync with the packager `file-associations` in crates/halo-app/Cargo.toml.
 pub const PLAYABLE_EXTENSIONS: &[&str] =
-    &["mp3", "flac", "m4a", "aac", "ogg", "oga", "wav", "aiff", "aif"];
+    &["mp3", "flac", "m4a", "m4b", "aac", "ogg", "oga", "wav", "aiff", "aif"];
 
 /// How long to wait for more files before opening a batch.
 const COALESCE_MS: u64 = 300;

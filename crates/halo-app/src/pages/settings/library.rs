@@ -54,7 +54,7 @@ impl Default for State {
             cover_status: None,
             restoring: false,
             delimiters: ",;|:&".into(),
-            extensions: "mp3,flac,m4a,aac,ogg,wav,opus,wma,aiff,aif".into(),
+            extensions: "mp3,flac,m4a,m4b,aac,ogg,wav,opus,wma,aiff,aif".into(),
         }
     }
 }
