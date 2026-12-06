@@ -68,3 +68,37 @@ pub fn remove_folder(id: i64, app: Backend, db: &Mutex<Connection>) -> Result<()
     app.emit(crate::backend::BackendEvent::LibraryChanged);
     Ok(())
 }
+
+// ── "Add this folder to your library?" (scanner/suggestions.rs) ──────────────
+
+pub use crate::scanner::suggestions::Suggestion;
+
+/// The folder to nudge about on Home, if any (`at_launch`: the first look after starting).
+pub fn get_folder_suggestion(at_launch: bool, db: &Mutex<Connection>) -> Result<Option<Suggestion>, String> {
+    let conn = db.lock().map_err(|e| e.to_string())?;
+    crate::scanner::suggestions::get(&conn, at_launch)
+}
+
+/// "Not now": ask again in a week.
+pub fn snooze_folder_suggestion(folder: String, db: &Mutex<Connection>) -> Result<(), String> {
+    let conn = db.lock().map_err(|e| e.to_string())?;
+    crate::scanner::suggestions::snooze(&conn, &folder)
+}
+
+/// "Never for this folder".
+pub fn mute_folder_suggestion(folder: String, db: &Mutex<Connection>) -> Result<(), String> {
+    let conn = db.lock().map_err(|e| e.to_string())?;
+    crate::scanner::suggestions::never(&conn, &folder)
+}
+
+/// "Add folder": add it to the library and scan it (its temporary songs
+/// become normal songs in place). Blocking — run it off the UI thread.
+pub fn add_suggested_folder(app: Backend, folder: String) -> Result<(), String> {
+    add_folder(folder.clone(), app.clone(), app.db())?;
+    crate::commands::scan::scan_library(app.clone(), false)?;
+    {
+        let conn = app.db().lock().map_err(|e| e.to_string())?;
+        crate::scanner::suggestions::done(&conn, &folder)?;
+    }
+    Ok(())
+}

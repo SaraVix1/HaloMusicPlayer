@@ -18,6 +18,13 @@ pub fn record_play(conn: &Connection, track_id: i64) {
         "UPDATE tracks SET play_count = play_count + 1, last_played_at = ?1 WHERE id = ?2",
         rusqlite::params![now, track_id],
     );
+    // A song played from outside the library counts towards "add this folder?".
+    let temp: Option<String> = conn
+        .query_row("SELECT file_path FROM tracks WHERE id = ?1 AND kind = 'temp'", [track_id], |r| r.get(0))
+        .ok();
+    if let Some(path) = temp {
+        crate::scanner::suggestions::record_play(conn, &path);
+    }
 }
 
 /// Increment skip_count. Called when the user skips before the play threshold.

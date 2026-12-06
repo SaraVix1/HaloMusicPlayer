@@ -98,5 +98,12 @@ pub fn run(conn: &Connection) -> Result<()> {
         conn.execute_batch("PRAGMA user_version = 18;")?;
     }
 
+    if version < 19 {
+        conn.execute_batch(include_str!("../../migrations/019_folder_suggestions.sql"))?;
+        // The songs just made temporary count towards the nudge for their folder.
+        let _ = crate::scanner::suggestions::seed_from_temp(conn);
+        conn.execute_batch("PRAGMA user_version = 19;")?;
+    }
+
     Ok(())
 }

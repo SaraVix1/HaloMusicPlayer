@@ -350,6 +350,7 @@ impl Halo {
             self.refresh_accent(),
             // A book's chapter list shows per-file progress: refresh it when the file changes.
             crate::pages::audiobooks::on_track_changed(self),
+            crate::pages::home::on_track_changed(self),
         ])
     }
 

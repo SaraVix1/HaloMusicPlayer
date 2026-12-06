@@ -74,6 +74,9 @@ pub enum Msg {
     StarHover(Option<(i64, u8)>),
 
     HomeLoaded(Result<halo_backend::commands::library::HomeShelves, String>),
+    /// "Add this folder?" for songs played from outside.
+    Suggestion(Result<Option<halo_backend::commands::folders::Suggestion>, String>),
+    HomeSuggestion(home::SMsg),
     LibraryCount(i64),
     SongsLoaded(TracksQuery, Result<Vec<Track>, String>),
     AlbumCredits(String, Result<halo_backend::commands::library::AlbumCredits, String>),
@@ -129,6 +132,11 @@ pub fn update(app: &mut Halo, msg: Msg) -> Task<Message> {
             home::on_loaded(app, r);
             Task::none()
         }
+        Msg::Suggestion(r) => {
+            home::on_suggestion(app, r);
+            Task::none()
+        }
+        Msg::HomeSuggestion(m) => home::update_suggestion(app, m),
         Msg::AlbumCredits(album, r) => {
             match r {
                 Ok(c) => {

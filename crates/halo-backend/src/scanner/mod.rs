@@ -1,6 +1,7 @@
 pub mod art;
 pub mod metadata;
 pub mod reconcile;
+pub mod suggestions;
 pub mod temporary;
 pub mod walker;
 pub mod waveform;
