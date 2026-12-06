@@ -203,6 +203,10 @@ jobs:
       # secrets; when unset the build simply has Last.fm switched off.
       HALO_LASTFM_API_KEY: ${{ secrets.HALO_LASTFM_API_KEY }}
       HALO_LASTFM_API_SECRET: ${{ secrets.HALO_LASTFM_API_SECRET }}
+      # Windows code signing (SignPath Foundation, see docs/process/windows-signing.md):
+      # on only once the SignPath token secret exists, so releases keep working
+      # (unsigned) until signing is set up.
+      SIGNING_ENABLED: ${{ secrets.SIGNPATH_API_TOKEN != '' && 'true' || 'false' }}
     steps:
       # Before checkout, so checkout finds git (the image has none).
       - name: Install Linux system dependencies
@@ -305,6 +309,47 @@ jobs:
             exit 1
           fi
           ls -la dist
+
+      # ── Windows code signing (SignPath Foundation) ───────────────────────
+      # Only Windows installers built from main or a release tag are signed
+      # (SignPath's signing policy accepts nothing else); branch test builds
+      # stay unsigned. A signed build whose signature is missing or invalid
+      # fails here instead of publishing an unsigned installer.
+      - name: Upload unsigned Windows installers
+        id: unsigned
+        if: runner.os == 'Windows' && env.SIGNING_ENABLED == 'true' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+        uses: actions/upload-artifact@v6
+        with:
+          name: unsigned-${{ matrix.slug }}
+          path: dist/*
+          if-no-files-found: error
+
+      - name: Sign with SignPath
+        if: steps.unsigned.outcome == 'success'
+        uses: signpath/github-action-submit-signing-request@v1
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'halo' }}
+          signing-policy-slug: ${{ vars.SIGNPATH_POLICY_SLUG || 'release-signing' }}
+          github-artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: signed
+
+      - name: Use the signed installers and verify the signatures
+        if: steps.unsigned.outcome == 'success'
+        shell: pwsh
+        run: |
+          $signed = Get-ChildItem signed -File -Include *.exe,*.msi -Recurse
+          if (-not $signed) { throw "SignPath returned no installers" }
+          foreach ($f in $signed) { Copy-Item $f.FullName (Join-Path dist $f.Name) -Force }
+          $bad = $false
+          foreach ($f in Get-ChildItem dist -File -Include *.exe,*.msi) {
+            $s = Get-AuthenticodeSignature $f.FullName
+            "{0}: {1} ({2})" -f $f.Name, $s.Status, $s.SignerCertificate.Subject
+            if ($s.Status -ne 'Valid') { $bad = $true }
+          }
+          if ($bad) { throw "A Windows installer has no valid signature" }
 
       - uses: actions/upload-artifact@v6
         with:

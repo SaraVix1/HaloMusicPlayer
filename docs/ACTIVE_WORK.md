@@ -15,7 +15,7 @@ The one place for what's planned, in flight and next. Keep entries short; when a
 - In the mini player, the forward and back buttons skip a few seconds instead of changing tracks.
 
 ### 8. Windows digital signature
-- Sign the Windows releases so they show as trusted.
+- **Built (29 Nov), waiting on you:** the Release workflow signs the Windows installers through SignPath Foundation's free open-source certificate, but stays off until the `SIGNPATH_API_TOKEN` secret exists. Left to do, by hand: apply at signpath.org, set up the project, add the secret / variables, run a Release from `main`, then update the status line in [CODE_SIGNING_POLICY.md](../CODE_SIGNING_POLICY.md) — steps in [process/windows-signing.md](process/windows-signing.md).
 - macOS signing is skipped for now (the Apple Developer Program is paid).
 
 ### 9. Small UI tweaks
