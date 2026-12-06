@@ -21,9 +21,6 @@ pub enum Msg {
     Corners(Corners),
     ButtonStyle(ButtonStyle),
     Side(Side),
-    ShowMini(bool),
-    ShowMin(bool),
-    ShowMax(bool),
 }
 
 pub fn update(app: &mut Halo, m: Msg) -> Task<Message> {
@@ -56,18 +53,6 @@ pub fn update(app: &mut Halo, m: Msg) -> Task<Message> {
         Msg::Side(side) => {
             app.chrome.side = side;
             save_chrome(app, chrome::SIDE_PREF, side.as_pref().into())
-        }
-        Msg::ShowMini(on) => {
-            app.chrome.show_mini = on;
-            save_chrome(app, chrome::SHOW_MINI_PREF, on.to_string())
-        }
-        Msg::ShowMin(on) => {
-            app.chrome.show_min = on;
-            save_chrome(app, chrome::SHOW_MIN_PREF, on.to_string())
-        }
-        Msg::ShowMax(on) => {
-            app.chrome.show_max = on;
-            save_chrome(app, chrome::SHOW_MAX_PREF, on.to_string())
         }
         Msg::Renderer(r) => {
             app.renderer = r;
@@ -144,21 +129,6 @@ pub fn view(app: &Halo) -> Element<'_, Message> {
         setting_row("Corners", corners_desc, corners_seg),
         setting_row("Button style", "Automatic follows your system: Windows, macOS or round.", style_seg),
         setting_row("Button position", "Automatic: right, except on macOS. Back / forward move to the other side.", side_seg),
-        setting_row(
-            "Mini player button",
-            "Show the mini player button in the title bar.",
-            crate::ui::toggle(app.chrome.show_mini, msg(SMsg::Appearance(Msg::ShowMini(!app.chrome.show_mini)))),
-        ),
-        setting_row(
-            "Minimize button",
-            "Show the minimize button.",
-            crate::ui::toggle(app.chrome.show_min, msg(SMsg::Appearance(Msg::ShowMin(!app.chrome.show_min)))),
-        ),
-        setting_row(
-            "Maximize button",
-            "Show the maximize button. Close is always shown.",
-            crate::ui::toggle(app.chrome.show_max, msg(SMsg::Appearance(Msg::ShowMax(!app.chrome.show_max)))),
-        ),
     ]
     .into()
 }

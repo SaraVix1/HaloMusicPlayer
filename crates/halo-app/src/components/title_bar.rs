@@ -2,8 +2,7 @@
 //! window buttons (mini player / minimise / maximise / close).
 //!
 //! The buttons follow Settings → Appearance → Window: three looks (Windows
-//! squares, macOS circles, flat round), left or right side, and each of
-//! mini / minimise / maximise can be hidden. Back / forward sit on the
+//! squares, macOS circles, flat round) and left or right side. Back / forward sit on the
 //! opposite side.
 
 use iced::border::Radius;
@@ -68,14 +67,7 @@ pub fn view(app: &Halo, id: window::Id) -> Element<'_, Message> {
     .on_double_click(Message::ToggleMaximize);
 
     // ── Window buttons ────────────────────────────────────────────────────────
-    let mut kinds = Vec::new();
-    if ch.show_min {
-        kinds.push(Kind::Min);
-    }
-    if ch.show_max {
-        kinds.push(Kind::Max);
-    }
-    kinds.push(Kind::Close);
+    let mut kinds = vec![Kind::Min, Kind::Max, Kind::Close];
     if chrome::close_first(style, left) {
         // Close, then minimise, then maximise.
         kinds.sort_by_key(|k| match k {
@@ -97,7 +89,7 @@ pub fn view(app: &Halo, id: window::Id) -> Element<'_, Message> {
         _ => group.spacing(6).padding(Padding::from([0.0, 8.0])),
     };
 
-    let mini: Option<Element<'_, Message>> = ch.show_mini.then(|| {
+    let mini: Option<Element<'_, Message>> = Some({
         tip(
             button(icon_box(Icon::PictureInPicture2, 13.0, 28.0, 24.0))
                 .padding(0)

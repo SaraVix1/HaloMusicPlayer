@@ -1,5 +1,4 @@
-//! Settings → Appearance → Window: corner shape, window-button style and
-//! side, and which buttons the title bar shows.
+//! Settings → Appearance → Window: corner shape and window-button style and side.
 //!
 //! Corners are fixed when the window is created (a rounded window must be
 //! transparent), so the saved choice is read from the database file at the
@@ -11,9 +10,6 @@ use std::sync::OnceLock;
 pub const CORNERS_PREF: &str = "ui.window.corners";
 pub const STYLE_PREF: &str = "ui.window.buttons";
 pub const SIDE_PREF: &str = "ui.window.side";
-pub const SHOW_MINI_PREF: &str = "ui.window.show_mini";
-pub const SHOW_MIN_PREF: &str = "ui.window.show_min";
-pub const SHOW_MAX_PREF: &str = "ui.window.show_max";
 
 /// Corner radius of a rounded window (`theme::R_LG`).
 pub const RADIUS: f32 = 12.0;
@@ -157,22 +153,15 @@ pub struct Chrome {
     pub corners: Corners,
     pub style: ButtonStyle,
     pub side: Side,
-    pub show_mini: bool,
-    pub show_min: bool,
-    pub show_max: bool,
 }
 
 impl Chrome {
     /// Build from a preference lookup (missing = default).
     pub fn from_prefs(get: impl Fn(&str) -> Option<String>) -> Self {
-        let on = |key: &str| get(key).as_deref() != Some("false");
         Chrome {
             corners: Corners::from_pref(get(CORNERS_PREF).as_deref()),
             style: ButtonStyle::from_pref(get(STYLE_PREF).as_deref()),
             side: Side::from_pref(get(SIDE_PREF).as_deref()),
-            show_mini: on(SHOW_MINI_PREF),
-            show_min: on(SHOW_MIN_PREF),
-            show_max: on(SHOW_MAX_PREF),
         }
     }
 
@@ -246,9 +235,6 @@ mod tests {
         assert_eq!(d.corners, Corners::Square);
         assert_eq!(d.style, ButtonStyle::Auto);
         assert_eq!(d.side, Side::Auto);
-        assert!(d.show_mini && d.show_min && d.show_max);
-        let off = Chrome::from_prefs(|k| (k == SHOW_MIN_PREF).then(|| "false".to_string()));
-        assert!(off.show_mini && !off.show_min && off.show_max);
     }
 
     #[test]

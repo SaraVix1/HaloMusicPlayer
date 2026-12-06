@@ -20,7 +20,7 @@ The one place for what's planned, in flight and next. Keep entries short; when a
 
 ### 9. Small UI tweaks
 - To be added here as they come up while using the UI.
-- **Done (6 Dec):** main window — Settings → Appearance → Window: square / rounded corners (next launch), button style (Automatic / Windows / macOS / Round), button side (Automatic = right, left on macOS; back / forward go opposite), show / hide mini, minimize and maximize. Windows (DWM corners) and macOS not tested on hardware.
+- **Done (6 Dec):** main window — Settings → Appearance → Window: square / rounded corners (next launch), button style (Automatic / Windows / macOS / Round), button side (Automatic = right, left on macOS; back / forward go opposite). Windows (DWM corners) and macOS not tested on hardware.
 - **Software renderer repaint glitch** (found 29 Nov): with Settings → Appearance → Renderer = Software, overlays with a text field (Ctrl+K search, tag editor dialogs) leave black / faded areas after typing — seen under the headless KWin test session; the GPU renderer is fine. Check on a real desktop; likely iced tiny-skia damage tracking with stacked layers + shadows.
 
 ---
