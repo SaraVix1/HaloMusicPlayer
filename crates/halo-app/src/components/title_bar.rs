@@ -67,7 +67,7 @@ pub fn view(app: &Halo, id: window::Id) -> Element<'_, Message> {
     .on_double_click(Message::ToggleMaximize);
 
     // ── Window buttons ────────────────────────────────────────────────────────
-    let mut kinds = vec![Kind::Min, Kind::Max, Kind::Close];
+    let mut kinds = [Kind::Min, Kind::Max, Kind::Close];
     if chrome::close_first(style, left) {
         // Close, then minimise, then maximise.
         kinds.sort_by_key(|k| match k {

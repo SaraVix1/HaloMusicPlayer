@@ -306,7 +306,7 @@ impl Iterator for SpeedSource {
     fn next(&mut self) -> Option<f32> {
         // Speed is only re-read on a frame boundary.
         let boundary = match self.mode {
-            Mode::Pass => self.pass_s % self.ch == 0,
+            Mode::Pass => self.pass_s.is_multiple_of(self.ch),
             // Leave stretch mode only once the queued output has been heard.
             Mode::Stretch => self.out_pos >= self.out.len(),
         };
