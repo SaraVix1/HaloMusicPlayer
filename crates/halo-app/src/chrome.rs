@@ -64,16 +64,19 @@ pub enum ButtonStyle {
     Soft,
     /// No background; minimise amber, maximise green, close red.
     Colour,
+    /// Bare icons; a round highlight appears on hover.
+    Minimal,
 }
 
 impl ButtonStyle {
-    pub const ALL: [ButtonStyle; 6] = [
+    pub const ALL: [ButtonStyle; 7] = [
         ButtonStyle::Auto,
         ButtonStyle::Windows,
         ButtonStyle::Mac,
         ButtonStyle::Round,
         ButtonStyle::Soft,
         ButtonStyle::Colour,
+        ButtonStyle::Minimal,
     ];
 
     pub fn from_pref(v: Option<&str>) -> Self {
@@ -83,6 +86,7 @@ impl ButtonStyle {
             Some("round") => ButtonStyle::Round,
             Some("soft") => ButtonStyle::Soft,
             Some("colour") => ButtonStyle::Colour,
+            Some("minimal") => ButtonStyle::Minimal,
             _ => ButtonStyle::Auto,
         }
     }
@@ -95,6 +99,7 @@ impl ButtonStyle {
             ButtonStyle::Round => "round",
             ButtonStyle::Soft => "soft",
             ButtonStyle::Colour => "colour",
+            ButtonStyle::Minimal => "minimal",
         }
     }
 
@@ -106,6 +111,7 @@ impl ButtonStyle {
             ButtonStyle::Round => "Round",
             ButtonStyle::Soft => "Soft",
             ButtonStyle::Colour => "Coloured",
+            ButtonStyle::Minimal => "Minimal",
         }
     }
 

@@ -178,6 +178,7 @@ fn style_list(app: &Halo) -> Element<'_, Message> {
         let selected = app.chrome.style == b;
         let name = match b {
             ButtonStyle::Auto => "Automatic — follows your system".to_string(),
+            ButtonStyle::Minimal => "Minimal — round highlight on hover".to_string(),
             other => other.label().to_string(),
         };
         // The preview sits on a title-bar coloured chip so it reads like the real thing.
