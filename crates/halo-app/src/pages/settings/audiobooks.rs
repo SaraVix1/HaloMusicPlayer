@@ -1,0 +1,188 @@
+//! Settings → Audiobooks: master switch, audiobook folders, skip lengths and
+//! the rewind on resume. The data lives in `halo_backend::commands::audiobooks`.
+
+use halo_backend::commands::audiobooks::{self, Settings};
+use iced::widget::{button, column, container, row, Space};
+use iced::{Alignment, Element, Length, Padding, Task};
+
+use super::appearance::segmented;
+use super::{label, msg, outline_btn, section_header, setting_row, Msg as SMsg};
+use crate::app::{bg, Halo, Message};
+use crate::icons::{icon, Icon};
+use crate::theme::{self, a, t};
+use crate::ui;
+use crate::widgets::line;
+
+#[derive(Debug, Clone)]
+pub enum Msg {
+    Enabled(bool),
+    AddFolder,
+    Picked(Option<String>),
+    RemoveFolder(usize),
+    /// Seconds option (preference key, value).
+    Seconds(&'static str, i64),
+    /// The saved settings came back.
+    Saved(Result<Settings, String>),
+}
+
+fn am(m: Msg) -> Message {
+    msg(SMsg::Audiobooks(m))
+}
+
+pub fn load(app: &mut Halo) -> Task<Message> {
+    bg(&app.backend, |b| audiobooks::get_settings(b.db()), |r| am(Msg::Saved(r)))
+}
+
+fn folders(app: &Halo) -> Vec<String> {
+    app.pages.audiobooks.settings.as_ref().map(|s| s.folders.clone()).unwrap_or_default()
+}
+
+pub fn update(app: &mut Halo, m: Msg) -> Task<Message> {
+    match m {
+        Msg::Enabled(on) => {
+            if let Some(s) = app.pages.audiobooks.settings.as_mut() {
+                s.enabled = on;
+            }
+            bg(&app.backend, move |b| audiobooks::set_enabled(&b, on), |r| am(Msg::Saved(r)))
+        }
+        Msg::AddFolder => Task::perform(
+            async {
+                rfd::AsyncFileDialog::new()
+                    .set_title("Add audiobook folder")
+                    .pick_folder()
+                    .await
+                    .map(|h| h.path().to_string_lossy().into_owned())
+            },
+            |p| am(Msg::Picked(p)),
+        ),
+        Msg::Picked(None) => Task::none(),
+        Msg::Picked(Some(path)) => {
+            let mut list = folders(app);
+            list.push(path);
+            bg(&app.backend, move |b| audiobooks::set_folders(&b, list), |r| am(Msg::Saved(r)))
+        }
+        Msg::RemoveFolder(i) => {
+            let mut list = folders(app);
+            if i < list.len() {
+                list.remove(i);
+            }
+            bg(&app.backend, move |b| audiobooks::set_folders(&b, list), |r| am(Msg::Saved(r)))
+        }
+        Msg::Seconds(key, secs) => {
+            if let Some(s) = app.pages.audiobooks.settings.as_mut() {
+                match key {
+                    audiobooks::SKIP_BACK_PREF => s.skip_back_s = secs,
+                    audiobooks::SKIP_FORWARD_PREF => s.skip_forward_s = secs,
+                    _ => s.rewind_s = secs,
+                }
+            }
+            bg(&app.backend, move |b| audiobooks::set_seconds(key, secs, b.db()), |r| am(Msg::Saved(r)))
+        }
+        Msg::Saved(r) => {
+            match r {
+                Ok(s) => app.pages.audiobooks.settings = Some(s),
+                Err(e) => return Task::done(super::err(e)),
+            }
+            Task::none()
+        }
+    }
+}
+
+/// Labels of the offered seconds (static: the segmented control wants `&'static str`).
+fn seconds_label(n: i64) -> &'static str {
+    match n {
+        0 => "Off",
+        3 => "3 s",
+        5 => "5 s",
+        10 => "10 s",
+        15 => "15 s",
+        30 => "30 s",
+        45 => "45 s",
+        60 => "60 s",
+        90 => "90 s",
+        _ => "?",
+    }
+}
+
+fn seconds_seg<'a>(current: i64, key: &'static str, options: &[i64]) -> Element<'a, Message> {
+    segmented(
+        options
+            .iter()
+            .map(|&n| {
+                (seconds_label(n), None, current == n, am(Msg::Seconds(key, n)))
+            })
+            .collect(),
+    )
+}
+
+pub fn view(app: &Halo) -> Element<'_, Message> {
+    let k = t();
+    let s = app.pages.audiobooks.settings.clone().unwrap_or(Settings {
+        enabled: true,
+        folders: vec![],
+        skip_back_s: audiobooks::DEFAULT_SKIP_BACK_S,
+        skip_forward_s: audiobooks::DEFAULT_SKIP_FORWARD_S,
+        rewind_s: audiobooks::DEFAULT_REWIND_S,
+    });
+
+    let mut col = column![
+        section_header("Audiobooks", "Listen to books in their own view, apart from your music."),
+        setting_row(
+            "Audiobook mode",
+            "Off: the Audiobooks entry disappears and every file is treated as music.",
+            ui::toggle(s.enabled, am(Msg::Enabled(!s.enabled))),
+        ),
+    ];
+    if !s.enabled {
+        return col.into();
+    }
+
+    // Folders.
+    let mut list = column![].spacing(4);
+    for (i, f) in s.folders.iter().enumerate() {
+        let base = container(row![line(f.clone()).size(theme::BODY).width(Length::Fill), Space::new().width(15)].align_y(Alignment::Center))
+            .width(Length::Fill)
+            .padding(Padding::from([8.0, 12.0]))
+            .style(|_| iced::widget::container::Style {
+                background: Some(a(t().muted, 0.4).into()),
+                border: theme::no_border(theme::R_MD),
+                ..Default::default()
+            });
+        let remove = container(
+            button(icon(Icon::X, 15.0)).padding(0).style(theme::btn_text(k.muted_fg, k.destructive)).on_press(am(Msg::RemoveFolder(i))),
+        )
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .padding(Padding::ZERO.right(12.0))
+        .align_x(Alignment::End)
+        .align_y(Alignment::Center);
+        list = list.push(iced::widget::hover(base, remove));
+    }
+    let folders_col = column![
+        label("Audiobook folders"),
+        ui::muted("Every song in these folders is an audiobook. Books are also found by genre (Audiobook, Spoken Word) and by .m4b files.", theme::SMALL),
+        outline_btn(Some(icon(Icon::FolderOpen, 15.0).into()), "Add folder", Some(am(Msg::AddFolder))),
+        list,
+    ]
+    .spacing(10)
+    .padding(Padding::from([12.0, 0.0]));
+    col = col.push(folders_col).push(ui::hline_alpha(0.5));
+
+    col = col
+        .push(setting_row(
+            "Skip back",
+            "Back button while a book plays.",
+            seconds_seg(s.skip_back_s, audiobooks::SKIP_BACK_PREF, &[10, 15, 30, 45, 60]),
+        ))
+        .push(setting_row(
+            "Skip forward",
+            "Forward button while a book plays.",
+            seconds_seg(s.skip_forward_s, audiobooks::SKIP_FORWARD_PREF, &[15, 30, 45, 60, 90]),
+        ))
+        .push(setting_row(
+            "Rewind on resume",
+            "Go back a little when you pick a book up again.",
+            seconds_seg(s.rewind_s, audiobooks::REWIND_PREF, &[0, 3, 5, 10, 15]),
+        ));
+    col.into()
+}

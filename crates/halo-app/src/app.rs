@@ -241,6 +241,10 @@ impl Halo {
             composer_images: Default::default(),
             pages: pages::Pages {
                 library: pages::library::LibraryState::new(&backend),
+                audiobooks: pages::audiobooks::AbState {
+                    settings: pages::audiobooks::load_settings(&backend),
+                    ..Default::default()
+                },
                 ..Default::default()
             },
             media_started: false,

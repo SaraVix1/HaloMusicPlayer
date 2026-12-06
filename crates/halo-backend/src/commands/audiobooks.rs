@@ -20,6 +20,15 @@ use crate::commands::library::{norm_path, track_row, Track, TRACK_COLUMNS};
 
 pub const ENABLED_PREF: &str = "audiobooks.enabled";
 pub const FOLDERS_PREF: &str = "audiobooks.folders";
+pub const SKIP_BACK_PREF: &str = "audiobooks.skip_back";
+pub const SKIP_FORWARD_PREF: &str = "audiobooks.skip_forward";
+pub const REWIND_PREF: &str = "audiobooks.rewind";
+
+/// Defaults: the usual audiobook skip lengths, and a few seconds of
+/// re-listening when you resume.
+pub const DEFAULT_SKIP_BACK_S: i64 = 15;
+pub const DEFAULT_SKIP_FORWARD_S: i64 = 30;
+pub const DEFAULT_REWIND_S: i64 = 3;
 
 /// Genre names (lower-case) that mark a book.
 const GENRES: [&str; 5] = ["audiobook", "audiobooks", "audio book", "spoken word", "spokenword"];
@@ -34,6 +43,11 @@ pub struct Settings {
     pub enabled: bool,
     /// Library folders whose songs are all audiobooks.
     pub folders: Vec<String>,
+    /// Seconds the back / forward buttons skip while a book plays.
+    pub skip_back_s: i64,
+    pub skip_forward_s: i64,
+    /// Seconds to rewind when you resume a book.
+    pub rewind_s: i64,
 }
 
 /// Pure rule: is this file a book?
@@ -68,7 +82,15 @@ pub fn read_settings(conn: &Connection) -> Settings {
         folders: get(FOLDERS_PREF)
             .and_then(|v| serde_json::from_str::<Vec<String>>(&v).ok())
             .unwrap_or_default(),
+        skip_back_s: seconds(get(SKIP_BACK_PREF), DEFAULT_SKIP_BACK_S),
+        skip_forward_s: seconds(get(SKIP_FORWARD_PREF), DEFAULT_SKIP_FORWARD_S),
+        rewind_s: seconds(get(REWIND_PREF), DEFAULT_REWIND_S),
     }
+}
+
+/// A saved number of seconds (0–600), or `default`.
+fn seconds(v: Option<String>, default: i64) -> i64 {
+    v.and_then(|v| v.parse::<i64>().ok()).filter(|n| (0..=600).contains(n)).unwrap_or(default)
 }
 
 fn write_pref(conn: &Connection, key: &str, value: &str) -> Result<(), String> {
@@ -175,6 +197,16 @@ pub fn set_folders(app: &Backend, folders: Vec<String>) -> Result<Settings, Stri
     Ok(settings)
 }
 
+/// Skip back / forward / rewind seconds (`key` is one of the `*_PREF` names above).
+pub fn set_seconds(key: &str, value: i64, db: &Mutex<Connection>) -> Result<Settings, String> {
+    if ![SKIP_BACK_PREF, SKIP_FORWARD_PREF, REWIND_PREF].contains(&key) {
+        return Err(format!("unknown audiobook option {key}"));
+    }
+    let conn = db.lock().map_err(|e| e.to_string())?;
+    write_pref(&conn, key, &value.clamp(0, 600).to_string())?;
+    Ok(read_settings(&conn))
+}
+
 // ── Books ─────────────────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -260,6 +292,69 @@ pub fn get_book_tracks(key: String, db: &Mutex<Connection>) -> Result<Vec<Track>
     let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
     let rows = stmt.query_map([key], track_row).map_err(|e| e.to_string())?;
     rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+}
+
+/// Per-file progress of one book (files without progress are absent).
+pub fn get_book_progress(key: String, db: &Mutex<Connection>) -> Result<HashMap<i64, Progress>, String> {
+    let conn = db.lock().map_err(|e| e.to_string())?;
+    let sql = format!(
+        "SELECT p.track_id, p.position_ms, p.finished FROM audiobook_progress p
+         JOIN tracks t ON t.id = p.track_id
+         WHERE t.kind = 'audiobook' AND {BOOK_KEY} = ?1"
+    );
+    let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([key], |r| Ok((r.get(0)?, Progress { position_ms: r.get(1)?, finished: r.get::<_, i64>(2)? != 0 })))
+        .map_err(|e| e.to_string())?;
+    rows.collect::<Result<HashMap<_, _>, _>>().map_err(|e| e.to_string())
+}
+
+/// Where "Resume" on a book starts: `(file index, position in ms)`.
+/// `from` picks the file explicitly (a click on a chapter); otherwise it is
+/// the file you were last in, else the first unfinished one, else the first.
+/// Finished files start over; others rewind `rewind_s` seconds.
+pub fn resume_point(
+    files: &[i64],
+    progress: &HashMap<i64, Progress>,
+    last_track: Option<i64>,
+    from: Option<i64>,
+    rewind_s: i64,
+) -> (usize, i64) {
+    let pick = from
+        .and_then(|id| files.iter().position(|f| *f == id))
+        .or_else(|| last_track.and_then(|id| files.iter().position(|f| *f == id)))
+        .or_else(|| files.iter().position(|f| !progress.get(f).is_some_and(|p| p.finished)))
+        .unwrap_or(0);
+    let pos = match progress.get(&files[pick]) {
+        Some(p) if !p.finished => (p.position_ms - rewind_s * 1000).max(0),
+        _ => 0,
+    };
+    (pick, pos)
+}
+
+/// Play a book from where you left off (or from the file `from`), as the queue.
+pub fn play_book(app: Backend, key: String, from: Option<i64>) -> Result<(), String> {
+    let (ids, progress, last, rewind) = {
+        let db = app.db();
+        let tracks = get_book_tracks(key.clone(), db)?;
+        if tracks.is_empty() {
+            return Err(format!("no audiobook named {key}"));
+        }
+        let progress = get_book_progress(key.clone(), db)?;
+        let conn = db.lock().map_err(|e| e.to_string())?;
+        let last: Option<i64> = conn
+            .query_row("SELECT last_track_id FROM audiobook_state WHERE book_key = ?1", [&key], |r| r.get(0))
+            .unwrap_or(None);
+        let rewind = read_settings(&conn).rewind_s;
+        (tracks.iter().map(|t| t.id).collect::<Vec<_>>(), progress, last, rewind)
+    };
+    let (index, pos) = resume_point(&ids, &progress, last, from, rewind);
+    crate::commands::player::set_shuffle(app.clone(), false)?;
+    crate::commands::player::set_queue_and_play(app.clone(), ids, index as i64)?;
+    if pos > 0 {
+        crate::commands::player::seek_to(app, pos as u64)?;
+    }
+    Ok(())
 }
 
 // ── Progress ──────────────────────────────────────────────────────────────────
@@ -472,6 +567,43 @@ mod tests {
         assert_eq!(books[0].key, "Dune");
         assert_eq!(get_book_tracks("Dune".into(), &db).unwrap().len(), 1);
         assert!(get_book_tracks("Album".into(), &db).unwrap().is_empty());
+    }
+
+    #[test]
+    fn resume_point_rules() {
+        let files = [10, 11, 12];
+        let mut pr: HashMap<i64, Progress> = HashMap::new();
+        // Never started: first file, from the top.
+        assert_eq!(resume_point(&files, &pr, None, None, 3), (0, 0));
+        // 1 finished, 2 half-way: continue in 2 (the first unfinished), rewound 3 s.
+        pr.insert(10, Progress { position_ms: 590_000, finished: true });
+        pr.insert(11, Progress { position_ms: 100_000, finished: false });
+        assert_eq!(resume_point(&files, &pr, None, None, 3), (1, 97_000));
+        // The file you were last in wins.
+        assert_eq!(resume_point(&files, &pr, Some(12), None, 3), (2, 0));
+        // A click on a chapter wins over everything; a finished one starts over.
+        assert_eq!(resume_point(&files, &pr, Some(12), Some(10), 3), (0, 0));
+        assert_eq!(resume_point(&files, &pr, Some(12), Some(11), 0), (1, 100_000));
+        // Rewind never goes below zero; an unknown file id falls back.
+        pr.insert(12, Progress { position_ms: 1_000, finished: false });
+        assert_eq!(resume_point(&files, &pr, Some(12), Some(999), 3), (2, 0));
+        // Everything finished: start the first file over.
+        pr.insert(11, Progress { position_ms: 399_000, finished: true });
+        pr.insert(12, Progress { position_ms: 399_000, finished: true });
+        assert_eq!(resume_point(&files, &pr, None, None, 3), (0, 0));
+    }
+
+    #[test]
+    fn settings_defaults_and_limits() {
+        let conn = db();
+        let st = read_settings(&conn);
+        assert_eq!((st.enabled, st.skip_back_s, st.skip_forward_s, st.rewind_s), (true, 15, 30, 3));
+        let db = Mutex::new(conn);
+        assert_eq!(set_seconds(SKIP_BACK_PREF, 10, &db).unwrap().skip_back_s, 10);
+        assert_eq!(set_seconds(SKIP_FORWARD_PREF, 9999, &db).unwrap().skip_forward_s, 600);
+        assert!(set_seconds("audiobooks.enabled", 1, &db).is_err());
+        write_pref(&db.lock().unwrap(), REWIND_PREF, "abc").unwrap();
+        assert_eq!(get_settings(&db).unwrap().rewind_s, 3, "junk falls back to the default");
     }
 
     #[test]

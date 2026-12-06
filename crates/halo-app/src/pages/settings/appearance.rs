@@ -142,7 +142,7 @@ fn song_view(app: &Halo) -> Element<'_, Message> {
 }
 
 /// Segmented control: one `(label, icon, active, on_press)` per option.
-fn segmented<'a>(items: Vec<(&'static str, Option<Icon>, bool, Message)>) -> Element<'a, Message> {
+pub(super) fn segmented<'a>(items: Vec<(&'static str, Option<Icon>, bool, Message)>) -> Element<'a, Message> {
     let mut seg = row![].spacing(0);
     for (label, ic, active, on_press) in items {
         let mut content = row![].spacing(6).align_y(Alignment::Center);

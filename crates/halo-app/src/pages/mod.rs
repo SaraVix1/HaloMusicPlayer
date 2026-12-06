@@ -12,6 +12,7 @@
 //! | Playlists | `playlists.rs` |
 //! | Playlist detail | `playlist_detail.rs` |
 //! | Smart playlist detail | `smart_playlist.rs` |
+//! | Audiobooks, a book, the book player | `audiobooks.rs` |
 //! | Settings tabs | `settings/*.rs` |
 //! | Dialogs | `dialogs.rs`, `metadata.rs` |
 //!
@@ -19,6 +20,7 @@
 //! dispatch by route.
 
 pub mod albums;
+pub mod audiobooks;
 pub mod common;
 pub mod composer_image;
 pub mod dialogs;
@@ -62,6 +64,7 @@ pub struct Pages {
     pub playlist: playlist_detail::DetailState,
     pub smart: smart_playlist::SmartState,
     pub settings: settings::SettingsState,
+    pub audiobooks: audiobooks::AbState,
     pub dialog: Option<dialogs::Dialog>,
 }
 
@@ -100,6 +103,7 @@ pub enum Msg {
     PlaylistDetail(playlist_detail::DMsg),
     Smart(smart_playlist::SMsg),
     Settings(settings::Msg),
+    Audiobooks(audiobooks::AMsg),
     Dialog(dialogs::DMsg),
 }
 
@@ -214,6 +218,7 @@ pub fn update(app: &mut Halo, msg: Msg) -> Task<Message> {
         Msg::PlaylistDetail(m) => playlist_detail::update(app, m),
         Msg::Smart(m) => smart_playlist::update(app, m),
         Msg::Settings(m) => settings::update(app, m),
+        Msg::Audiobooks(m) => audiobooks::update(app, m),
         Msg::Dialog(m) => dialogs::update(app, m),
     }
 }
@@ -288,6 +293,7 @@ pub fn on_enter(app: &mut Halo) -> Task<Message> {
         Route::SmartPlaylist(id) => smart_playlist::load(app, *id),
         Route::Settings(tab) => settings::on_enter(app, tab.unwrap_or_default()),
         Route::TagEditor => crate::components::tag_editor::on_enter(app),
+        Route::Audiobooks | Route::Audiobook(_) | Route::AudiobookPlayer(_) => audiobooks::on_enter(app),
     };
     Task::batch([load, restore])
 }
@@ -447,5 +453,8 @@ pub fn view(app: &Halo) -> Element<'_, Message> {
         Route::SmartPlaylist(_) => smart_playlist::view(app),
         Route::Settings(tab) => settings::view(app, tab.unwrap_or_default()),
         Route::TagEditor => crate::components::tag_editor::view::page(app),
+        Route::Audiobooks => audiobooks::books_view(app),
+        Route::Audiobook(k) => audiobooks::book_view(app, k),
+        Route::AudiobookPlayer(k) => audiobooks::player_view(app, k),
     }
 }

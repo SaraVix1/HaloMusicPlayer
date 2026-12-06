@@ -23,7 +23,7 @@ fn nav_button<'a>(i: Icon, label: &'static str, active: bool, msg: Message) -> E
 pub fn view(app: &Halo) -> Element<'_, Message> {
     let section = app.route().section();
     type Item = (Icon, &'static str, Option<(Section, Route)>);
-    let items: [Item; 5] = [
+    let mut items: Vec<Item> = vec![
         (Icon::House, "Home", Some((Section::Home, Route::Home))),
         // Library(None) opens the last visited tab.
         (Icon::Library, "Library", Some((Section::Library, Route::Library(None)))),
@@ -31,6 +31,10 @@ pub fn view(app: &Halo) -> Element<'_, Message> {
         (Icon::Pencil, "Tag editor", Some((Section::TagEditor, Route::TagEditor))),
         (Icon::Search, "Search (Ctrl+K)", None),
     ];
+    if app.pages.audiobooks.enabled() {
+        // Between the tag editor and search.
+        items.insert(4, (Icon::BookHeadphones, "Audiobooks", Some((Section::Audiobooks, Route::Audiobooks))));
+    }
 
     let mut top = column![].spacing(6).align_x(Alignment::Center);
     for (i, label, target) in items {

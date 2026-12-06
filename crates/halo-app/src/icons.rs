@@ -16,6 +16,7 @@ pub enum Icon {
     ArrowRight,
     ArrowUp,
     BarChart2,
+    BookHeadphones,
     CalendarPlus,
     Check,
     ChevronDown,
@@ -79,6 +80,9 @@ pub enum Icon {
     TrendingUp,
     Volume2,
     VolumeX,
+    Headphones,
+    RotateCcw,
+    RotateCw,
     Wrench,
     X,
 }
@@ -154,6 +158,10 @@ impl Icon {
             Icon::TrendingUp => '\u{e191}',
             Icon::Volume2 => '\u{e1ab}',
             Icon::VolumeX => '\u{e1ac}',
+            Icon::BookHeadphones => '\u{e547}',
+            Icon::Headphones => '\u{e0f1}',
+            Icon::RotateCcw => '\u{e148}',
+            Icon::RotateCw => '\u{e149}',
             Icon::Wrench => '\u{e1b1}',
             Icon::X => '\u{e1b2}',
         }
