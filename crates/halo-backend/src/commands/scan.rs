@@ -96,3 +96,20 @@ pub fn set_scan_settings(
     .map_err(|e| e.to_string())?;
     Ok(())
 }
+
+/// How many songs are hidden because their file is gone.
+pub fn missing_count(db: &Mutex<Connection>) -> Result<i64, String> {
+    let conn = db.lock().map_err(|e| e.to_string())?;
+    crate::scanner::reconcile::missing_count(&conn)
+}
+
+/// "Clean up now": delete the missing songs for good (except those in the
+/// queue or a playlist). Returns how many were deleted.
+pub fn clean_up_missing(app: Backend) -> Result<usize, String> {
+    let n = {
+        let conn = app.db().lock().map_err(|e| e.to_string())?;
+        crate::scanner::reconcile::purge_missing(&conn, 0)?
+    };
+    app.emit(BackendEvent::LibraryChanged);
+    Ok(n)
+}

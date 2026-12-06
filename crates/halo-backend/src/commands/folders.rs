@@ -59,9 +59,12 @@ pub fn add_folder(
 pub fn remove_folder(id: i64, app: Backend, db: &Mutex<Connection>) -> Result<(), String> {
     {
         let conn = db.lock().map_err(|e| e.to_string())?;
+        // Its songs are hidden as missing (restored if the folder is added again).
+        crate::scanner::reconcile::release_folder(&conn, id)?;
         conn.execute("DELETE FROM folders WHERE id = ?1", [id])
             .map_err(|e| e.to_string())?;
     }
     crate::watcher::reconfigure(&app);
+    app.emit(crate::backend::BackendEvent::LibraryChanged);
     Ok(())
 }

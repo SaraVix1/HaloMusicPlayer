@@ -443,6 +443,14 @@ Saves multiply by the same scale and clamp again; a window dropped outside the w
 
 ---
 
+## Rescan never deletes: missing songs are `kind = 'missing'`
+
+**Symptom.** A whole folder of songs vanishes after a rescan (drive not mounted), or deleted files linger in the library.
+
+**Rule.** [crates/halo-backend/src/scanner/reconcile.rs](../crates/halo-backend/src/scanner/reconcile.rs): after walking a folder the scan marks its songs whose file is gone `missing` (hidden by the same `kind = 'music'` filters as audiobooks, `missing_since` = epoch seconds) and restores `missing` songs whose path was found. **Nothing is marked** when the folder isn't a readable directory, when the walk hit unreadable places (`walker::walk_checked` → `clean = false`), or when the scan found no files although the folder had songs; a song is only marked if its file really doesn't exist (a switched-off extension must not hide songs) and never the playing one. Deleted for good after 30 days / "Clean up now", but never rows in the queue (queue positions must stay contiguous) or a playlist. `reclassify` leaves `missing` (and later `temp`) alone. `release_folder` (folder removed in Settings) hides its songs and clears `folder_id`, which also lets the folder row be deleted with foreign keys on.
+
+---
+
 ## Profiling: `HALO_PROFILE=1`
 
 `HALO_PROFILE=1` prints startup marks (`profile::mark`), every 5 s the number of messages per kind (`app::profile_count`; printed when the **next** message arrives, so a quiet stretch shows up late, not as zeros) and which player-state fields changed. [scripts/perf-measure.py](../scripts/perf-measure.py) measures startup / memory / CPU on a sandboxed copy of the library (volume 0, Last.fm signed out). The ticker sends `PlayerState` only when it changed; something that redraws 4×/s while paused is a regression.

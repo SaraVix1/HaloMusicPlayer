@@ -22,6 +22,8 @@ pub struct PlaylistTrack {
     pub duration_ms: Option<i64>,
     pub album_art_path: Option<String>,
     pub file_path: String,
+    /// The file is gone (the song is hidden from the library until it returns).
+    pub missing: bool,
 }
 
 pub fn get_playlists(db: &Mutex<Connection>) -> Result<Vec<Playlist>, String> {
@@ -78,7 +80,8 @@ pub fn get_playlist(
                     t.album_art_path, t.file_path,
                     (SELECT GROUP_CONCAT(name, '||') FROM (
                      SELECT a.name FROM track_artists ta JOIN artists a ON a.id = ta.artist_id
-                     WHERE ta.track_id = t.id ORDER BY a.name COLLATE NOCASE))
+                     WHERE ta.track_id = t.id ORDER BY a.name COLLATE NOCASE)),
+                    t.kind = 'missing'
              FROM playlist_tracks pt
              JOIN tracks t ON t.id = pt.track_id
              WHERE pt.playlist_id = ?1
@@ -97,6 +100,7 @@ pub fn get_playlist(
                 duration_ms: row.get(5)?,
                 album_art_path: row.get(6)?,
                 file_path: row.get(7)?,
+                missing: row.get(9)?,
                 artists: artists_csv
                     .map(|s| s.split("||").map(String::from).collect())
                     .unwrap_or_default(),

@@ -34,6 +34,9 @@ pub struct State {
     pub shrink_covers: bool,
     pub cover_status: Option<covers::Status>,
     pub restoring: bool,
+    /// Songs hidden because their file is gone, and a clean-up in progress.
+    pub missing: i64,
+    pub cleaning: bool,
     pub delimiters: String,
     pub extensions: String,
 }
@@ -53,6 +56,8 @@ impl Default for State {
             shrink_covers: true,
             cover_status: None,
             restoring: false,
+            missing: 0,
+            cleaning: false,
             delimiters: ",;|:&".into(),
             extensions: "mp3,flac,m4a,m4b,aac,ogg,wav,opus,wma,aiff,aif".into(),
         }
@@ -79,6 +84,10 @@ pub enum Msg {
     Restored(Result<(usize, Vec<String>), String>),
     Delimiters(String),
     Extensions(String),
+    MissingCount(i64),
+    /// "Clean up now" for missing songs.
+    CleanUp,
+    CleanedUp(Result<usize, String>),
 }
 
 #[derive(Debug, Clone)]
@@ -89,6 +98,7 @@ pub struct Loaded {
     watch: bool,
     composer_images: bool,
     shrink_covers: bool,
+    missing: i64,
 }
 
 fn lm(m: Msg) -> Message {
@@ -105,9 +115,15 @@ pub fn load(app: &mut Halo) -> Task<Message> {
             watch: prefs::get_pref(WATCH_KEY.into(), b.db()).ok().flatten().as_deref() == Some("true"),
             composer_images: halo_backend::commands::composer_images::enabled(b.db()),
             shrink_covers: covers::enabled(b.db()),
+            missing: scan::missing_count(b.db()).unwrap_or(0),
         },
         |l| lm(Msg::Loaded(Box::new(l))),
     )
+}
+
+/// Reload how many songs are hidden as missing.
+fn missing_count(app: &Halo) -> Task<Message> {
+    bg(&app.backend, |b| scan::missing_count(b.db()).unwrap_or(0), |n| lm(Msg::MissingCount(n)))
 }
 
 /// Reload the cover optimiser's status line.
@@ -160,6 +176,7 @@ pub fn update(app: &mut Halo, m: Msg) -> Task<Message> {
             st.auto_scan_on_add = l.auto_scan;
             st.watch_folders = l.watch;
             st.composer_images = l.composer_images;
+            st.missing = l.missing;
             st.shrink_covers = l.shrink_covers;
             cover_status(app)
         }
@@ -200,7 +217,7 @@ pub fn update(app: &mut Halo, m: Msg) -> Task<Message> {
         Msg::Removed(id, r) => match r {
             Ok(()) => {
                 st.folders.retain(|f| f.id != id);
-                Task::none()
+                missing_count(app)
             }
             Err(e) => Task::done(err(e)),
         },
@@ -219,6 +236,9 @@ pub fn update(app: &mut Halo, m: Msg) -> Task<Message> {
                 skipped: 0,
                 failed: 0,
                 done: false,
+                missing: 0,
+                restored: 0,
+                notes: vec![],
             });
             st.scanning = true;
             let ov = st.override_metadata;
@@ -233,8 +253,23 @@ pub fn update(app: &mut Halo, m: Msg) -> Task<Message> {
             match r {
                 Ok(s) => {
                     st.summary = Some(s);
-                    Task::none()
+                    missing_count(app)
                 }
+                Err(e) => Task::done(err(e)),
+            }
+        }
+        Msg::MissingCount(n) => {
+            st.missing = n;
+            Task::none()
+        }
+        Msg::CleanUp => {
+            st.cleaning = true;
+            bg(&app.backend, scan::clean_up_missing, |r| lm(Msg::CleanedUp(r)))
+        }
+        Msg::CleanedUp(r) => {
+            st.cleaning = false;
+            match r {
+                Ok(_) => missing_count(app),
                 Err(e) => Task::done(err(e)),
             }
         }
@@ -415,6 +450,21 @@ pub fn view(app: &Halo) -> Element<'_, Message> {
             ),
             theme::SMALL,
         ));
+        if p.done && (p.missing > 0 || p.restored > 0) {
+            let mut parts = Vec::new();
+            if p.missing > 0 {
+                parts.push(format!("{} hidden (file missing)", crate::format::plural(p.missing as i64, "song", "songs")));
+            }
+            if p.restored > 0 {
+                parts.push(format!("{} restored", crate::format::plural(p.restored as i64, "song", "songs")));
+            }
+            card = card.push(ui::muted(parts.join(" · "), theme::SMALL));
+        }
+        if p.done {
+            for note in &p.notes {
+                card = card.push(text(note.as_str()).size(theme::SMALL).color(t().destructive));
+            }
+        }
         folders_col = folders_col.push(
             container(card)
                 .width(Length::Fill)
@@ -427,12 +477,29 @@ pub fn view(app: &Halo) -> Element<'_, Message> {
         );
     }
     if let (Some(s), Some(p)) = (&st.summary, &st.progress) {
-        if p.done && s.total == 0 {
+        if p.done && s.total == 0 && p.notes.is_empty() {
             folders_col = folders_col.push(ui::muted(
                 "No audio files found in the managed folders.",
                 theme::BODY,
             ));
         }
+    }
+
+    // Songs whose file is gone: hidden now, deleted after 30 days (or on request).
+    if st.missing > 0 {
+        folders_col = folders_col.push(setting_row(
+            "Missing songs",
+            "These songs are hidden because their files are gone. They come back if the files do, and are removed after 30 days. Songs in the queue or a playlist are kept.",
+            outline_btn(
+                None,
+                if st.cleaning {
+                    "Cleaning up…".to_string()
+                } else {
+                    format!("Clean up now ({})", st.missing)
+                },
+                (!st.cleaning && !st.scanning).then(|| lm(Msg::CleanUp)),
+            ),
+        ));
     }
 
     // ── Scan behaviour ────────────────────────────────────────────────────────

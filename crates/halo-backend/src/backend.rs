@@ -154,6 +154,10 @@ impl Backend {
         let conn = crate::db::open(paths.data_dir.clone())
             .map_err(|e| format!("failed to open database: {e}"))?;
         crate::profile::mark("db open + migrations");
+        // Songs whose file has been gone for over 30 days are deleted for good.
+        if let Err(e) = crate::scanner::reconcile::purge_missing(&conn, crate::scanner::reconcile::KEEP_DAYS) {
+            eprintln!("startup: purging missing songs failed: {e}");
+        }
 
         let saved_volume: Option<f32> = read_app_state(&conn, "player.volume")
             .and_then(|s| s.parse::<f32>().ok());

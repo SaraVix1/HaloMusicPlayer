@@ -150,6 +150,10 @@ pub fn reclassify(conn: &Connection) -> Result<usize, String> {
     let changes: Vec<(i64, &'static str)> = rows
         .iter()
         .filter_map(|(id, path, kind)| {
+            // Missing songs (and, later, temporary ones) have a state of their own.
+            if kind == "missing" || kind == "temp" {
+                return None;
+            }
             let book = settings.enabled && is_audiobook(path, genres.get(id).unwrap_or(&no_genres), &settings.folders);
             let want = if book { "audiobook" } else { "music" };
             (want != kind).then_some((*id, want))

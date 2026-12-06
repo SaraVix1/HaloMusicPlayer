@@ -87,5 +87,10 @@ pub fn run(conn: &Connection) -> Result<()> {
         let _ = crate::commands::audiobooks::reclassify(conn);
     }
 
+    if version < 17 {
+        conn.execute_batch(include_str!("../../migrations/017_missing_songs.sql"))?;
+        conn.execute_batch("PRAGMA user_version = 17;")?;
+    }
+
     Ok(())
 }

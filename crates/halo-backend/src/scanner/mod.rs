@@ -1,5 +1,6 @@
 pub mod art;
 pub mod metadata;
+pub mod reconcile;
 pub mod walker;
 pub mod waveform;
 
@@ -19,6 +20,12 @@ pub struct ScanProgress {
     pub skipped: usize,
     pub failed: usize,
     pub done: bool,
+    /// Songs hidden because their file is gone (final event only).
+    pub missing: usize,
+    /// Missing songs whose file is back (final event only).
+    pub restored: usize,
+    /// Folders a rescan left alone, with why (final event only).
+    pub notes: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -28,6 +35,9 @@ pub struct ScanSummary {
     pub updated: usize,
     pub skipped: usize,
     pub failed: usize,
+    pub missing: usize,
+    pub restored: usize,
+    pub notes: Vec<String>,
 }
 
 #[derive(Default)]
@@ -83,8 +93,13 @@ pub fn run_scan(app: Backend, options: ScanOptions) -> Result<ScanSummary, Strin
     };
 
     let mut files: Vec<(i64, PathBuf)> = Vec::new();
+    // Per folder: what the walk found (as stored paths) and whether it read everything.
+    let mut walks: Vec<(i64, PathBuf, std::collections::HashSet<String>, bool)> = Vec::new();
     for (folder_id, folder_path) in &folders {
-        for path in walker::walk(folder_path, &options.extensions) {
+        let (found, clean) = walker::walk_checked(folder_path, &options.extensions);
+        let set = found.iter().map(|p| p.to_string_lossy().to_string()).collect();
+        walks.push((*folder_id, folder_path.clone(), set, clean));
+        for path in found {
             files.push((*folder_id, path));
         }
     }
@@ -101,6 +116,9 @@ pub fn run_scan(app: Backend, options: ScanOptions) -> Result<ScanSummary, Strin
             skipped: 0,
             failed: 0,
             done: false,
+            missing: 0,
+            restored: 0,
+            notes: vec![],
         }));
 
     for (idx, (folder_id, path)) in files.iter().enumerate() {
@@ -121,7 +139,31 @@ pub fn run_scan(app: Backend, options: ScanOptions) -> Result<ScanSummary, Strin
                 skipped: counts.skipped,
                 failed: counts.failed,
                 done: false,
+                missing: 0,
+                restored: 0,
+                notes: vec![],
             }));
+    }
+
+    // Songs whose file is gone are hidden (not deleted); returned files are restored.
+    let (mut missing, mut restored, mut notes) = (0, 0, Vec::new());
+    {
+        let playing = app.state::<crate::audio::PlayerHandle>().snapshot().track_id;
+        if let Ok(conn) = state.lock() {
+            for (folder_id, root, walked, clean) in &walks {
+                match reconcile::reconcile_folder(&conn, *folder_id, root, walked, *clean, playing) {
+                    Ok(o) => {
+                        missing += o.marked;
+                        restored += o.restored;
+                        notes.extend(o.note);
+                    }
+                    Err(e) => eprintln!("scan: reconcile failed for {}: {e}", root.display()),
+                }
+            }
+            if let Err(e) = reconcile::purge_missing(&conn, reconcile::KEEP_DAYS) {
+                eprintln!("scan: purging old missing songs failed: {e}");
+            }
+        }
     }
 
     let summary = ScanSummary {
@@ -130,6 +172,9 @@ pub fn run_scan(app: Backend, options: ScanOptions) -> Result<ScanSummary, Strin
         updated: counts.updated,
         skipped: counts.skipped,
         failed: counts.failed,
+        missing,
+        restored,
+        notes: notes.clone(),
     };
 
     app.emit(BackendEvent::ScanProgress(ScanProgress {
@@ -141,6 +186,9 @@ pub fn run_scan(app: Backend, options: ScanOptions) -> Result<ScanSummary, Strin
             skipped: counts.skipped,
             failed: counts.failed,
             done: true,
+            missing,
+            restored,
+            notes,
         }));
 
     reclassify_audiobooks(state);
@@ -263,17 +311,18 @@ fn process_file(
         .map(|d| d.as_secs() as i64);
     let file_size: Option<i64> = fs_meta.map(|m| m.len() as i64);
 
-    let existing: Option<(i64, Option<i64>)> = {
+    let existing: Option<(i64, Option<i64>, bool)> = {
         let conn = state.lock().map_err(|e| e.to_string())?;
         conn.query_row(
-            "SELECT id, CAST(strftime('%s', modified_at) AS INTEGER) FROM tracks WHERE file_path = ?1",
+            "SELECT id, CAST(strftime('%s', modified_at) AS INTEGER), kind = 'missing' FROM tracks WHERE file_path = ?1",
             [&path_str],
-            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Option<i64>>(1).ok().flatten())),
+            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Option<i64>>(1).ok().flatten(), row.get::<_, bool>(2)?)),
         )
         .ok()
     };
 
-    if let Some((_, existing_modified)) = existing {
+    // A missing song whose file is back is re-read and restored.
+    if let Some((_, existing_modified, false)) = existing {
         if !options.override_metadata {
             let unchanged = match (existing_modified, modified_at_fs) {
                 (Some(a), Some(b)) => a == b,
@@ -333,7 +382,9 @@ fn upsert_track(
                 file_format = ?10, file_size = ?11, album_art_path = COALESCE(?12, album_art_path),
                 folder_id = ?13, modified_at = datetime(?14, 'unixepoch'),
                 scanned_at = CURRENT_TIMESTAMP,
-                lyrics = COALESCE(?15, lyrics)
+                lyrics = COALESCE(?15, lyrics),
+                kind = CASE WHEN kind = 'missing' THEN 'music' ELSE kind END,
+                missing_since = NULL
             WHERE file_path = ?1",
             params![
                 path,

@@ -51,7 +51,7 @@ crates/
 ├── halo-core/                  # Pure domain logic — no I/O, no UI, no rodio (queue/shuffle/repeat, play &
 │                               # scrobble thresholds, NowPlayingController trait, RemoteCommand) + tests
 ├── halo-backend/               # Everything except the UI (lib crate)
-│   ├── migrations/*.sql        # 001–016, wired by hand in db/migrations.rs
+│   ├── migrations/*.sql        # 001–017, wired by hand in db/migrations.rs
 │   └── src/
 │       ├── backend.rs          # Backend service container (Arc<Inner>): DB, PlayerHandle, ShuffleState,
 │       │                       # SleepTimer, LastFmState, OpenFilesState, FolderWatcher, media controls,
@@ -67,7 +67,8 @@ crates/
 │       │                       # MP4 decoder (mp4.rs, HAZARDS), local input,
 │       │                       # media_controls.rs (souvlaki: SMTC / MPRIS / macOS)
 │       ├── db/                 # connection (WAL, FKs) + versioned migrations
-│       ├── scanner/            # walker, lofty metadata, art cache, waveform peaks, import_paths
+│       ├── scanner/            # walker, lofty metadata, art cache, waveform peaks, import_paths,
+│       │                       # reconcile (missing songs on rescan, HAZARDS)
 │       └── commands/           # Plain functions the UI calls (formerly Tauri commands):
 │                               # library, player, playlists, smart_playlists, search, eq, lyrics,
 │                               # metadata_editor, tag_editor, composer_images, cover_optimizer, lastfm, scan, folders, stats, sleep_timer, ui (prefs),

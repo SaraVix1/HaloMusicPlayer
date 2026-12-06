@@ -24,6 +24,12 @@ Branch `feat/audiobooks`. Decisions: a book is the audiobook tracks of one album
 - **Done (6 Dec):** main window — Settings → Appearance → Window: square / rounded corners (next launch), button style (Automatic / Windows / macOS / Round / Soft / Coloured / Minimal), button side (Automatic = right, left on macOS; back / forward go opposite). Windows (DWM corners) and macOS not tested on hardware.
 - **Software renderer repaint glitch** (found 29 Nov): with Settings → Appearance → Renderer = Software, overlays with a text field (Ctrl+K search, tag editor dialogs) leave black / faded areas after typing — seen under the headless KWin test session; the GPU renderer is fine. Check on a real desktop; likely iced tiny-skia damage tracking with stacked layers + shadows.
 
+### 11. Library cleanup
+Branch `feat/library-cleanup` (on top of `feat/audiobooks`). Songs whose file is gone are hidden, not deleted; files played from outside the library are temporary; the user is nudged to add that folder — gently.
+- **Stage 1 — missing songs on rescan (done 6 Dec):** migration 017 (`tracks.missing_since`), `scanner/reconcile.rs` — a rescan marks songs whose file is gone `kind = 'missing'` (hidden everywhere, restored with rating / play count / playlist entries when the file returns), never from an unreadable, partly unreadable or suddenly empty folder, never the playing song; deleted for good after 30 days (startup, rescan) or via Settings → Library → "Clean up now", except songs in the queue or a playlist; removing a folder hides its songs; playlists grey out missing songs; the scan summary says how many were hidden / restored and why a folder was left alone.
+- **Stage 2 — temporary play:** files played via Open with / drop "Play now" / "Queue" get a `temp` row (hidden, purged when not queued or in a playlist; Last.fm still scrobbles them); the 8 existing folder-less songs become temporary; adding their folder promotes them in place.
+- **Stage 3 — add-folder suggestion:** after ~3 songs from the same outside folder (or next launch) a dismissible note on Home: Add folder / Not now (7 days) / Never for this folder.
+
 ---
 
 ## Open checks (from the iced port)

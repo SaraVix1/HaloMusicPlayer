@@ -349,6 +349,11 @@ pub fn view(app: &Halo) -> Element<'_, Message> {
         if let Some(al) = &r.album_name {
             sub.push_str(&format!(" · {al}"));
         }
+        // The file is gone: greyed out, and it says so.
+        let unavailable = r.missing;
+        if unavailable {
+            sub = format!("File missing · {sub}");
+        }
         let base = row![
             ui::hspace(20.0),
             container(text((idx + 1).to_string()).size(theme::SMALL).color(k.muted_fg))
@@ -363,6 +368,7 @@ pub fn view(app: &Halo) -> Element<'_, Message> {
                 line(title)
                     .size(theme::BODY)
                     .font(if is_current { theme::MEDIUM } else { theme::SANS })
+                    .color(if unavailable { a(k.foreground, 0.4) } else { k.foreground })
                     .width(Length::Fill),
                 line(sub).size(theme::SMALL).color(k.muted_fg).width(Length::Fill),
             ]
