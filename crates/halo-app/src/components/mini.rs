@@ -460,39 +460,54 @@ fn expand_btn<'a>() -> Element<'a, Message> {
     )
 }
 
-/// "artist · album" (or composer · artist) as one muted line.
-fn sub_text(i: &Info) -> String {
-    let mut parts: Vec<&str> = Vec::new();
-    if let Some(c) = &i.composer {
-        parts.push(c);
-    }
-    if i.artist != "—" {
-        parts.push(&i.artist);
-    }
+/// The old strip's two lines: "title · movie (album)", then "composer · artist" (artist alone when there
+/// is no composer). `fill` lets the second part of each line take the rest of the width and scroll;
+/// otherwise both parts shrink to their text (centered views), each at most half of `text_w`.
+fn name_lines<'a>(i: &Info, title_size: f32, text_w: f32, fill: bool) -> Element<'a, Message> {
+    let k = t();
+    let dot = || text("·").size(theme::SMALL).color(a(k.muted_fg, 0.6));
+    let first_w = if fill { text_w * 0.6 } else { text_w * 0.5 };
+    let second = |s: String, w: f32| -> Element<'a, Message> {
+        let l = line(s).size(theme::SMALL).color(k.muted_fg);
+        if fill { l.width(Length::Fill).looping().into() } else { l.max_width(w).into() }
+    };
+    let mut l1 = row![line(i.title.clone())
+        .size(title_size)
+        .font(theme::SEMIBOLD)
+        .color(if i.has_track { k.foreground } else { a(k.foreground, 0.4) })
+        .max_width(first_w)]
+    .spacing(4)
+    .align_y(Alignment::Center);
     if !i.album.is_empty() {
-        parts.push(&i.album);
+        l1 = l1.push(dot()).push(second(i.album.clone(), text_w * 0.5));
     }
-    parts.join(" · ")
+    let mut l2 = row![].spacing(4).align_y(Alignment::Center);
+    match (&i.composer, i.artist != "—") {
+        (Some(c), has_artist) => {
+            l2 = l2.push(line(c.clone()).size(theme::SMALL).color(k.muted_fg).max_width(first_w));
+            if has_artist {
+                l2 = l2.push(dot()).push(second(i.artist.clone(), text_w * 0.5));
+            }
+        }
+        (None, true) => l2 = l2.push(second(i.artist.clone(), text_w)),
+        (None, false) => {}
+    }
+    let lines = column![l1.width(if fill { Length::Fill } else { Length::Shrink }), l2.width(if fill { Length::Fill } else { Length::Shrink })].spacing(2);
+    if fill { lines.width(Length::Fill).into() } else { lines.align_x(Alignment::Center).into() }
 }
 
 // ── Card (76 ≤ height < 150) ──────────────────────────────────────────────────
 
 fn card_view<'a>(app: &Halo, size: Size) -> Element<'a, Message> {
-    let k = t();
     let i = info(app);
     let pad = 8.0;
     let side = (size.height - 2.0 * pad).clamp(40.0, size.width * 0.42);
     let cover = app.fades.cover(i.art.as_deref(), side, theme::R_MD);
-    let title = line(i.title.clone())
-        .size(theme::BODY)
-        .font(theme::SEMIBOLD)
-        .color(if i.has_track { k.foreground } else { a(k.foreground, 0.4) })
-        .width(Length::Fill);
-    let sub = line(sub_text(&i)).size(theme::SMALL).color(k.muted_fg).width(Length::Fill).looping();
+    let text_w = (size.width - side - 6.0 - 2.0 * pad - 12.0 - 30.0).max(60.0);
+    let names = name_lines(&i, theme::BODY, text_w, true);
     let controls = row![transport(app, &i, 15.0, 24.0), seek_row(app, &i)].spacing(10).align_y(Alignment::Center);
     let text_col = column![
-        row![title, expand_btn()].spacing(6).align_y(Alignment::Center),
-        sub,
+        row![names, expand_btn()].spacing(6).align_y(Alignment::Start),
         Space::new().height(Length::Fill),
         controls,
     ]
@@ -507,19 +522,12 @@ fn card_view<'a>(app: &Halo, size: Size) -> Element<'a, Message> {
 // ── Full (height ≥ 150) ───────────────────────────────────────────────────────
 
 fn full_view<'a>(app: &Halo, size: Size) -> Element<'a, Message> {
-    let k = t();
     let p = &app.player;
     let i = info(app);
     let side = (size.width - 38.0).min(size.height - 190.0).clamp(60.0, 440.0);
     let cover = app.fades.cover(i.art.as_deref(), side, theme::R_LG);
     let centered = |el: Element<'a, Message>| -> Element<'a, Message> { container(el).width(Length::Fill).align_x(Alignment::Center).into() };
-    let title = line(i.title.clone())
-        .size(theme::BODY)
-        .font(theme::SEMIBOLD)
-        .color(if i.has_track { k.foreground } else { a(k.foreground, 0.4) })
-        .width(Length::Shrink)
-        .max_width(size.width - 40.0);
-    let sub = line(sub_text(&i)).size(theme::SMALL).color(k.muted_fg).width(Length::Shrink).max_width(size.width - 40.0);
+    let names = name_lines(&i, theme::BODY, size.width - 40.0, false);
     let mode = |ic: Icon, active: bool, label: &'static str, m: Message| {
         crate::ui::tip(
             button(center(icon(ic, 14.0)).width(28).height(28)).padding(0).style(theme::btn_mode(active)).on_press(m),
@@ -542,7 +550,7 @@ fn full_view<'a>(app: &Halo, size: Size) -> Element<'a, Message> {
     let col = column![
         row![Space::new().width(Length::Fill), expand_btn()].height(24),
         centered(cover),
-        column![centered(title.into()), centered(sub.into())].spacing(2),
+        centered(names),
         seek_row(app, &i),
         centered(controls.into()),
     ]
