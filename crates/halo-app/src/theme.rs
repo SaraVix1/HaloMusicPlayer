@@ -545,6 +545,17 @@ pub fn frame(_: &Theme) -> container::Style {
     }
 }
 
+/// Title-bar coloured chip (previews of the window buttons).
+pub fn frame_chip(_: &Theme) -> container::Style {
+    let k = t();
+    container::Style {
+        background: Some(k.sidebar.into()),
+        text_color: Some(k.foreground),
+        border: no_border(R_SM),
+        ..container::Style::default()
+    }
+}
+
 pub fn sidebar_divider(_: &Theme) -> container::Style {
     container::Style {
         background: Some(t().sidebar_border.into()),

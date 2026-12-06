@@ -81,7 +81,7 @@ pub fn view(app: &Halo, id: window::Id) -> Element<'_, Message> {
     for (n, kind) in kinds.iter().enumerate() {
         // The outermost button follows the window's rounded corner.
         let outer = if left { n == 0 } else { n == last };
-        group = group.push(window_button(*kind, style, if outer { radius } else { 0.0 }, left));
+        group = group.push(window_button(*kind, style, if outer { radius } else { 0.0 }, left, false));
     }
     group = match style {
         ButtonStyle::Windows => group,
@@ -133,7 +133,7 @@ pub fn view(app: &Halo, id: window::Id) -> Element<'_, Message> {
         .into()
 }
 
-fn window_button<'a>(kind: Kind, style: ButtonStyle, corner: f32, left: bool) -> Element<'a, Message> {
+fn window_button<'a>(kind: Kind, style: ButtonStyle, corner: f32, left: bool, preview: bool) -> Element<'a, Message> {
     let (ic, size, msg, label) = match kind {
         Kind::Min => (Icon::Minus, 14.0, Message::Minimize, "Minimize"),
         Kind::Max => (Icon::Square, 11.0, Message::ToggleMaximize, "Maximize"),
@@ -149,7 +149,7 @@ fn window_button<'a>(kind: Kind, style: ButtonStyle, corner: f32, left: bool) ->
             };
             button(Space::new().width(12).height(12)).padding(0).style(move |_, st| button::Style {
                 background: Some(
-                    match st {
+                    match still(st, preview) {
                         button::Status::Hovered | button::Status::Pressed => a(color, 0.8),
                         _ => color,
                     }
@@ -161,7 +161,7 @@ fn window_button<'a>(kind: Kind, style: ButtonStyle, corner: f32, left: bool) ->
         }
         ButtonStyle::Soft => button(icon_box(ic, size - 2.0, 28.0, 24.0)).padding(0).style(move |_, st| {
             let k = t();
-            let hot = matches!(st, button::Status::Hovered | button::Status::Pressed);
+            let hot = matches!(still(st, preview), button::Status::Hovered | button::Status::Pressed);
             let (bg, fg): (Color, Color) = match (hot, close) {
                 (true, true) => (k.destructive, theme::WHITE),
                 (true, false) => (k.muted, k.foreground),
@@ -181,7 +181,7 @@ fn window_button<'a>(kind: Kind, style: ButtonStyle, corner: f32, left: bool) ->
                 Kind::Max => theme::MAC_MAX,
             };
             button(icon_box(ic, size, 28.0, 24.0)).padding(0).style(move |_, st| {
-                let hot = matches!(st, button::Status::Hovered | button::Status::Pressed);
+                let hot = matches!(still(st, preview), button::Status::Hovered | button::Status::Pressed);
                 button::Style {
                     background: hot.then(|| a(color, 0.18).into()),
                     text_color: color,
@@ -192,7 +192,7 @@ fn window_button<'a>(kind: Kind, style: ButtonStyle, corner: f32, left: bool) ->
         }
         ButtonStyle::Round => button(icon_box(ic, size - 2.0, 22.0, 22.0)).padding(0).style(move |_, st| {
             let k = t();
-            let hot = matches!(st, button::Status::Hovered | button::Status::Pressed);
+            let hot = matches!(still(st, preview), button::Status::Hovered | button::Status::Pressed);
             let (bg, fg): (Color, Color) = match (hot, close) {
                 (true, true) => (k.destructive, theme::WHITE),
                 (true, false) => (k.muted, k.foreground),
@@ -206,6 +206,7 @@ fn window_button<'a>(kind: Kind, style: ButtonStyle, corner: f32, left: bool) ->
             }
         }),
         _ => button(icon_box(ic, size, 44.0, 32.0)).padding(0).style(move |th, st| {
+            let st = still(st, preview);
             let mut s = if close { theme::btn_close(th, st) } else { theme::btn_muted_square(0.0)(th, st) };
             if corner > 0.0 {
                 s.border.radius = if left {
@@ -217,5 +218,40 @@ fn window_button<'a>(kind: Kind, style: ButtonStyle, corner: f32, left: bool) ->
             s
         }),
     };
-    tip(b.on_press(msg), label, Position::Bottom)
+    if preview {
+        // A static picture for the settings list: no press, no tooltip, never "hovered".
+        b.into()
+    } else {
+        tip(b.on_press(msg), label, Position::Bottom)
+    }
+}
+
+/// In a settings preview the buttons always look idle.
+fn still(st: button::Status, preview: bool) -> button::Status {
+    if preview {
+        button::Status::Active
+    } else {
+        st
+    }
+}
+
+/// The min / max / close buttons in `style`, as a non-interactive picture
+/// (Settings → Appearance → Window → Button style). `Auto` shows this OS's look.
+pub fn preview<'a>(style: ButtonStyle) -> Element<'a, Message> {
+    let style = style.resolve(chrome::current_os());
+    let mut group = row![].align_y(Alignment::Center);
+    let order = if style == ButtonStyle::Mac {
+        [Kind::Close, Kind::Min, Kind::Max]
+    } else {
+        [Kind::Min, Kind::Max, Kind::Close]
+    };
+    for kind in order {
+        group = group.push(window_button(kind, style, 0.0, false, true));
+    }
+    match style {
+        ButtonStyle::Windows => group,
+        ButtonStyle::Mac => group.spacing(8),
+        _ => group.spacing(if matches!(style, ButtonStyle::Round) { 6 } else { 4 }),
+    }
+    .into()
 }

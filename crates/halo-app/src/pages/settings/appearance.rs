@@ -96,12 +96,6 @@ pub fn view(app: &Halo) -> Element<'_, Message> {
     } else {
         "Restart Halo to change the corners."
     };
-    let style_seg = segmented(
-        ButtonStyle::ALL
-            .into_iter()
-            .map(|b| (b.label(), None, app.chrome.style == b, msg(SMsg::Appearance(Msg::ButtonStyle(b)))))
-            .collect(),
-    );
     let side_seg = segmented(
         Side::ALL
             .into_iter()
@@ -127,7 +121,7 @@ pub fn view(app: &Halo) -> Element<'_, Message> {
         setting_row("Renderer", render_desc, render_seg),
         section_header("Window", "The main window's corners and title-bar buttons."),
         setting_row("Corners", corners_desc, corners_seg),
-        setting_row("Button style", "Automatic follows your system: Windows, macOS or round.", style_seg),
+        style_list(app),
         setting_row("Button position", "Automatic: right, except on macOS. Back / forward move to the other side.", side_seg),
     ]
     .into()
@@ -175,4 +169,57 @@ fn segmented<'a>(items: Vec<(&'static str, Option<Icon>, bool, Message)>) -> Ele
         );
     }
     container(seg).padding(2).style(theme::bordered(theme::R_MD)).into()
+}
+
+/// "Button style": one row per look, each showing the real buttons.
+fn style_list(app: &Halo) -> Element<'_, Message> {
+    let mut list = column![].spacing(6);
+    for b in ButtonStyle::ALL {
+        let selected = app.chrome.style == b;
+        let name = match b {
+            ButtonStyle::Auto => "Automatic — follows your system".to_string(),
+            other => other.label().to_string(),
+        };
+        // The preview sits on a title-bar coloured chip so it reads like the real thing.
+        let chip = container(crate::components::title_bar::preview(b))
+            .height(36)
+            .width(170)
+            .align_x(Alignment::Center)
+            .align_y(Alignment::Center)
+            .style(theme::frame_chip);
+        let check: Element<'_, Message> = if selected {
+            icon(Icon::Check, 16.0).color(t().primary).into()
+        } else {
+            iced::widget::Space::new().width(16).into()
+        };
+        list = list.push(
+            button(row![chip, text(name).size(theme::BODY), iced::widget::Space::new().width(iced::Length::Fill), check].spacing(14).align_y(Alignment::Center))
+                .width(iced::Length::Fill)
+                .padding(Padding::from([8.0, 12.0]))
+                .style(move |_, st| {
+                    let k = t();
+                    let hot = matches!(st, button::Status::Hovered | button::Status::Pressed);
+                    button::Style {
+                        background: (selected || hot).then(|| theme::a(k.muted, if selected { 0.7 } else { 0.4 }).into()),
+                        text_color: k.foreground,
+                        border: theme::border(if selected { k.primary } else { iced::Color::TRANSPARENT }, 1.0, theme::R_MD),
+                        ..Default::default()
+                    }
+                })
+                .on_press(msg(SMsg::Appearance(Msg::ButtonStyle(b)))),
+        );
+    }
+    column![
+        column![
+            text("Button style").size(theme::BODY).font(theme::MEDIUM),
+            crate::ui::muted("Pick a look for the window buttons. It changes right away.", theme::SMALL),
+        ]
+        .spacing(2)
+        .padding(Padding::from([12.0, 0.0])),
+        list,
+        crate::ui::hline_alpha(0.5),
+    ]
+    .spacing(0)
+    .padding(Padding::ZERO.bottom(12.0))
+    .into()
 }
