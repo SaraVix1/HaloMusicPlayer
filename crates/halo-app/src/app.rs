@@ -921,7 +921,7 @@ pub fn random_index(len: usize) -> usize {
 /// Invisible 6px edges/corners on the undecorated main window that start an
 /// OS resize drag (Tauri's undecorated windows were resizable too).
 fn resize_handles<'a>(id: window::Id) -> Element<'a, Message> {
-    edge_handles(id, 6.0)
+    edge_handles(id, theme::RESIZE_EDGE)
 }
 
 /// Invisible `e`-px edges / corners that start an OS resize drag.

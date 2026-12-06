@@ -1015,9 +1015,15 @@ pub fn scroll(_: &Theme, status: scrollable::Status) -> scrollable::Style {
     }
 }
 
-/// Scrollbar configuration matching the 5px web scrollbar.
+/// Width of the invisible edge strips that resize the undecorated main window
+/// (`app::resize_handles`); the scrollbar must stay clear of them.
+pub const RESIZE_EDGE: f32 = 6.0;
+
+/// Scrollbar: an 8 px thumb whose hit area (thumb + margin) starts outside the
+/// window's resize strip, so a page scrollbar at the window edge can be grabbed
+/// instead of resizing the window.
 pub fn scrollbar() -> scrollable::Scrollbar {
-    scrollable::Scrollbar::new().width(5).scroller_width(5).margin(0)
+    scrollable::Scrollbar::new().width(8).scroller_width(8).margin(RESIZE_EDGE)
 }
 
 pub fn vscroll() -> scrollable::Direction {
