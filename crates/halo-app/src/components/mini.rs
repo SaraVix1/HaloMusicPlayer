@@ -1,17 +1,27 @@
-//! Mini player window (`mini-player.tsx` + the old `commands/window.rs`):
-//! a 280×30 always-on-top strip. Left: 6px volume fill bar (drag to set).
-//! Middle: art + two-line looping marquee (title · album / composer ·
-//! artist) that cross-fades to prev / play / next + time / seek / time when
-//! the pointer moves past the art. Right: 12px expand button (click restores
-//! the main window, drag moves the mini window). A 2px red progress bar
-//! runs along the bottom. Drag anywhere to move; double-click restores;
-//! Ctrl+M restores.
+//! Mini player window: one always-on-top window you can resize freely
+//! (280×30 up to 480×600). What it shows depends on its size:
+//!
+//! - **Strip** (height < 76): the classic one-liner. Left: 6px volume fill
+//!   bar (drag to set). Middle: art + two-line looping marquee that
+//!   cross-fades to prev / play / next + time / seek / time when the pointer
+//!   moves past the art. Right: 12px expand button. A 2px red progress bar
+//!   runs along the bottom.
+//! - **Card** (76 ≤ height < 150): cover on the left; title, artist · album,
+//!   and transport + seek (+ volume when wide) on the right.
+//! - **Full** (height ≥ 150): big cover on top, title, artist · album, seek,
+//!   shuffle / prev / play / next / repeat, volume.
+//!
+//! Drag anywhere to move; thin invisible edges resize; double-click restores
+//! the main window (so do the expand button and Ctrl+M). Size and position are
+//! saved (`commands::mini`).
 
 use std::time::Duration;
 
 use halo_backend::commands::mini as prefs;
+use halo_core::queue::RepeatMode;
 use iced::widget::{
-    button, center, column, container, mouse_area, row, slider, stack, svg, text, vertical_slider, Space,
+    button, center, column, container, mouse_area, row, slider, stack, svg, text, tooltip::Position, vertical_slider,
+    Space,
 };
 use iced::{window, Alignment, Element, Length, Padding, Point, Size, Subscription, Task};
 
@@ -19,13 +29,39 @@ use crate::app::{Halo, Message, PlayerCmd};
 use crate::format::duration_u;
 use crate::icons::{icon, Icon};
 use crate::theme::{self, a, t};
-use crate::ui::icon_box;
 use crate::widgets::line;
 
-const ART: f32 = 30.0;
 const DRAG_THRESHOLD: f32 = 4.0;
+/// Smallest / largest window (logical px).
 const W: f32 = prefs::MINI_W as f32;
 const H: f32 = prefs::MINI_H as f32;
+const MAX_W: f32 = prefs::MAX_W as f32;
+const MAX_H: f32 = prefs::MAX_H as f32;
+/// Heights where the layout changes.
+pub const CARD_AT: f32 = 76.0;
+pub const FULL_AT: f32 = 150.0;
+/// From this width the card layout also shows a volume slider.
+const WIDE: f32 = 420.0;
+
+/// What the window shows at its current size.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Layout {
+    Strip,
+    Card,
+    Full,
+}
+
+/// The layout for a window of `h` logical px tall (width doesn't change the
+/// layout, only how much room it has).
+pub fn layout_for(h: f32) -> Layout {
+    if h < CARD_AT {
+        Layout::Strip
+    } else if h < FULL_AT {
+        Layout::Card
+    } else {
+        Layout::Full
+    }
+}
 
 #[derive(Default)]
 pub struct State {
@@ -41,6 +77,10 @@ pub struct State {
     /// Scale factor the window was opened with: positions are stored in
     /// physical pixels (as the Tauri build did) but iced works in logical.
     scale: f32,
+    /// Current window size (logical px); drives the layout.
+    pub size: Size,
+    size_token: u64,
+    pending_size: Option<Size>,
 }
 
 #[derive(Debug, Clone)]
@@ -56,6 +96,7 @@ pub enum Msg {
     ExpandMove(Point),
     ExpandRelease,
     SavePos(u64),
+    SaveSize(u64),
     /// Second half of [`open`]: the main window's scale factor arrived.
     OpenWith(f32),
 }
@@ -93,17 +134,19 @@ fn open_with(app: &mut Halo, scale: f32) -> Task<Message> {
     let scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
     let aot = prefs::always_on_top(app.backend.db());
     let phys = |v: f32| (v * scale).round() as i32;
-    let position = match prefs::open_position_physical(app.backend.db(), phys(W), phys(H), phys(8.0)) {
+    let (w, h) = prefs::read_size(app.backend.db());
+    let size = Size::new(w as f32, h as f32);
+    let position = match prefs::open_position_physical(app.backend.db(), phys(size.width), phys(size.height), phys(8.0)) {
         Some((x, y)) => window::Position::Specific(Point::new(x as f32 / scale, y as f32 / scale)),
         None if cfg!(target_os = "macos") => window::Position::Centered,
         None => window::Position::SpecificWith(bottom_right),
     };
     let settings = window::Settings {
-        size: Size::new(W, H),
+        size,
         min_size: Some(Size::new(W, H)),
-        max_size: Some(Size::new(W, H)),
+        max_size: Some(Size::new(MAX_W, MAX_H)),
         position,
-        resizable: false,
+        resizable: true,
         decorations: false,
         // Lets GTK/Wayland honour a 30px tall window. Linux only: on Windows
         // a transparent wgpu surface can leave the window invisible.
@@ -128,6 +171,7 @@ fn open_with(app: &mut Halo, scale: f32) -> Task<Message> {
     app.mini_id = Some(id);
     app.mini = State {
         scale,
+        size,
         ..State::default()
     };
     // Wayland may map the window after `open`; re-apply always-on-top a few
@@ -138,6 +182,16 @@ fn open_with(app: &mut Halo, scale: f32) -> Task<Message> {
             .then(move |_| window::set_level::<Message>(id, level))
     });
     Task::batch([task.then(window::gain_focus)].into_iter().chain(retries))
+}
+
+/// Mini window resized: remember the size and re-lay-out (saved debounced).
+pub fn on_resized(app: &mut Halo, size: Size) -> Task<Message> {
+    let st = &mut app.mini;
+    st.size = size;
+    st.size_token += 1;
+    st.pending_size = Some(size);
+    let token = st.size_token;
+    Task::perform(tokio::time::sleep(Duration::from_millis(300)), move |_| mm(Msg::SaveSize(token)))
 }
 
 /// Mini window moved: save its position (debounced 300ms).
@@ -156,7 +210,7 @@ pub fn update(app: &mut Halo, m: Msg) -> Task<Message> {
     let st = &mut app.mini;
     match m {
         Msg::Move(p) => {
-            if !st.hovered && p.x > ART {
+            if !st.hovered && p.x > strip_art(st.size.height) {
                 st.hovered = true;
             }
             Task::none()
@@ -215,7 +269,7 @@ pub fn update(app: &mut Halo, m: Msg) -> Task<Message> {
             let (x, y) = ((p.x * scale).round() as i32, (p.y * scale).round() as i32);
             // Like the Tauri build: a window dropped partly off-screen or
             // under the taskbar snaps back into the work area (Windows).
-            let (w, h) = ((W * scale).round() as i32, (H * scale).round() as i32);
+            let (w, h) = ((st.size.width * scale).round() as i32, (st.size.height * scale).round() as i32);
             let (cx, cy) = match prefs::work_area_near(x + w / 2, y + h / 2) {
                 Some(area) => prefs::clamp_into(x, y, w, h, area),
                 None => (x, y),
@@ -228,6 +282,13 @@ pub fn update(app: &mut Halo, m: Msg) -> Task<Message> {
                 ]),
                 _ => save,
             }
+        }
+        Msg::SaveSize(token) => {
+            if token != st.size_token {
+                return Task::none();
+            }
+            let Some(sz) = st.pending_size.take() else { return Task::none() };
+            crate::app::fire(&app.backend, move |b| prefs::save_size(b.db(), sz.width as f64, sz.height as f64))
         }
         Msg::OpenWith(scale) => {
             st.opening = false;
@@ -243,21 +304,265 @@ static SVG_TRIANGLE: std::sync::LazyLock<svg::Handle> = std::sync::LazyLock::new
     )
 });
 
-pub fn view(app: &Halo) -> Element<'_, Message> {
-    let k = t();
-    let st = &app.mini;
+/// The strip's cover side: grows with the window height (30 → 54 px).
+fn strip_art(h: f32) -> f32 {
+    h.clamp(H, 54.0)
+}
+
+/// What the layouts show about the current song and playback.
+struct Info {
+    title: String,
+    album: String,
+    composer: Option<String>,
+    artist: String,
+    art: Option<String>,
+    has_track: bool,
+    playing: bool,
+    duration: u64,
+    pos: u64,
+}
+
+fn info(app: &Halo) -> Info {
     let p = &app.player;
     let track = p.current_track.as_ref();
-    let has_track = track.is_some();
-    let is_playing = app.is_playing();
-    let duration = p.player.duration_ms.unwrap_or(0);
-    let pos = st.scrub.unwrap_or(p.player.position_ms);
+    Info {
+        title: track.and_then(|t| t.title.clone()).unwrap_or_else(|| "No track playing".into()),
+        album: track.and_then(|t| t.album_name.clone()).unwrap_or_default(),
+        composer: track.map(|t| t.composers.join(", ")).filter(|s| !s.is_empty()),
+        artist: track
+            .map(|t| t.artists.join(", "))
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "—".into()),
+        art: track.and_then(|t| t.album_art_path.clone()),
+        has_track: track.is_some(),
+        playing: app.is_playing(),
+        duration: p.player.duration_ms.unwrap_or(0),
+        pos: app.mini.scrub.unwrap_or(p.player.position_ms),
+    }
+}
+
+pub fn view(app: &Halo) -> Element<'_, Message> {
+    let size = app.mini.size;
+    let layout = layout_for(size.height);
+    let body = match layout {
+        Layout::Strip => strip_view(app, size),
+        Layout::Card => card_view(app, size),
+        Layout::Full => full_view(app, size),
+    };
+    let body: Element<'_, Message> = if layout == Layout::Strip {
+        body // has its own hover / drag handling
+    } else {
+        mouse_area(container(body).width(Length::Fill).height(Length::Fill).style(theme::page))
+            .on_press(mm(Msg::Drag))
+            .on_double_click(mm(Msg::Restore))
+            .into()
+    };
+    // Thin invisible resize edges (thinner on the strip, which has little room).
+    match app.mini_id {
+        Some(id) => stack![body, crate::app::edge_handles(id, if layout == Layout::Strip { 3.0 } else { 5.0 })]
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into(),
+        None => body,
+    }
+}
+
+// ── Shared pieces ─────────────────────────────────────────────────────────────
+
+fn time_label<'a>(s: String, right: bool) -> Element<'a, Message> {
+    let tx = text(s).size(theme::SMALL).color(t().muted_fg).width(34);
+    if right { tx.align_x(iced::alignment::Horizontal::Right).into() } else { tx.into() }
+}
+
+/// prev / play-pause / next.
+fn transport<'a>(app: &Halo, i: &Info, icon_px: f32, play_px: f32) -> Element<'a, Message> {
+    let p = &app.player;
+    let skip = |ic: Icon, c: PlayerCmd| {
+        button(icon(ic, icon_px))
+            .padding(0)
+            .style(theme::btn_icon)
+            .on_press_maybe(i.has_track.then_some(Message::Player(c)))
+    };
+    let play_icon: Element<'a, Message> = if i.playing {
+        icon(Icon::Pause, play_px * 0.5).into()
+    } else {
+        container(icon(Icon::Play, play_px * 0.5)).padding(Padding::ZERO.left(2.0)).into()
+    };
+    let play_enabled = i.has_track || p.player.status != halo_backend::audio::PlaybackStatus::Stopped;
+    row![
+        skip(Icon::SkipBack, PlayerCmd::Previous),
+        button(center(play_icon).width(play_px).height(play_px))
+            .padding(0)
+            .style(theme::btn_play)
+            .on_press_maybe(play_enabled.then_some(Message::Player(PlayerCmd::TogglePlay))),
+        skip(Icon::SkipForward, PlayerCmd::Next),
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center)
+    .into()
+}
+
+/// time · seek bar · time.
+fn seek_row<'a>(app: &Halo, i: &Info) -> Element<'a, Message> {
+    let max = i.duration.max(1) as f64;
+    let seek: Element<'a, Message> = if i.has_track && i.duration > 0 {
+        slider(0.0..=max, (i.pos as f64).min(max), move |v| mm(Msg::Scrub(v as u64)))
+            .on_release(mm(Msg::Commit))
+            .width(Length::Fill)
+            .style(theme::slider_style)
+            .into()
+    } else {
+        slider(0.0..=1.0_f64, 0.0, |_| Message::Noop).width(Length::Fill).style(theme::slider_style).into()
+    };
+    row![
+        time_label(duration_u(Some(i.pos)), true),
+        seek,
+        time_label(duration_u(app.player.player.duration_ms), false)
+    ]
+    .spacing(4)
+    .align_y(Alignment::Center)
+    .width(Length::Fill)
+    .into()
+}
+
+/// 🔈 and a horizontal volume slider.
+fn volume_row<'a>(app: &Halo, width: Length) -> Element<'a, Message> {
+    let v = app.player.player.volume;
+    row![
+        icon(if v > 0.0 { Icon::Volume2 } else { Icon::VolumeX }, 13.0).color(t().muted_fg),
+        slider(0.0..=1.0_f32, v, |v| mm(Msg::Volume(v))).step(0.01_f32).width(Length::Fill).style(theme::slider_style),
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center)
+    .width(width)
+    .into()
+}
+
+/// Small "back to the full window" button (card and full layouts).
+fn expand_btn<'a>() -> Element<'a, Message> {
+    crate::ui::tip(
+        button(crate::ui::icon_box::<Message>(Icon::PictureInPicture2, 13.0, 24.0, 24.0))
+            .padding(0)
+            .style(theme::btn_icon)
+            .on_press(mm(Msg::Restore)),
+        "Restore full window (Ctrl+M)",
+        Position::Bottom,
+    )
+}
+
+/// "artist · album" (or composer · artist) as one muted line.
+fn sub_text(i: &Info) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    if let Some(c) = &i.composer {
+        parts.push(c);
+    }
+    if i.artist != "—" {
+        parts.push(&i.artist);
+    }
+    if !i.album.is_empty() {
+        parts.push(&i.album);
+    }
+    parts.join(" · ")
+}
+
+// ── Card (76 ≤ height < 150) ──────────────────────────────────────────────────
+
+fn card_view<'a>(app: &Halo, size: Size) -> Element<'a, Message> {
+    let k = t();
+    let i = info(app);
+    let pad = 8.0;
+    let side = (size.height - 2.0 * pad).clamp(40.0, size.width * 0.42);
+    let cover = app.fades.cover(i.art.as_deref(), side, theme::R_MD);
+    let title = line(i.title.clone())
+        .size(theme::BODY)
+        .font(theme::SEMIBOLD)
+        .color(if i.has_track { k.foreground } else { a(k.foreground, 0.4) })
+        .width(Length::Fill);
+    let sub = line(sub_text(&i)).size(theme::SMALL).color(k.muted_fg).width(Length::Fill).looping();
+    let mut controls = row![transport(app, &i, 15.0, 24.0), seek_row(app, &i)].spacing(10).align_y(Alignment::Center);
+    if size.width >= WIDE {
+        controls = controls.push(volume_row(app, Length::Fixed(96.0)));
+    }
+    let text_col = column![
+        row![title, expand_btn()].spacing(6).align_y(Alignment::Center),
+        sub,
+        Space::new().height(Length::Fill),
+        controls,
+    ]
+    .spacing(2)
+    .height(Length::Fill)
+    .width(Length::Fill);
+    row![cover, text_col].spacing(12).padding(pad).height(Length::Fill).into()
+}
+
+// ── Full (height ≥ 150) ───────────────────────────────────────────────────────
+
+fn full_view<'a>(app: &Halo, size: Size) -> Element<'a, Message> {
+    let k = t();
+    let p = &app.player;
+    let i = info(app);
+    let side = (size.width - 32.0).min(size.height - 190.0).clamp(60.0, 440.0);
+    let cover = app.fades.cover(i.art.as_deref(), side, theme::R_LG);
+    let centered = |el: Element<'a, Message>| -> Element<'a, Message> { container(el).width(Length::Fill).align_x(Alignment::Center).into() };
+    let title = line(i.title.clone())
+        .size(theme::BODY)
+        .font(theme::SEMIBOLD)
+        .color(if i.has_track { k.foreground } else { a(k.foreground, 0.4) })
+        .width(Length::Shrink)
+        .max_width(size.width - 40.0);
+    let sub = line(sub_text(&i)).size(theme::SMALL).color(k.muted_fg).width(Length::Shrink).max_width(size.width - 40.0);
+    let mode = |ic: Icon, active: bool, label: &'static str, m: Message| {
+        crate::ui::tip(
+            button(center(icon(ic, 14.0)).width(28).height(28)).padding(0).style(theme::btn_mode(active)).on_press(m),
+            label,
+            Position::Top,
+        )
+    };
+    let controls = row![
+        mode(Icon::Shuffle, p.shuffle, "Shuffle", Message::Player(PlayerCmd::SetShuffle(!p.shuffle))),
+        transport(app, &i, 16.0, 30.0),
+        mode(
+            if p.repeat == RepeatMode::One { Icon::Repeat1 } else { Icon::Repeat },
+            p.repeat != RepeatMode::Off,
+            "Repeat",
+            Message::Player(PlayerCmd::CycleRepeat)
+        ),
+    ]
+    .spacing(14)
+    .align_y(Alignment::Center);
+    let col = column![
+        centered(cover),
+        column![centered(title.into()), centered(sub.into())].spacing(2),
+        seek_row(app, &i),
+        centered(controls.into()),
+        volume_row(app, Length::Fill),
+    ]
+    .spacing(8)
+    .padding(12)
+    .width(Length::Fill)
+    .height(Length::Fill);
+    stack![
+        col,
+        container(expand_btn()).width(Length::Fill).align_x(Alignment::End).padding(Padding::from([6.0, 6.0]))
+    ]
+    .into()
+}
+
+// ── Strip (height < 76) ───────────────────────────────────────────────────────
+
+fn strip_view<'a>(app: &Halo, size: Size) -> Element<'a, Message> {
+    let k = t();
+    let st = &app.mini;
+    let i = info(app);
+    let h = size.height;
+    let art = strip_art(h);
+    let text_w = (size.width * 0.42).clamp(120.0, 240.0);
 
     // ── Volume fill bar (6px) ─────────────────────────────────────────────────
-    let vol = vertical_slider(0.0..=1.0_f32, p.player.volume, |v| mm(Msg::Volume(v)))
+    let vol = vertical_slider(0.0..=1.0_f32, app.player.player.volume, |v| mm(Msg::Volume(v)))
         .step(0.01_f32)
         .width(6)
-        .height(H)
+        .height(Length::Fill)
         .style(|_, _| {
             let k = t();
             iced::widget::slider::Style {
@@ -279,27 +584,18 @@ pub fn view(app: &Halo) -> Element<'_, Message> {
         });
 
     // ── Default layer: art + two marquee lines ───────────────────────────────
-    let title = track
-        .and_then(|t| t.title.clone())
-        .unwrap_or_else(|| "No track playing".into());
-    let album = track.and_then(|t| t.album_name.clone()).unwrap_or_default();
-    let composer = track.map(|t| t.composers.join(", ")).filter(|s| !s.is_empty());
-    let artist = track
-        .map(|t| t.artists.join(", "))
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "—".into());
     let dot = || text("·").size(theme::SMALL).color(a(k.muted_fg, 0.6));
-    let mut l1 = row![line(title)
+    let mut l1 = row![line(i.title.clone())
         .size(theme::SMALL)
         .font(theme::MEDIUM)
         .line_height_px(13.0)
-        .color(if has_track { k.foreground } else { a(k.foreground, 0.4) })
-        .max_width(120.0)]
+        .color(if i.has_track { k.foreground } else { a(k.foreground, 0.4) })
+        .max_width(text_w)]
     .spacing(4)
     .align_y(Alignment::Center);
-    if !album.is_empty() {
+    if !i.album.is_empty() {
         l1 = l1.push(dot()).push(
-            line(album)
+            line(i.album.clone())
                 .size(theme::SMALL)
                 .line_height_px(13.0)
                 .color(k.muted_fg)
@@ -307,18 +603,18 @@ pub fn view(app: &Halo) -> Element<'_, Message> {
                 .looping(),
         );
     }
-    let l2: Element<'_, Message> = match composer {
+    let l2: Element<'a, Message> = match i.composer.clone() {
         Some(c) => {
             let mut r = row![line(c)
                 .size(theme::SMALL)
                 .line_height_px(11.0)
                 .color(k.muted_fg)
-                .max_width(120.0)]
+                .max_width(text_w)]
             .spacing(4)
             .align_y(Alignment::Center);
-            if artist != "—" {
+            if i.artist != "—" {
                 r = r.push(dot()).push(
-                    line(artist)
+                    line(i.artist.clone())
                         .size(theme::SMALL)
                         .line_height_px(11.0)
                         .color(k.muted_fg)
@@ -328,7 +624,7 @@ pub fn view(app: &Halo) -> Element<'_, Message> {
             }
             r.into()
         }
-        None => line(artist)
+        None => line(i.artist.clone())
             .size(theme::SMALL)
             .line_height_px(11.0)
             .color(k.muted_fg)
@@ -337,73 +633,27 @@ pub fn view(app: &Halo) -> Element<'_, Message> {
             .into(),
     };
     let default_layer = row![
-        app.fades.cover(track.and_then(|t| t.album_art_path.as_deref()), ART, 0.0),
+        app.fades.cover(i.art.as_deref(), art, 0.0),
         column![l1, l2].spacing(1).width(Length::Fill).padding(Padding::ZERO.bottom(2.0)),
     ]
     .spacing(8)
     .align_y(Alignment::Center)
-    .height(H);
+    .height(Length::Fill);
 
     // ── Control layer ─────────────────────────────────────────────────────────
-    let skip = |i: Icon, c: PlayerCmd| {
-        button(icon(i, 13.0))
-            .padding(0)
-            .style(theme::btn_icon)
-            .on_press_maybe(has_track.then_some(Message::Player(c)))
-    };
-    let play_icon: Element<'_, Message> = if is_playing {
-        icon(Icon::Pause, 10.0).into()
-    } else {
-        container(icon(Icon::Play, 10.0)).padding(Padding::ZERO.left(2.0)).into()
-    };
-    let play_enabled = has_track || p.player.status != halo_backend::audio::PlaybackStatus::Stopped;
-    let controls = row![
-        skip(Icon::SkipBack, PlayerCmd::Previous),
-        button(center(play_icon).width(20).height(20))
-            .padding(0)
-            .style(theme::btn_play)
-            .on_press_maybe(play_enabled.then_some(Message::Player(PlayerCmd::TogglePlay))),
-        skip(Icon::SkipForward, PlayerCmd::Next),
-    ]
-    .spacing(6)
-    .align_y(Alignment::Center);
-    let max = duration.max(1) as f64;
-    let seek_enabled = has_track && duration > 0;
-    let seek = slider(0.0..=max, (pos as f64).min(max), move |v| mm(Msg::Scrub(v as u64)))
-        .on_release(mm(Msg::Commit))
-        .width(Length::Fill)
-        .style(theme::slider_style);
-    let seek: Element<'_, Message> = if seek_enabled {
-        seek.into()
-    } else {
-        slider(0.0..=1.0_f64, 0.0, |_| Message::Noop)
-            .width(Length::Fill)
-            .style(theme::slider_style)
-            .into()
-    };
-    let time = |s: String, right: bool| {
-        let tx = text(s).size(theme::SMALL).color(k.muted_fg).width(28);
-        if right { tx.align_x(iced::alignment::Horizontal::Right) } else { tx }
-    };
-    let control_layer = row![
-        controls,
-        row![time(duration_u(Some(pos)), true), seek, time(duration_u(p.player.duration_ms), false)]
-            .spacing(4)
-            .align_y(Alignment::Center)
-            .width(Length::Fill),
-    ]
-    .spacing(8)
-    .padding(Padding::ZERO.left(6.0))
-    .align_y(Alignment::Center)
-    .height(H);
+    let control_layer = row![transport(app, &i, 13.0, 20.0), seek_row(app, &i)]
+        .spacing(8)
+        .padding(Padding::ZERO.left(6.0))
+        .align_y(Alignment::Center)
+        .height(Length::Fill);
 
-    // Hover gate: only once the pointer moves past the art (ART px).
-    let content: Element<'_, Message> = if st.hovered {
+    // Hover gate: only once the pointer moves past the art.
+    let content: Element<'a, Message> = if st.hovered {
         control_layer.into()
     } else {
         default_layer.into()
     };
-    let content = mouse_area(container(content).width(Length::Fill).height(H))
+    let content = mouse_area(container(content).width(Length::Fill).height(Length::Fill))
         .on_move(|p| mm(Msg::Move(p)))
         .on_exit(mm(Msg::Leave))
         .on_press(mm(Msg::Drag))
@@ -425,7 +675,7 @@ pub fn view(app: &Halo) -> Element<'_, Message> {
                     }),
             )
             .width(12)
-            .height(H),
+            .height(Length::Fill),
         )
         .style(|s| iced::widget::container::Style {
             background: Some(a(t().muted, if s.hovered { 0.7 } else { 0.4 }).into()),
@@ -435,30 +685,51 @@ pub fn view(app: &Halo) -> Element<'_, Message> {
     .on_press(mm(Msg::ExpandPress))
     .on_move(|p| mm(Msg::ExpandMove(p)))
     .on_release(mm(Msg::ExpandRelease));
-    let expand = crate::ui::tip(expand, "Restore full window (Ctrl+M)", iced::widget::tooltip::Position::Top);
+    let expand = crate::ui::tip(expand, "Restore full window (Ctrl+M)", Position::Top);
 
-    let strip = row![vol, content, expand].height(H).width(W);
+    let strip = row![vol, content, expand].height(Length::Fill).width(Length::Fill);
 
     // ── Red progress bar (default layer only) ────────────────────────────────
     let mut layers = stack![container(strip).style(theme::page)];
     if !st.hovered {
-        let pct = if duration > 0 { (pos as f32 / duration as f32).clamp(0.0, 1.0) } else { 0.0 };
+        let pct = if i.duration > 0 { (i.pos as f32 / i.duration as f32).clamp(0.0, 1.0) } else { 0.0 };
         let bar = crate::ui::progress(pct, 2.0, theme::RED_500, 0.0);
         layers = layers.push(
             column![
-                Space::new().height(H - 2.0),
+                Space::new().height(Length::Fill),
                 row![
-                    Space::new().width(6.0 + ART),
+                    Space::new().width(6.0 + art),
                     container(bar).width(Length::Fill).height(2).style(|_| iced::widget::container::Style {
                         background: Some(a(theme::RED_900, 0.3).into()),
                         ..Default::default()
                     }),
                 ],
             ]
-            .width(W)
-            .height(H),
+            .width(Length::Fill)
+            .height(Length::Fill),
         );
     }
-    let _ = icon_box::<Message>;
-    layers.width(W).height(H).into()
+    layers.width(Length::Fill).height(Length::Fill).into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn layout_follows_the_height() {
+        assert_eq!(layout_for(30.0), Layout::Strip);
+        assert_eq!(layout_for(CARD_AT - 0.5), Layout::Strip);
+        assert_eq!(layout_for(CARD_AT), Layout::Card);
+        assert_eq!(layout_for(FULL_AT - 0.5), Layout::Card);
+        assert_eq!(layout_for(FULL_AT), Layout::Full);
+        assert_eq!(layout_for(600.0), Layout::Full);
+    }
+
+    #[test]
+    fn strip_art_grows_with_the_window() {
+        assert_eq!(strip_art(30.0), 30.0);
+        assert_eq!(strip_art(48.0), 48.0);
+        assert_eq!(strip_art(75.0), 54.0); // capped
+    }
 }

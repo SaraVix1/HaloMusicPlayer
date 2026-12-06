@@ -471,6 +471,10 @@ impl Halo {
                 TrayAction::Previous => self.update(Message::Player(PlayerCmd::Previous)),
                 TrayAction::Show => self.show_main(),
                 TrayAction::Mini => self.open_mini(),
+                TrayAction::Toggle => match tray::toggle_target(self.main_visible, self.mini_id.is_some()) {
+                    tray::Surface::Main => self.show_main(),
+                    tray::Surface::Mini => self.open_mini(),
+                },
                 TrayAction::Quit => iced::exit(),
             },
 
@@ -681,6 +685,7 @@ impl Halo {
                 Task::none()
             }
             window::Event::Moved(pos) if Some(id) == self.mini_id => mini::on_moved(self, pos),
+            window::Event::Resized(size) if Some(id) == self.mini_id => mini::on_resized(self, size),
             window::Event::Closed if Some(id) == self.mini_id => {
                 self.mini_id = None;
                 Task::none()
@@ -883,8 +888,12 @@ pub fn random_index(len: usize) -> usize {
 /// Invisible 6px edges/corners on the undecorated main window that start an
 /// OS resize drag (Tauri's undecorated windows were resizable too).
 fn resize_handles<'a>(id: window::Id) -> Element<'a, Message> {
+    edge_handles(id, 6.0)
+}
+
+/// Invisible `e`-px edges / corners that start an OS resize drag.
+pub(crate) fn edge_handles<'a>(id: window::Id, e: f32) -> Element<'a, Message> {
     use window::Direction as D;
-    const E: f32 = 6.0;
     let edge = |dir: D, w: Length, h: Length, cursor: mouse::Interaction| -> Element<'a, Message> {
         mouse_area(container(iced::widget::space()).width(w).height(h))
             .on_press(Message::ResizeWindow(id, dir))
@@ -893,17 +902,17 @@ fn resize_handles<'a>(id: window::Id) -> Element<'a, Message> {
     };
     use iced::widget::{space, Column, Row};
     let top = Row::new()
-        .push(edge(D::NorthWest, Length::Fixed(E), Length::Fixed(E), mouse::Interaction::ResizingDiagonallyDown))
-        .push(edge(D::North, Length::Fill, Length::Fixed(E), mouse::Interaction::ResizingVertically))
-        .push(edge(D::NorthEast, Length::Fixed(E), Length::Fixed(E), mouse::Interaction::ResizingDiagonallyUp));
+        .push(edge(D::NorthWest, Length::Fixed(e), Length::Fixed(e), mouse::Interaction::ResizingDiagonallyDown))
+        .push(edge(D::North, Length::Fill, Length::Fixed(e), mouse::Interaction::ResizingVertically))
+        .push(edge(D::NorthEast, Length::Fixed(e), Length::Fixed(e), mouse::Interaction::ResizingDiagonallyUp));
     let bottom = Row::new()
-        .push(edge(D::SouthWest, Length::Fixed(E), Length::Fixed(E), mouse::Interaction::ResizingDiagonallyUp))
-        .push(edge(D::South, Length::Fill, Length::Fixed(E), mouse::Interaction::ResizingVertically))
-        .push(edge(D::SouthEast, Length::Fixed(E), Length::Fixed(E), mouse::Interaction::ResizingDiagonallyDown));
+        .push(edge(D::SouthWest, Length::Fixed(e), Length::Fixed(e), mouse::Interaction::ResizingDiagonallyUp))
+        .push(edge(D::South, Length::Fill, Length::Fixed(e), mouse::Interaction::ResizingVertically))
+        .push(edge(D::SouthEast, Length::Fixed(e), Length::Fixed(e), mouse::Interaction::ResizingDiagonallyDown));
     let middle = Row::new()
-        .push(edge(D::West, Length::Fixed(E), Length::Fill, mouse::Interaction::ResizingHorizontally))
+        .push(edge(D::West, Length::Fixed(e), Length::Fill, mouse::Interaction::ResizingHorizontally))
         .push(space().width(Length::Fill))
-        .push(edge(D::East, Length::Fixed(E), Length::Fill, mouse::Interaction::ResizingHorizontally))
+        .push(edge(D::East, Length::Fixed(e), Length::Fill, mouse::Interaction::ResizingHorizontally))
         .height(Length::Fill);
     Column::new()
         .push(top)

@@ -291,7 +291,7 @@ The per-user **session** (`lastfm.session_key` / `lastfm.username` in `app_state
 1. Fetch `window::scale_factor(main)`.
 2. `commands::mini::open_position_physical` clamps the saved physical position into the nearest monitor's work area (Win32 `MonitorFromPoint` + `GetMonitorInfoW`), and the result is divided by the scale.
 
-Saves multiply by the same scale and clamp again; a window dropped outside the work area is moved back, as the Tauri build did. `transparent: true` is set only on Linux (it lets GTK honour the 30 px height); on Windows a transparent wgpu surface can leave the window blank.
+Saves multiply by the same scale and clamp again; a window dropped outside the work area is moved back, as the Tauri build did. The mini size (`mini.w/h`) is **logical** and clamped to 280×30 … 480×600 on read and save; the Tauri build never saved one, so a missing value means the 280×30 strip. Layout breakpoints (`layout_for` in `mini.rs`) depend on the height only, so a resize through the strip/card boundary swaps the whole view. `transparent: true` is set only on Linux (it lets GTK honour the 30 px height); on Windows a transparent wgpu surface can leave the window blank.
 
 ---
 

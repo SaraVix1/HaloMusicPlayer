@@ -1,6 +1,6 @@
 //! System tray icon + menu (port of the old `tray.rs`): Play / Pause,
-//! Previous, Next, Show Halo, Mini player, Quit; left-click shows the main
-//! window.
+//! Previous, Next, Show Halo, Mini player, Quit; left-click switches between
+//! the main window and the mini player ([`toggle_target`]).
 //!
 //! Linux: tray-icon needs a GTK main loop, so the icon lives on its own GTK
 //! thread. Windows/macOS: the icon must be created on the main (event loop)
@@ -21,7 +21,29 @@ pub enum TrayAction {
     Next,
     Show,
     Mini,
+    /// Left-click on the icon: main window ⇄ mini player.
+    Toggle,
     Quit,
+}
+
+/// The window a left-click on the tray icon brings up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Surface {
+    Main,
+    Mini,
+}
+
+/// Main window visible → the mini player (which hides the main window);
+/// mini player open → the main window (which closes the mini player);
+/// neither (hidden to the tray) → the main window.
+pub fn toggle_target(main_visible: bool, mini_open: bool) -> Surface {
+    if mini_open {
+        Surface::Main
+    } else if main_visible {
+        Surface::Mini
+    } else {
+        Surface::Main
+    }
 }
 
 static TX: OnceLock<UnboundedSender<TrayAction>> = OnceLock::new();
@@ -96,7 +118,7 @@ fn build() -> Result<tray_icon::TrayIcon, String> {
             ..
         } = e
         {
-            let _ = tx.send(TrayAction::Show);
+            let _ = tx.send(TrayAction::Toggle);
         }
     }));
 
@@ -226,5 +248,17 @@ fn xembed_tray_present() -> bool {
         let owner = if atom == 0 { 0 } else { (xlib.XGetSelectionOwner)(display, atom) };
         (xlib.XCloseDisplay)(display);
         owner != 0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn left_click_switches_between_main_and_mini() {
+        assert_eq!(toggle_target(true, false), Surface::Mini); // main showing → mini
+        assert_eq!(toggle_target(false, true), Surface::Main); // mini showing → main
+        assert_eq!(toggle_target(false, false), Surface::Main); // hidden in the tray → main
     }
 }

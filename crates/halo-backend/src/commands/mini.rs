@@ -9,9 +9,44 @@ const AOT_KEY: &str = "mini.always_on_top";
 const POS_X_KEY: &str = "mini.pos.x";
 const POS_Y_KEY: &str = "mini.pos.y";
 
-/// Logical size of the mini player window.
+/// Smallest mini player window (logical px): the one-line strip.
 pub const MINI_W: f64 = 280.0;
 pub const MINI_H: f64 = 30.0;
+/// Largest mini player window (logical px).
+pub const MAX_W: f64 = 480.0;
+pub const MAX_H: f64 = 600.0;
+
+const W_KEY: &str = "mini.w";
+const H_KEY: &str = "mini.h";
+
+/// `(w, h)` forced into the allowed range.
+pub fn clamp_size(w: f64, h: f64) -> (f64, f64) {
+    let ok = |v: f64, lo: f64, hi: f64| if v.is_finite() { v.clamp(lo, hi) } else { lo };
+    (ok(w, MINI_W, MAX_W), ok(h, MINI_H, MAX_H))
+}
+
+/// The saved window size (logical px), clamped; the strip when none.
+pub fn read_size(db: &Mutex<Connection>) -> (f64, f64) {
+    let Ok(conn) = db.lock() else { return (MINI_W, MINI_H) };
+    match (read_int(&conn, W_KEY), read_int(&conn, H_KEY)) {
+        (Some(w), Some(h)) => clamp_size(w as f64, h as f64),
+        _ => (MINI_W, MINI_H),
+    }
+}
+
+pub fn save_size(db: &Mutex<Connection>, w: f64, h: f64) -> Result<(), String> {
+    let (w, h) = clamp_size(w, h);
+    let conn = db.lock().map_err(|e| e.to_string())?;
+    for (k, v) in [(W_KEY, w.round() as i32), (H_KEY, h.round() as i32)] {
+        conn.execute(
+            "INSERT INTO app_state (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            rusqlite::params![k, v.to_string()],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
 
 pub fn read_aot(conn: &Connection) -> bool {
     conn.query_row(
@@ -124,7 +159,27 @@ pub fn open_position_physical(db: &Mutex<Connection>, w: i32, h: i32, margin: i3
 
 #[cfg(test)]
 mod tests {
-    use super::clamp_into;
+    use super::{clamp_into, clamp_size, MAX_H, MAX_W, MINI_H, MINI_W};
+
+    #[test]
+    fn size_is_kept_in_range() {
+        assert_eq!(clamp_size(300.0, 100.0), (300.0, 100.0));
+        assert_eq!(clamp_size(10.0, 5.0), (MINI_W, MINI_H));
+        assert_eq!(clamp_size(5000.0, 5000.0), (MAX_W, MAX_H));
+        assert_eq!(clamp_size(f64::NAN, f64::INFINITY), (MINI_W, MINI_H)); // not numbers: the minimum
+    }
+
+    #[test]
+    fn saved_size_round_trips() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        crate::db::migrations::run(&conn).unwrap();
+        let db = std::sync::Mutex::new(conn);
+        assert_eq!(super::read_size(&db), (MINI_W, MINI_H)); // nothing saved: the strip
+        super::save_size(&db, 400.0, 360.0).unwrap();
+        assert_eq!(super::read_size(&db), (400.0, 360.0));
+        super::save_size(&db, 9999.0, 1.0).unwrap(); // clamped on the way in
+        assert_eq!(super::read_size(&db), (MAX_W, MINI_H));
+    }
 
     #[test]
     fn clamp_keeps_inside() {
