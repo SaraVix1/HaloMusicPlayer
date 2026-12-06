@@ -153,7 +153,7 @@ A 250 ms thread drives: sleep-timer tick, `player::handle_audio_events` (track e
 | Window | Notes |
 |---|---|
 | Main | 1200×750 (min 900×600), undecorated with custom title bar + 6px edge resize handles, `exit_on_close_request: false` — the close button hides to tray or quits per the "Close button" setting. Hidden (never closed) while the mini player is open; its HWND backs Windows SMTC. |
-| Mini | Opened on demand, drag-resizable 280×30 … 480×600 (size saved logical in `mini.w` / `mini.h`, 300 ms debounce); the layout follows the height — Strip < 76, Card 76–150, Full ≥ 150; the old 6 px volume bar sits on the left edge in all three. Transparent (Linux), always-on-top (pref, re-applied after map), skip-taskbar on Windows, position saved (300 ms debounce) in `app_state`. Hover controls appear once the pointer moves past the 30px art. |
+| Mini | Opened on demand, drag-resizable 280×30 … 480×600 (size saved logical in `mini.w` / `mini.h`, 300 ms debounce); the layout follows the height — Strip < 76, Card 76–150, Full ≥ 150; the old 6 px volume bar sits on the left edge in Strip and Card, a speaker icon + slider in Full. Transparent (Linux), always-on-top (pref, re-applied after map), skip-taskbar on Windows, position saved (300 ms debounce) in `app_state`. Hover controls appear once the pointer moves past the 30px art. |
 
 The tray (left-click toggles main ⇄ mini; menu: Play/Pause, Previous, Next, Show Halo, Mini player, Quit) and the single-instance socket both route through `Message`s.
 

@@ -448,6 +448,19 @@ fn volume_bar<'a>(app: &Halo) -> Element<'a, Message> {
         .into()
 }
 
+/// 🔈 and a horizontal volume slider (Full layout only; the other layouts use [`volume_bar`]).
+fn volume_row<'a>(app: &Halo) -> Element<'a, Message> {
+    let v = app.player.player.volume;
+    row![
+        icon(if v > 0.0 { Icon::Volume2 } else { Icon::VolumeX }, 13.0).color(t().muted_fg),
+        slider(0.0..=1.0_f32, v, |v| mm(Msg::Volume(v))).step(0.01_f32).width(Length::Fill).style(theme::slider_style),
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center)
+    .width(Length::Fill)
+    .into()
+}
+
 /// Small "back to the full window" button (card and full layouts).
 fn expand_btn<'a>() -> Element<'a, Message> {
     crate::ui::tip(
@@ -524,7 +537,7 @@ fn card_view<'a>(app: &Halo, size: Size) -> Element<'a, Message> {
 fn full_view<'a>(app: &Halo, size: Size) -> Element<'a, Message> {
     let p = &app.player;
     let i = info(app);
-    let side = (size.width - 38.0).min(size.height - 190.0).clamp(60.0, 440.0);
+    let side = (size.width - 24.0).min(size.height - 220.0).clamp(60.0, 440.0);
     let cover = app.fades.cover(i.art.as_deref(), side, theme::R_LG);
     let centered = |el: Element<'a, Message>| -> Element<'a, Message> { container(el).width(Length::Fill).align_x(Alignment::Center).into() };
     let names = name_lines(&i, theme::BODY, size.width - 40.0, false);
@@ -553,12 +566,13 @@ fn full_view<'a>(app: &Halo, size: Size) -> Element<'a, Message> {
         centered(names),
         seek_row(app, &i),
         centered(controls.into()),
+        volume_row(app),
     ]
     .spacing(8)
     .padding(Padding::new(6.0).bottom(12.0).left(12.0).right(12.0))
     .width(Length::Fill)
     .height(Length::Fill);
-    row![volume_bar(app), col].height(Length::Fill).into()
+    col.into()
 }
 
 // ── Strip (height < 76) ───────────────────────────────────────────────────────
