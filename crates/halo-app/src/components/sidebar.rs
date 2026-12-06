@@ -1,4 +1,4 @@
-//! Icon-only navigation rail: Home, Library, Playlists, Search (opens the
+//! Icon-only navigation rail: Home, Library, Playlists, Tag editor, Search (opens the
 //! Ctrl+K palette); Settings pinned to the bottom. Labels show as tooltips.
 //! The queue is the slide-in panel (≡ in the now-playing bar).
 
@@ -23,13 +23,18 @@ fn nav_button<'a>(i: Icon, label: &'static str, active: bool, msg: Message) -> E
 pub fn view(app: &Halo) -> Element<'_, Message> {
     let section = app.route().section();
     type Item = (Icon, &'static str, Option<(Section, Route)>);
-    let items: [Item; 4] = [
+    let mut items: Vec<Item> = vec![
         (Icon::House, "Home", Some((Section::Home, Route::Home))),
         // Library(None) opens the last visited tab.
         (Icon::Library, "Library", Some((Section::Library, Route::Library(None)))),
         (Icon::ListMusic, "Playlists", Some((Section::Playlists, Route::Playlists))),
+        (Icon::Pencil, "Tag editor", Some((Section::TagEditor, Route::TagEditor))),
         (Icon::Search, "Search (Ctrl+K)", None),
     ];
+    if app.pages.audiobooks.enabled() {
+        // Between the tag editor and search.
+        items.insert(4, (Icon::BookHeadphones, "Audiobooks", Some((Section::Audiobooks, Route::Audiobooks))));
+    }
 
     let mut top = column![].spacing(6).align_x(Alignment::Center);
     for (i, label, target) in items {

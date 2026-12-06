@@ -1,4 +1,5 @@
-//! Composers tab / page: gradient tiles linking to `/songs?composer=`.
+//! Composers tab / page: gradient tiles with the composer's photo, linking
+//! to `/songs?composer=`.
 
 use halo_backend::commands::library::{Composer, TracksQuery};
 use iced::Element;
@@ -19,13 +20,14 @@ pub fn grid(app: &Halo, key: String, padding_top: Option<f32>) -> Element<'_, Me
         padding_top,
         |x: &Composer, w: f32| {
             let _ = w;
-            cards::gradient_card(
+            cards::composer_card(
                 &x.name,
                 x.track_count,
                 Route::Songs(TracksQuery {
                     composer: Some(x.name.clone()),
                     ..TracksQuery::default()
                 }),
+                Some(app.composer_image(&x.name)),
             )
         },
     )

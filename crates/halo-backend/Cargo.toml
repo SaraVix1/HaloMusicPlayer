@@ -26,6 +26,8 @@ rodio = { version = "0.20", default-features = false, features = [
     "symphonia-aac",    # AAC codec
     "symphonia-alac",   # Apple Lossless
 ] }
+# MP4 / M4A / M4B: rodio's own symphonia decoder panics on them (audio/mp4.rs).
+symphonia = { version = "0.5", default-features = false, features = ["isomp4", "aac", "alac"] }
 rubato = "0.16"
 cpal = "0.15"
 souvlaki = "0.8"

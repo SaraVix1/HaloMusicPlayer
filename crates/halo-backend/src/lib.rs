@@ -6,6 +6,7 @@
 
 pub mod audio;
 pub mod backend;
+pub mod busy;
 pub mod commands;
 pub mod db;
 pub mod mem;

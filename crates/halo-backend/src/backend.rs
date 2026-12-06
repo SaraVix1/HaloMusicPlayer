@@ -58,6 +58,10 @@ pub enum BackendEvent {
     /// Files were opened via the OS — show the main window unless the mini
     /// player is the visible surface.
     RevealMain,
+    /// A composer's photo was looked up (`None`: none found).
+    ComposerImage { name: String, path: Option<String> },
+    /// The cover optimiser shrank another cover (Settings → Library status).
+    CoversOptimised,
 }
 
 /// Resolved per-user directories.
@@ -150,6 +154,14 @@ impl Backend {
         let conn = crate::db::open(paths.data_dir.clone())
             .map_err(|e| format!("failed to open database: {e}"))?;
         crate::profile::mark("db open + migrations");
+        // Songs whose file has been gone for over 30 days are deleted for good.
+        if let Err(e) = crate::scanner::reconcile::purge_missing(&conn, crate::scanner::reconcile::KEEP_DAYS) {
+            eprintln!("startup: purging missing songs failed: {e}");
+        }
+        // Temporary songs left over from the last session (the queue is kept).
+        if let Err(e) = crate::scanner::temporary::purge_temp(&conn, None) {
+            eprintln!("startup: purging temporary songs failed: {e}");
+        }
 
         let saved_volume: Option<f32> = read_app_state(&conn, "player.volume")
             .and_then(|s| s.parse::<f32>().ok());
@@ -363,6 +375,11 @@ impl Backend {
                     // Persist playback progress (~1 s cadence) for resume-on-launch.
                     if tick_count.is_multiple_of(4) {
                         commands::player::persist_playback_progress(&app);
+                        commands::audiobooks::tick(&app);
+                    }
+                    // Every ~5 minutes: temporary songs nobody needs any more (e.g. removed from the queue).
+                    if tick_count.is_multiple_of(1200) {
+                        crate::scanner::purge_temporary(&app);
                     }
                     let state = match commands::player::get_player_state(app.clone()) {
                         Ok(s) => s,

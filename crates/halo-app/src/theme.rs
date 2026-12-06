@@ -89,6 +89,10 @@ pub const BLACK: Color = Color::BLACK;
 pub const AMBER_400: Color = hex(0xffb900);
 pub const AMBER_300: Color = hex(0xffd230);
 pub const RED_500: Color = hex(0xfb2c36);
+/// macOS-style window buttons: close / minimize / maximize.
+pub const MAC_CLOSE: Color = hex(0xff5f57);
+pub const MAC_MIN: Color = hex(0xfebc2e);
+pub const MAC_MAX: Color = hex(0x28c840);
 pub const RED_400: Color = hex(0xff6467);
 pub const RED_900: Color = hex(0x82181a);
 
@@ -541,6 +545,17 @@ pub fn frame(_: &Theme) -> container::Style {
     }
 }
 
+/// Title-bar coloured chip (previews of the window buttons).
+pub fn frame_chip(_: &Theme) -> container::Style {
+    let k = t();
+    container::Style {
+        background: Some(k.sidebar.into()),
+        text_color: Some(k.foreground),
+        border: no_border(R_SM),
+        ..container::Style::default()
+    }
+}
+
 pub fn sidebar_divider(_: &Theme) -> container::Style {
     container::Style {
         background: Some(t().sidebar_border.into()),
@@ -812,6 +827,23 @@ pub fn btn_list_item(selected: bool, r: f32) -> impl Fn(&Theme, button::Status) 
     }
 }
 
+/// A row in a selectable list (tag editor names / songs): accent-tinted when
+/// selected, a light fill on hover.
+pub fn list_row(selected: bool, hovered: bool) -> container::Style {
+    let k = t();
+    let fill = match (selected, hovered) {
+        (true, _) => Some(a(k.primary, if hovered { 0.28 } else { 0.2 })),
+        (false, true) => Some(a(k.muted, 0.5)),
+        _ => None,
+    };
+    container::Style {
+        background: fill.map(Into::into),
+        text_color: Some(k.foreground),
+        border: no_border(R_SM),
+        ..container::Style::default()
+    }
+}
+
 /// Link-style text button (`hover:underline` approximated with a colour shift).
 pub fn btn_link(_: &Theme, status: button::Status) -> button::Style {
     let k = t();
@@ -983,9 +1015,15 @@ pub fn scroll(_: &Theme, status: scrollable::Status) -> scrollable::Style {
     }
 }
 
-/// Scrollbar configuration matching the 5px web scrollbar.
+/// Width of the invisible edge strips that resize the undecorated main window
+/// (`app::resize_handles`); the scrollbar must stay clear of them.
+pub const RESIZE_EDGE: f32 = 6.0;
+
+/// Scrollbar: an 8 px thumb whose hit area (thumb + margin) starts outside the
+/// window's resize strip, so a page scrollbar at the window edge can be grabbed
+/// instead of resizing the window.
 pub fn scrollbar() -> scrollable::Scrollbar {
-    scrollable::Scrollbar::new().width(5).scroller_width(5).margin(0)
+    scrollable::Scrollbar::new().width(8).scroller_width(8).margin(RESIZE_EDGE)
 }
 
 pub fn vscroll() -> scrollable::Direction {

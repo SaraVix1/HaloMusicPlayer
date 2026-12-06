@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use super::resampler::PositionSource;
+use super::stretch::SpeedSource;
 
 pub const NUM_BANDS: usize = 10;
 
@@ -173,13 +173,13 @@ impl BiquadState {
 // EqSource — rodio Source wrapper
 // ---------------------------------------------------------------------------
 
-/// Wraps `PositionSource` and applies a 10-band peaking EQ in series.
+/// Wraps `SpeedSource` and applies a 10-band peaking EQ in series.
 ///
 /// Band coefficients are recomputed at frame boundaries when the shared
 /// `EqState` gains change — never per-sample. Bypass is checked per-sample
 /// via a single atomic bool.
 pub struct EqSource {
-    inner: PositionSource,
+    inner: SpeedSource,
     eq_state: Arc<EqState>,
     sample_rate: f32,
     channels: u16,
@@ -210,7 +210,7 @@ fn smoothing_coef(time_secs: f32, sample_rate: f32) -> f32 {
 }
 
 impl EqSource {
-    pub fn new(inner: PositionSource, eq_state: Arc<EqState>) -> Self {
+    pub fn new(inner: SpeedSource, eq_state: Arc<EqState>) -> Self {
         let channels = inner.channels();
         let sample_rate = inner.sample_rate() as f32;
         let total_duration = inner.total_duration();

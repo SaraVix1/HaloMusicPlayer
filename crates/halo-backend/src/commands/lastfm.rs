@@ -1,17 +1,14 @@
 // Last.fm scrobbling support.
 //
-// The Last.fm *application* credentials (API key + shared secret) identify Halo
-// to Last.fm. They are entered once by whoever sets up the app, in
-// Settings → Advanced → Last.fm (register an app at
-// https://www.last.fm/api/account/create to obtain the pair). The key/secret are
-// **persisted** in app_state so they survive restarts. The per-user account
-// session is **memory-only by default** — cleared on exit — so every user on a
-// shared machine authorises their own Last.fm account. Users can opt in to
-// "Stay signed in on this computer" (`lastfm.stay_signed_in`), which persists
-// the session key + username in app_state and restores them at startup.
+// Halo's Last.fm *application* credentials (API key + shared secret) identify
+// the app, not a person. They are compiled in from the environment variables
+// `HALO_LASTFM_API_KEY` / `HALO_LASTFM_API_SECRET` (GitHub Actions secrets for
+// releases; export them in your shell for a local build). A build without them
+// has Last.fm switched off (`configured == false`) and the Settings panel hides.
 //
-// Note: a Last.fm API key/secret identifies the app, not a person, which is why
-// it is safe for everyone on the machine to share the one key.
+// Users sign in through the browser only. The resulting session key + username
+// are saved in app_state and restored at startup, so the login lasts until the
+// user clicks Log out (or revokes Halo on last.fm, see `invalidate_session`).
 
 use rusqlite::Connection;
 use serde::Serialize;
@@ -22,19 +19,38 @@ use crate::backend::Backend;
 
 const API_BASE: &str = "https://ws.audioscrobbler.com/2.0/";
 
-const KEY_STAY_SIGNED_IN: &str = "lastfm.stay_signed_in";
 const KEY_SESSION_KEY: &str = "lastfm.session_key";
 const KEY_USERNAME: &str = "lastfm.username";
+
+/// app_state rows from the old "enter your own API key" / "Stay signed in"
+/// settings; removed at startup.
+const LEGACY_KEY_API_KEY: &str = "lastfm.api_key";
+const LEGACY_KEY_API_SECRET: &str = "lastfm.api_secret";
+const LEGACY_KEY_STAY_SIGNED_IN: &str = "lastfm.stay_signed_in";
+
+/// Halo's app API key, compiled in (empty or unset = Last.fm off).
+const APP_API_KEY: Option<&str> = option_env!("HALO_LASTFM_API_KEY");
+/// Halo's app shared secret, compiled in alongside the key.
+const APP_API_SECRET: Option<&str> = option_env!("HALO_LASTFM_API_SECRET");
+
+/// The app credentials, or `None` when this build has none.
+fn creds() -> Option<(String, String)> {
+    match (APP_API_KEY.map(str::trim), APP_API_SECRET.map(str::trim)) {
+        (Some(k), Some(s)) if !k.is_empty() && !s.is_empty() => Some((k.into(), s.into())),
+        _ => None,
+    }
+}
+
+/// Whether this build can talk to Last.fm at all.
+pub fn is_available() -> bool {
+    creds().is_some()
+}
 
 // ── Managed state ─────────────────────────────────────────────────────────────
 
 pub struct LastFmState(pub Mutex<LastFmInner>);
 
 pub struct LastFmInner {
-    /// App API key, entered by the user in Settings and persisted in app_state.
-    pub api_key: Option<String>,
-    /// App shared secret, entered alongside the key and persisted in app_state.
-    pub api_secret: Option<String>,
     pub session_key: Option<String>,
     pub username: Option<String>,
     /// Token obtained from auth.getToken, kept until the user approves + we exchange it.
@@ -45,38 +61,28 @@ pub struct LastFmInner {
     pub now_playing_id: Option<i64>,
 }
 
-impl LastFmInner {
-    /// The app credentials, or `None` until both key and secret are set.
-    fn creds(&self) -> Option<(String, String)> {
-        match (&self.api_key, &self.api_secret) {
-            (Some(k), Some(s)) if !k.is_empty() && !s.is_empty() => {
-                Some((k.clone(), s.clone()))
-            }
-            _ => None,
-        }
-    }
-}
-
 impl LastFmState {
-    /// Initialise state at startup. The app key/secret are always restored.
-    /// The per-user session is restored only when the user opted in to
-    /// "Stay signed in"; otherwise any stored session rows are purged so the
-    /// login doesn't carry over to the next person on a shared machine.
+    /// Initialise state at startup: restore the saved session (the login lasts
+    /// until Log out) and drop the rows of the old API-key / "Stay signed in"
+    /// settings.
     pub fn load(conn: &Connection) -> Self {
-        let (session_key, username) = if stay_signed_in(conn) {
-            (kv_get(conn, KEY_SESSION_KEY), kv_get(conn, KEY_USERNAME))
-        } else {
+        // A session belongs to the API key it was created with. One made with a
+        // user-entered key from the old settings won't work with Halo's own key.
+        let legacy_key = kv_get(conn, LEGACY_KEY_API_KEY);
+        let app_key = creds().map(|(k, _)| k);
+        if legacy_key.is_some() && legacy_key != app_key {
             clear_stored_session(conn);
-            (None, None)
-        };
-        // A key without a username (or vice versa) is unusable — treat as signed out.
-        let (session_key, username) = match (session_key, username) {
-            (Some(k), Some(u)) => (Some(k), Some(u)),
-            _ => (None, None),
-        };
+        }
+        for key in [LEGACY_KEY_API_KEY, LEGACY_KEY_API_SECRET, LEGACY_KEY_STAY_SIGNED_IN] {
+            kv_del(conn, key);
+        }
+        let (session_key, username) =
+            match (kv_get(conn, KEY_SESSION_KEY), kv_get(conn, KEY_USERNAME)) {
+                (Some(k), Some(u)) => (Some(k), Some(u)),
+                // A key without a username (or vice versa) is unusable.
+                _ => (None, None),
+            };
         Self(Mutex::new(LastFmInner {
-            api_key: kv_get(conn, "lastfm.api_key"),
-            api_secret: kv_get(conn, "lastfm.api_secret"),
             session_key,
             username,
             pending_token: None,
@@ -106,10 +112,6 @@ fn kv_set(conn: &Connection, key: &str, value: &str) {
 
 fn kv_del(conn: &Connection, key: &str) {
     let _ = conn.execute("DELETE FROM app_state WHERE key = ?1", [key]);
-}
-
-fn stay_signed_in(conn: &Connection) -> bool {
-    kv_get(conn, KEY_STAY_SIGNED_IN).as_deref() == Some("true")
 }
 
 fn store_session(conn: &Connection, session_key: &str, username: &str) {
@@ -154,10 +156,7 @@ fn api_get(params: BTreeMap<&str, String>, secret: &str) -> Result<serde_json::V
     parts.push(format!("api_sig={}", sig));
     parts.push("format=json".into());
     let url = format!("{}?{}", API_BASE, parts.join("&"));
-    let resp = ureq::get(&url).call().map_err(|e| e.to_string())?;
-    let json: serde_json::Value = resp.into_json().map_err(|e| e.to_string())?;
-    check_error(&json)?;
-    Ok(json)
+    read_reply(ureq::get(&url).call())
 }
 
 fn api_post(params: BTreeMap<&str, String>, secret: &str) -> Result<serde_json::Value, String> {
@@ -170,10 +169,29 @@ fn api_post(params: BTreeMap<&str, String>, secret: &str) -> Result<serde_json::
     form.push(("format".into(), "json".into()));
     let form_refs: Vec<(&str, &str)> =
         form.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
-    let resp = ureq::post(API_BASE)
-        .send_form(&form_refs)
-        .map_err(|e| e.to_string())?;
-    let json: serde_json::Value = resp.into_json().map_err(|e| e.to_string())?;
+    read_reply(ureq::post(API_BASE).send_form(&form_refs))
+}
+
+/// Turn a Last.fm reply into JSON or a readable error. Last.fm answers API
+/// errors (e.g. 9 = invalid session) with an HTTP 4xx *and* a JSON body, so
+/// read the body either way. Network failures get a plain message — ureq's own
+/// text includes the request URL, API key and all.
+fn read_reply(reply: Result<ureq::Response, ureq::Error>) -> Result<serde_json::Value, String> {
+    let resp = match reply {
+        Ok(r) => r,
+        Err(ureq::Error::Status(code, r)) => {
+            let json: serde_json::Value =
+                r.into_json().map_err(|_| format!("Last.fm answered with HTTP {code}."))?;
+            check_error(&json)?;
+            return Err(format!("Last.fm answered with HTTP {code}."));
+        }
+        Err(ureq::Error::Transport(_)) => {
+            return Err("Couldn't reach Last.fm. Check your internet connection.".into())
+        }
+    };
+    let json: serde_json::Value = resp
+        .into_json()
+        .map_err(|_| "Last.fm sent a reply Halo couldn't read.".to_string())?;
     check_error(&json)?;
     Ok(json)
 }
@@ -227,7 +245,7 @@ struct TrackMeta {
 fn fetch_meta(conn: &Connection, track_id: i64) -> Option<TrackMeta> {
     let row: Option<(Option<String>, Option<String>, Option<i64>)> = conn
         .query_row(
-            "SELECT title, album_name, duration_ms FROM tracks WHERE id = ?1",
+            "SELECT title, album_name, duration_ms FROM tracks WHERE id = ?1 AND kind IN ('music', 'temp')",
             [track_id],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
@@ -321,7 +339,7 @@ pub fn on_track_start(app: &Backend, track_id: i64) {
             Ok(g) => g,
             Err(_) => return,
         };
-        let Some((api_key, api_secret)) = guard.creds() else { return };
+        let Some((api_key, api_secret)) = creds() else { return };
         let Some(sk) = guard.session_key.clone() else { return };
         (api_key, api_secret, sk, guard.now_playing_id == Some(track_id))
     };
@@ -376,13 +394,13 @@ pub fn on_track_scrobble(app: &Backend, track_id: i64) {
         None => return,
     };
     // The user may not be connected yet — in that case we still want to queue
-    // the scrobble offline, so we read creds + session together under the lock.
+    // the scrobble offline, so we read the session under the lock.
     let (app_creds, sk, track_start) = {
         let guard = match lastfm.0.lock() {
             Ok(g) => g,
             Err(_) => return,
         };
-        (guard.creds(), guard.session_key.clone(), guard.track_start)
+        (creds(), guard.session_key.clone(), guard.track_start)
     };
     let db = match app.try_state::<Mutex<Connection>>() {
         Some(s) => s,
@@ -457,92 +475,25 @@ pub struct LastFmStatus {
     pub connected: bool,
     pub username: Option<String>,
     pub pending: bool,
+    /// This build has Halo's Last.fm API key (otherwise the panel hides).
     pub configured: bool,
-    pub stay_signed_in: bool,
 }
 
-pub fn lastfm_get_status(app: Backend, lastfm: &LastFmState) -> LastFmStatus {
-    let stay = app
-        .state::<Mutex<Connection>>()
-        .lock()
-        .map(|conn| stay_signed_in(&conn))
-        .unwrap_or(false);
+pub fn lastfm_get_status(lastfm: &LastFmState) -> LastFmStatus {
     let guard = lastfm.0.lock().unwrap();
     LastFmStatus {
         connected: guard.session_key.is_some(),
         username: guard.username.clone(),
         pending: guard.pending_token.is_some(),
-        configured: guard.creds().is_some(),
-        stay_signed_in: stay,
+        configured: is_available(),
     }
 }
 
-/// Opt in/out of keeping the Last.fm session across restarts on this computer.
-/// Turning it on persists the current session immediately (if connected);
-/// turning it off deletes the stored session — the live session keeps working
-/// until the app exits.
-pub fn lastfm_set_stay_signed_in(
-    app: Backend,
-    lastfm: &LastFmState,
-    enabled: bool,
-) -> Result<(), String> {
-    let session = {
-        let guard = lastfm.0.lock().map_err(|e| e.to_string())?;
-        guard.session_key.clone().zip(guard.username.clone())
-    };
-    let db = app.state::<Mutex<Connection>>();
-    let conn = db.lock().map_err(|e| e.to_string())?;
-    if enabled {
-        kv_set(&conn, KEY_STAY_SIGNED_IN, "true");
-        if let Some((sk, name)) = session {
-            store_session(&conn, &sk, &name);
-        }
-    } else {
-        kv_del(&conn, KEY_STAY_SIGNED_IN);
-        clear_stored_session(&conn);
-    }
-    Ok(())
-}
-
-/// Save the app API key + shared secret (entered in Settings) and persist them.
-/// Pass empty strings to clear. Disconnects any active session since the app
-/// identity changed.
-pub fn lastfm_set_credentials(
-    app: Backend,
-    lastfm: &LastFmState,
-    api_key: String,
-    api_secret: String,
-) -> Result<(), String> {
-    let key = api_key.trim().to_string();
-    let secret = api_secret.trim().to_string();
-    let db = app.state::<Mutex<Connection>>();
-    let conn = db.lock().map_err(|e| e.to_string())?;
-    if key.is_empty() || secret.is_empty() {
-        kv_del(&conn, "lastfm.api_key");
-        kv_del(&conn, "lastfm.api_secret");
-    } else {
-        kv_set(&conn, "lastfm.api_key", &key);
-        kv_set(&conn, "lastfm.api_secret", &secret);
-    }
-    clear_stored_session(&conn);
-    let mut guard = lastfm.0.lock().map_err(|e| e.to_string())?;
-    guard.api_key = if key.is_empty() { None } else { Some(key) };
-    guard.api_secret = if secret.is_empty() { None } else { Some(secret) };
-    // App identity changed — drop any in-progress or established session.
-    guard.session_key = None;
-    guard.username = None;
-    guard.pending_token = None;
-    Ok(())
-}
+const NOT_AVAILABLE: &str = "Last.fm isn't available in this build of Halo.";
 
 /// Step 1 of auth: get a token from Last.fm and return the auth URL for the user to visit.
 pub fn lastfm_start_auth(lastfm: &LastFmState) -> Result<String, String> {
-    let (api_key, api_secret) = {
-        let guard = lastfm.0.lock().map_err(|e| e.to_string())?;
-        guard
-            .creds()
-            .ok_or("Enter your Last.fm API key and secret first.")?
-    };
+    let (api_key, api_secret) = creds().ok_or(NOT_AVAILABLE)?;
     let mut params: BTreeMap<&str, String> = BTreeMap::new();
     params.insert("method", "auth.getToken".into());
     params.insert("api_key", api_key.clone());
@@ -568,9 +519,7 @@ pub fn lastfm_complete_auth(
 ) -> Result<String, String> {
     let (api_key, api_secret, token) = {
         let guard = lastfm.0.lock().map_err(|e| e.to_string())?;
-        let (api_key, api_secret) = guard
-            .creds()
-            .ok_or("Enter your Last.fm API key and secret first.")?;
+        let (api_key, api_secret) = creds().ok_or(NOT_AVAILABLE)?;
         let token = guard
             .pending_token
             .clone()
@@ -591,13 +540,10 @@ pub fn lastfm_complete_auth(
         .ok_or("No name in session")?
         .to_string();
     {
-        // Persisted only when the user opted in to "Stay signed in"; otherwise
-        // the session lives in memory and clears on exit.
+        // Saved so the login lasts across restarts until Log out.
         let db = app.state::<Mutex<Connection>>();
         let conn = db.lock().map_err(|e| e.to_string())?;
-        if stay_signed_in(&conn) {
-            store_session(&conn, &sk, &name);
-        }
+        store_session(&conn, &sk, &name);
     }
     {
         let mut guard = lastfm.0.lock().map_err(|e| e.to_string())?;
@@ -630,7 +576,7 @@ pub fn lastfm_love(
 ) -> Result<(), String> {
     let (api_key, api_secret, sk) = {
         let guard = lastfm.0.lock().map_err(|e| e.to_string())?;
-        let (api_key, api_secret) = guard.creds().ok_or("Last.fm not configured.")?;
+        let (api_key, api_secret) = creds().ok_or(NOT_AVAILABLE)?;
         let sk = guard
             .session_key
             .clone()
@@ -667,7 +613,7 @@ pub fn lastfm_is_loved(
 ) -> Result<bool, String> {
     let (api_key, api_secret, username) = {
         let guard = lastfm.0.lock().map_err(|e| e.to_string())?;
-        let Some((api_key, api_secret)) = guard.creds() else { return Ok(false) };
+        let Some((api_key, api_secret)) = creds() else { return Ok(false) };
         match guard.username.clone() {
             Some(u) => (api_key, api_secret, u),
             None => return Ok(false),
@@ -690,5 +636,68 @@ pub fn lastfm_is_loved(
     match api_get(params, &api_secret) {
         Ok(json) => Ok(json["track"]["userloved"].as_str() == Some("1")),
         Err(_) => Ok(false),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn db() -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::db::migrations::run(&conn).unwrap();
+        conn
+    }
+
+    fn session(state: &LastFmState) -> (Option<String>, Option<String>) {
+        let g = state.0.lock().unwrap();
+        (g.session_key.clone(), g.username.clone())
+    }
+
+    #[test]
+    fn saved_login_is_restored_at_startup() {
+        let conn = db();
+        store_session(&conn, "sk-1", "alice");
+        let state = LastFmState::load(&conn);
+        assert_eq!(session(&state), (Some("sk-1".into()), Some("alice".into())));
+        // Still saved for the next start.
+        let again = LastFmState::load(&conn);
+        assert_eq!(session(&again), (Some("sk-1".into()), Some("alice".into())));
+    }
+
+    #[test]
+    fn log_out_forgets_the_saved_login() {
+        let conn = db();
+        store_session(&conn, "sk-1", "alice");
+        clear_stored_session(&conn);
+        assert_eq!(session(&LastFmState::load(&conn)), (None, None));
+    }
+
+    #[test]
+    fn half_a_saved_login_counts_as_signed_out() {
+        let conn = db();
+        kv_set(&conn, KEY_SESSION_KEY, "sk-1");
+        assert_eq!(session(&LastFmState::load(&conn)), (None, None));
+    }
+
+    #[test]
+    fn old_stay_signed_in_setting_no_longer_matters() {
+        let conn = db();
+        store_session(&conn, "sk-1", "alice");
+        kv_set(&conn, LEGACY_KEY_STAY_SIGNED_IN, "false");
+        assert_eq!(session(&LastFmState::load(&conn)), (Some("sk-1".into()), Some("alice".into())));
+        assert_eq!(kv_get(&conn, LEGACY_KEY_STAY_SIGNED_IN), None);
+    }
+
+    #[test]
+    fn login_made_with_a_user_entered_key_is_dropped() {
+        let conn = db();
+        store_session(&conn, "sk-old", "alice");
+        kv_set(&conn, LEGACY_KEY_API_KEY, "a-key-the-user-typed-in");
+        kv_set(&conn, LEGACY_KEY_API_SECRET, "its-secret");
+        assert_eq!(session(&LastFmState::load(&conn)), (None, None));
+        assert_eq!(kv_get(&conn, LEGACY_KEY_API_KEY), None);
+        assert_eq!(kv_get(&conn, LEGACY_KEY_API_SECRET), None);
+        assert_eq!(kv_get(&conn, KEY_SESSION_KEY), None);
     }
 }

@@ -17,6 +17,8 @@ use iced::{Alignment, Element, Length, Padding, Point, Size, Task};
 use crate::app::{bg, fire, Halo, Message};
 use crate::icons::{icon, Icon};
 use crate::pages::albums::album_route;
+use halo_backend::commands::tag_editor::BrowseField;
+
 use crate::route::Route;
 use crate::theme::{self, t};
 use crate::ui;
@@ -54,7 +56,12 @@ pub enum Item {
     GoToAlbum(String),
     /// (name, it's an album artist)
     GoToArtist(String, bool),
-    EditTags(i64),
+    /// The tag editor on this song (id, its album).
+    EditTags(i64, Option<String>),
+    /// The read-only song info view.
+    SongInfo(i64),
+    /// Open the tag editor on this album / artist.
+    EditTagsIn(BrowseField, String),
     /// playlist_track id (in the open playlist)
     RemoveFromPlaylist(i64),
 }
@@ -118,16 +125,24 @@ fn items(target: &Target) -> Vec<Option<(Icon, String, Item)>> {
             }
             v.extend(artists.iter().take(MAX_ARTISTS).map(|a| artist(a, false)));
             v.push(None);
-            v.push(Some((Icon::Pencil, "Edit Tags…".into(), Item::EditTags(*id))));
+            v.push(Some((Icon::Info, "Song info".into(), Item::SongInfo(*id))));
+            v.push(Some((Icon::Pencil, "Edit Tags…".into(), Item::EditTags(*id, album.clone()))));
             if let Some(pt) = playlist {
                 v.push(Some((Icon::X, "Remove from Playlist".into(), Item::RemoveFromPlaylist(*pt))));
             }
         }
-        Target::Album { artists, .. } => {
+        Target::Album { name, artists } => {
             v.extend(artists.iter().take(MAX_ARTISTS).map(|a| artist(a, true)));
+            if v.last().is_some_and(Option::is_some) {
+                v.push(None);
+            }
+            v.push(Some((Icon::Pencil, "Edit Tags…".into(), Item::EditTagsIn(BrowseField::Album, name.clone()))));
         }
         Target::Artist { name, album_artist } => {
             v.push(Some((Icon::Mic2, "Go to Artist".into(), Item::GoToArtist(name.clone(), *album_artist))));
+            let field = if *album_artist { BrowseField::AlbumArtist } else { BrowseField::Artist };
+            v.push(None);
+            v.push(Some((Icon::Pencil, "Edit Tags…".into(), Item::EditTagsIn(field, name.clone()))));
         }
         Target::Folder { .. } => {}
     }
@@ -241,7 +256,9 @@ fn run(app: &mut Halo, target: Target, item: Item) -> Task<Message> {
         } else {
             TracksQuery { artist: Some(name), ..TracksQuery::default() }
         }))),
-        Item::EditTags(id) => app.update(Message::Page(crate::pages::Msg::EditMetadata(id))),
+        Item::EditTags(id, album) => crate::components::tag_editor::open_song(app, id, album),
+        Item::SongInfo(id) => app.update(Message::Page(crate::pages::Msg::ShowInfo(id))),
+        Item::EditTagsIn(field, name) => crate::components::tag_editor::open(app, Some((field, name)), None),
         Item::RemoveFromPlaylist(pt) => app.update(Message::Page(crate::pages::Msg::PlaylistDetail(
             crate::pages::playlist_detail::DMsg::Remove(pt),
         ))),
@@ -335,13 +352,13 @@ mod tests {
             labels(&song),
             [
                 "Play", "Play Next", "Add to Queue", "Add to Playlist…", "—", "Go to Album", "Go to A", "Go to B",
-                "Go to C", "—", "Edit Tags…", "Remove from Playlist"
+                "Go to C", "—", "Song info", "Edit Tags…", "Remove from Playlist"
             ]
         );
         // Album without artists: no dangling separator.
         let album = Target::Album { name: "X".into(), artists: vec![] };
-        assert_eq!(labels(&album), ["Play", "Play Next", "Add to Queue", "Add to Playlist…"]);
+        assert_eq!(labels(&album), ["Play", "Play Next", "Add to Queue", "Add to Playlist…", "—", "Edit Tags…"]);
         let artist = Target::Artist { name: "A".into(), album_artist: false };
-        assert_eq!(labels(&artist).last().map(String::as_str), Some("Go to Artist"));
+        assert_eq!(labels(&artist)[4..], ["—", "Go to Artist", "—", "Edit Tags…"]);
     }
 }

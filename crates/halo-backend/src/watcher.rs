@@ -24,6 +24,25 @@ pub struct FolderWatcher {
     watcher: Mutex<Option<RecommendedWatcher>>,
 }
 
+/// Files Halo itself just rewrote (cover optimiser), with when: their change
+/// events don't trigger a rescan for a few seconds.
+static OWN_WRITES: std::sync::Mutex<Vec<(std::path::PathBuf, std::time::Instant)>> = std::sync::Mutex::new(Vec::new());
+const OWN_WRITE_GRACE: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Call just before Halo rewrites `path`, so the watcher ignores it.
+pub fn ignore_own_write(path: &std::path::Path) {
+    if let Ok(mut v) = OWN_WRITES.lock() {
+        v.retain(|(_, at)| at.elapsed() < OWN_WRITE_GRACE);
+        v.push((path.to_path_buf(), std::time::Instant::now()));
+    }
+}
+
+fn is_own_write(paths: &[std::path::PathBuf]) -> bool {
+    let Ok(v) = OWN_WRITES.lock() else { return false };
+    !paths.is_empty()
+        && paths.iter().all(|p| v.iter().any(|(q, at)| at.elapsed() < OWN_WRITE_GRACE && (p == q || p.parent() == q.parent() && p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.')))))
+}
+
 pub fn is_enabled(conn: &Connection) -> bool {
     conn.query_row(
         "SELECT value FROM app_state WHERE key = ?1",
@@ -121,7 +140,8 @@ pub fn reconfigure(app: &Backend) {
             if matches!(
                 event.kind,
                 EventKind::Create(_) | EventKind::Remove(_) | EventKind::Modify(_)
-            ) {
+            ) && !is_own_write(&event.paths)
+            {
                 let _ = tx.send(());
             }
         }

@@ -2,6 +2,7 @@
 //! Recently played, Most played, Recently added — each with "See all".
 //! The start page; an empty library shows a prompt to add a music folder.
 
+use halo_backend::commands::folders::{self, Suggestion};
 use halo_backend::commands::library::{self, Album, HomeShelves};
 use iced::widget::{button, column, container, responsive, row, text};
 use iced::{Alignment, Element, Padding, Task};
@@ -32,16 +33,126 @@ pub struct HomeState {
     pub loading: bool,
     pub loaded: bool,
     pub error: Option<String>,
+    /// "Add this folder to your library?" (songs played from outside).
+    pub suggestion: Option<Suggestion>,
+    /// The first look after starting uses the lower play threshold.
+    checked_since_launch: bool,
+}
+
+/// What the suggestion note's buttons do.
+#[derive(Debug, Clone)]
+pub enum SMsg {
+    Add,
+    NotNow,
+    Never,
+    Done(Result<(), String>),
+}
+
+fn sm(m: SMsg) -> Message {
+    Message::Page(Msg::HomeSuggestion(m))
 }
 
 pub fn load(app: &mut Halo) -> Task<Message> {
-    let st = &mut app.pages.home;
-    st.loading = !st.loaded;
+    let shelves = {
+        let st = &mut app.pages.home;
+        st.loading = !st.loaded;
+        bg(
+            &app.backend,
+            |b| library::get_home_shelves(SHELF_LIMIT, b.db()),
+            |r| Message::Page(Msg::HomeLoaded(r)),
+        )
+    };
+    Task::batch([shelves, load_suggestion(app)])
+}
+
+/// Ask whether to nudge about a folder (the first time after launch with the lower threshold).
+pub fn load_suggestion(app: &mut Halo) -> Task<Message> {
+    let at_launch = !app.pages.home.checked_since_launch;
+    app.pages.home.checked_since_launch = true;
     bg(
         &app.backend,
-        |b| library::get_home_shelves(SHELF_LIMIT, b.db()),
-        |r| Message::Page(Msg::HomeLoaded(r)),
+        move |b| folders::get_folder_suggestion(at_launch, b.db()),
+        |r| Message::Page(Msg::Suggestion(r)),
     )
+}
+
+/// A song finished: it may have been the third from an outside folder.
+pub fn on_track_changed(app: &mut Halo) -> Task<Message> {
+    if matches!(app.route(), Route::Home) {
+        load_suggestion(app)
+    } else {
+        Task::none()
+    }
+}
+
+pub fn on_suggestion(app: &mut Halo, r: Result<Option<Suggestion>, String>) {
+    match r {
+        Ok(s) => app.pages.home.suggestion = s,
+        Err(e) => eprintln!("folder suggestion: {e}"),
+    }
+}
+
+pub fn update_suggestion(app: &mut Halo, m: SMsg) -> Task<Message> {
+    let Some(folder) = app.pages.home.suggestion.as_ref().map(|s| s.folder.clone()) else {
+        return Task::none();
+    };
+    match m {
+        SMsg::Add => {
+            app.pages.home.suggestion = None;
+            bg(&app.backend, move |b| folders::add_suggested_folder(b, folder), |r| sm(SMsg::Done(r)))
+        }
+        SMsg::NotNow => {
+            app.pages.home.suggestion = None;
+            bg(&app.backend, move |b| folders::snooze_folder_suggestion(folder, b.db()), |r| sm(SMsg::Done(r)))
+        }
+        SMsg::Never => {
+            app.pages.home.suggestion = None;
+            bg(&app.backend, move |b| folders::mute_folder_suggestion(folder, b.db()), |r| sm(SMsg::Done(r)))
+        }
+        SMsg::Done(r) => match r {
+            Ok(()) => Task::none(),
+            Err(e) => Task::done(Message::Error(e)),
+        },
+    }
+}
+
+/// The dismissible note on Home.
+fn suggestion_note(s: &Suggestion) -> Element<'_, Message> {
+    let k = t();
+    let text_col = column![
+        text("Add this folder to your library?").size(theme::BODY).font(theme::MEDIUM),
+        ui::muted(
+            format!(
+                "You played {} from {}. Songs played from outside your library aren't kept.",
+                crate::format::plural(s.plays, "song", "songs"),
+                s.folder
+            ),
+            theme::SMALL,
+        ),
+    ]
+    .spacing(2)
+    .width(iced::Length::Fill);
+    let btn = |label: &'static str, style: fn(&iced::Theme, button::Status) -> button::Style, m: SMsg| {
+        button(text(label).size(theme::BODY).font(theme::MEDIUM))
+            .padding(Padding::from([6.0, 14.0]))
+            .style(style)
+            .on_press(sm(m))
+    };
+    container(
+        row![
+            icon(Icon::FolderOpen, 20.0).color(k.primary),
+            text_col,
+            btn("Add folder", theme::btn_primary, SMsg::Add),
+            btn("Not now", theme::btn_outline, SMsg::NotNow),
+            btn("Never for this folder", theme::btn_outline, SMsg::Never),
+        ]
+        .spacing(12)
+        .align_y(Alignment::Center),
+    )
+    .padding(Padding::from([12.0, 16.0]))
+    .width(iced::Length::Fill)
+    .style(theme::muted_box(0.5, theme::R_LG))
+    .into()
 }
 
 pub fn on_loaded(app: &mut Halo, r: Result<HomeShelves, String>) {
@@ -83,6 +194,9 @@ pub fn view(app: &Halo) -> Element<'_, Message> {
             .align_y(Alignment::Center)
             .spacing(16);
         let mut col = column![header].spacing(40);
+        if let Some(sug) = &st.suggestion {
+            col = col.push(suggestion_note(sug));
+        }
         if st.loading {
             col = col.push(note("Loading…"));
         } else if let Some(e) = &st.error {

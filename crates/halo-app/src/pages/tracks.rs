@@ -132,7 +132,7 @@ const CARDS: GridSpec = GridSpec {
     min_item_width: 260.0,
     row_height: CARD_H,
     gap: 12.0,
-    px: 0.0,
+    px: 24.0,
     padding_top: 0.0,
     padding_bottom: 24.0,
 };
@@ -264,9 +264,13 @@ pub fn table<'a>(
 ) -> Element<'a, Message> {
     let ids: Vec<i64> = list.ids();
     let multi = multi_disc(list);
-    common::vlist(scroll_key, memory, list.tracks.len(), ROW_H, 0.0, move |i| {
+    // The page edge is the scrollbar's place (like every other page), so the
+    // side margin is inside the scrolled rows, not around the list.
+    common::vlist(scroll_key, memory, list.tracks.len(), ROW_H, 24.0, move |i| {
         let tr = &list.tracks[i];
-        track_row(tr, i, variant, current_track == Some(tr.id), list.star_hover, ids.clone(), multi)
+        container(track_row(tr, i, variant, current_track == Some(tr.id), list.star_hover, ids.clone(), multi))
+            .padding(Padding::from([0.0, 24.0]))
+            .into()
     })
 }
 
@@ -364,9 +368,7 @@ fn track_row<'a>(
         blank(),
         container(
             row![
-                action(Icon::ListPlus, 14.0, "Add to queue", Message::Player(PlayerCmd::AddToQueue(id))),
-                action(Icon::Plus, 14.0, "Add to playlist", Message::Page(Msg::AddToPlaylist(vec![id]))),
-                action(Icon::Pencil, 13.0, "Edit metadata", Message::Page(Msg::EditMetadata(id))),
+                action(Icon::Info, 15.0, "Song info", Message::Page(Msg::ShowInfo(id))),
             ]
             .align_y(Alignment::Center),
         )
@@ -470,22 +472,24 @@ pub fn page<'a>(
         Some(h) => row![h, crate::ui::fill(), right].spacing(16).align_y(Alignment::Center).into(),
         None => row![crate::ui::fill(), right].align_y(Alignment::Center).into(),
     };
-    let mut col = column![header].spacing(16).height(Length::Fill);
+    // The header keeps the page margin; the list below runs to the page edge so
+    // its scrollbar sits where every other page's does.
+    let side = Padding::from([0.0, 24.0]);
+    let mut col = column![container(header).padding(Padding::from([24.0, 24.0]).bottom(16.0))].height(Length::Fill);
     if let Some(e) = &list.error {
-        col = col.push(common::error_text(e));
+        col = col.push(container(common::error_text(e)).padding(side));
     }
     let key = app.route().scroll_key();
     let body: Element<'a, Message> = if list.loading {
-        note("Loading…")
+        container(note("Loading…")).padding(side).into()
     } else if n == 0 {
-        empty
+        container(empty).padding(side).into()
     } else if variant != Variant::Album && app.pages.library.songs_view == super::library::SongsView::Cards {
         cards(list, current, key, &app.pages.scroll)
     } else {
         table(list, variant, current, key, &app.pages.scroll)
     };
-    col = col.push(body);
-    common::padded(col)
+    col.push(body).into()
 }
 
 #[cfg(test)]

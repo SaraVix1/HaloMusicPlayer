@@ -12,6 +12,7 @@
 //! | Playlists | `playlists.rs` |
 //! | Playlist detail | `playlist_detail.rs` |
 //! | Smart playlist detail | `smart_playlist.rs` |
+//! | Audiobooks, a book, the book player | `audiobooks.rs` |
 //! | Settings tabs | `settings/*.rs` |
 //! | Dialogs | `dialogs.rs`, `metadata.rs` |
 //!
@@ -19,12 +20,13 @@
 //! dispatch by route.
 
 pub mod albums;
+pub mod audiobooks;
 pub mod common;
+pub mod composer_image;
 pub mod dialogs;
 pub mod folders;
 pub mod home;
 pub mod library;
-pub mod metadata;
 pub mod most_played;
 pub mod playlist_detail;
 pub mod playlists;
@@ -50,6 +52,10 @@ pub struct Pages {
     pub library_count: Option<i64>,
     pub songs: tracks::TrackList,
     pub songs_query: Option<TracksQuery>,
+    /// The "Change image" dialog of a composer's page.
+    pub composer_image: Option<composer_image::State>,
+    /// Composers / album artists of the open album page (album name, credits).
+    pub album_credits: Option<(String, halo_backend::commands::library::AlbumCredits)>,
     pub recent: tracks::TrackList,
     pub most: tracks::TrackList,
     pub library: library::LibraryState,
@@ -58,6 +64,7 @@ pub struct Pages {
     pub playlist: playlist_detail::DetailState,
     pub smart: smart_playlist::SmartState,
     pub settings: settings::SettingsState,
+    pub audiobooks: audiobooks::AbState,
     pub dialog: Option<dialogs::Dialog>,
 }
 
@@ -67,14 +74,24 @@ pub enum Msg {
     StarHover(Option<(i64, u8)>),
 
     HomeLoaded(Result<halo_backend::commands::library::HomeShelves, String>),
+    /// "Add this folder?" for songs played from outside.
+    Suggestion(Result<Option<halo_backend::commands::folders::Suggestion>, String>),
+    HomeSuggestion(home::SMsg),
     LibraryCount(i64),
     SongsLoaded(TracksQuery, Result<Vec<Track>, String>),
+    AlbumCredits(String, Result<halo_backend::commands::library::AlbumCredits, String>),
     RecentLoaded(Result<Vec<Track>, String>),
     MostLoaded(Result<Vec<Track>, String>),
     Library(library::LMsg),
     PlayAll(Vec<i64>),
     AddToPlaylist(Vec<i64>),
-    EditMetadata(i64),
+    /// ⓘ on a song: the read-only song info view.
+    ShowInfo(i64),
+    InfoLoaded(Result<Box<halo_backend::commands::tag_editor::SongInfo>, String>),
+    /// "Edit tags" in the info view: the tag editor on that song (id, album).
+    InfoEditTags(i64, Option<String>),
+    CopyText(String),
+    ComposerImage(composer_image::Msg),
 
     LibraryLoaded(library::Loaded),
     PlayAlbum(String),
@@ -89,8 +106,8 @@ pub enum Msg {
     PlaylistDetail(playlist_detail::DMsg),
     Smart(smart_playlist::SMsg),
     Settings(settings::Msg),
+    Audiobooks(audiobooks::AMsg),
     Dialog(dialogs::DMsg),
-    Meta(metadata::Msg),
 }
 
 pub fn update(app: &mut Halo, msg: Msg) -> Task<Message> {
@@ -113,6 +130,22 @@ pub fn update(app: &mut Halo, msg: Msg) -> Task<Message> {
         }
         Msg::HomeLoaded(r) => {
             home::on_loaded(app, r);
+            Task::none()
+        }
+        Msg::Suggestion(r) => {
+            home::on_suggestion(app, r);
+            Task::none()
+        }
+        Msg::HomeSuggestion(m) => home::update_suggestion(app, m),
+        Msg::AlbumCredits(album, r) => {
+            match r {
+                Ok(c) => {
+                    let shown: Vec<String> = c.composers.iter().take(1).cloned().collect();
+                    app.pages.album_credits = Some((album, c));
+                    return app.want_composer_images(shown);
+                }
+                Err(e) => eprintln!("album credits: {e}"),
+            }
             Task::none()
         }
         Msg::SongsLoaded(q, r) => {
@@ -150,10 +183,33 @@ pub fn update(app: &mut Halo, msg: Msg) -> Task<Message> {
             })
         }
         Msg::AddToPlaylist(ids) => dialogs::open_add_to_playlist(app, ids),
-        Msg::EditMetadata(id) => metadata::open(app, id),
+        Msg::ShowInfo(id) => crate::app::bg(
+            &app.backend,
+            move |b| halo_backend::commands::tag_editor::song_info(b.db(), id).map(Box::new),
+            |r| Message::Page(Msg::InfoLoaded(r)),
+        ),
+        Msg::InfoLoaded(r) => {
+            match r {
+                Ok(info) => app.pages.dialog = Some(dialogs::Dialog::Info(info)),
+                Err(e) => eprintln!("song info: {e}"),
+            }
+            Task::none()
+        }
+        Msg::InfoEditTags(id, album) => {
+            app.pages.dialog = None;
+            crate::components::tag_editor::open_song(app, id, album)
+        }
+        Msg::CopyText(s) => iced::clipboard::write(s),
+        Msg::ComposerImage(m) => composer_image::update(app, m),
 
         Msg::LibraryLoaded(l) => {
+            let composers = matches!(l, library::Loaded::Composers(_));
             library::on_loaded(app, l);
+            if composers {
+                // Photos for the composers, in the order they're shown.
+                let names = app.pages.library.composers.items.iter().map(|c| c.name.clone()).collect();
+                return app.want_composer_images(names);
+            }
             Task::none()
         }
         Msg::PlayAlbum(name) => albums::play_album(app, name),
@@ -170,8 +226,8 @@ pub fn update(app: &mut Halo, msg: Msg) -> Task<Message> {
         Msg::PlaylistDetail(m) => playlist_detail::update(app, m),
         Msg::Smart(m) => smart_playlist::update(app, m),
         Msg::Settings(m) => settings::update(app, m),
+        Msg::Audiobooks(m) => audiobooks::update(app, m),
         Msg::Dialog(m) => dialogs::update(app, m),
-        Msg::Meta(m) => metadata::update(app, m),
     }
 }
 
@@ -244,6 +300,8 @@ pub fn on_enter(app: &mut Halo) -> Task<Message> {
         Route::Playlist(id) => playlist_detail::load(app, *id),
         Route::SmartPlaylist(id) => smart_playlist::load(app, *id),
         Route::Settings(tab) => settings::on_enter(app, tab.unwrap_or_default()),
+        Route::TagEditor => crate::components::tag_editor::on_enter(app),
+        Route::Audiobooks | Route::Audiobook(_) | Route::AudiobookPlayer(_) => audiobooks::on_enter(app),
     };
     Task::batch([load, restore])
 }
@@ -296,6 +354,7 @@ pub fn on_confirm(app: &mut Halo, action: dialogs::ConfirmAction) -> Task<Messag
         dialogs::ConfirmAction::ResetStats | dialogs::ConfirmAction::ClearDatabase => {
             settings::on_confirm(app, action)
         }
+        dialogs::ConfirmAction::RestoreCovers => settings::library::restore_covers(app),
     }
 }
 
@@ -318,11 +377,17 @@ pub fn on_rating_changed(app: &mut Halo, track_id: i64, rating: i64) -> Task<Mes
 
 /// A dialog (add to playlist, confirm, metadata editor) is open.
 pub fn has_dialog(app: &Halo) -> bool {
-    app.pages.dialog.is_some()
+    app.pages.dialog.is_some() || composer_image::is_open(app) || crate::components::tag_editor::has_dialog(app)
 }
 
 pub fn on_escape(app: &mut Halo) -> Task<Message> {
+    if app.pages.composer_image.take().is_some() {
+        return Task::none();
+    }
     if dialogs::on_escape(app) {
+        return Task::none();
+    }
+    if crate::components::tag_editor::on_escape(app) {
         return Task::none();
     }
     if app.pages.library.menu.take().is_some() {
@@ -344,7 +409,7 @@ pub fn on_escape(app: &mut Halo) -> Task<Message> {
 }
 
 pub fn on_ctrl_enter(app: &mut Halo) -> Task<Message> {
-    metadata::on_ctrl_enter(app)
+    crate::components::tag_editor::on_ctrl_enter(app)
 }
 
 pub fn subscription(app: &Halo) -> Option<Subscription<Message>> {
@@ -357,9 +422,6 @@ pub fn subscription(app: &Halo) -> Option<Subscription<Message>> {
             _ => None,
         }));
     }
-    if metadata::busy(app) {
-        subs.push(iced::time::every(std::time::Duration::from_millis(16)).map(|_| Message::Noop));
-    }
     if let Some(s) = settings::subscription(app) {
         subs.push(s);
     }
@@ -367,7 +429,13 @@ pub fn subscription(app: &Halo) -> Option<Subscription<Message>> {
 }
 
 pub fn overlay(app: &Halo) -> Option<Element<'_, Message>> {
-    dialogs::view(app)
+    if let Some(st) = app.pages.composer_image.as_ref() {
+        return Some(composer_image::view(app, st));
+    }
+    dialogs::view(app).or_else(|| match app.route() {
+        Route::TagEditor => crate::components::tag_editor::view::overlay(app),
+        _ => None,
+    })
 }
 
 pub fn view(app: &Halo) -> Element<'_, Message> {
@@ -392,5 +460,9 @@ pub fn view(app: &Halo) -> Element<'_, Message> {
         Route::Playlist(_) => playlist_detail::view(app),
         Route::SmartPlaylist(_) => smart_playlist::view(app),
         Route::Settings(tab) => settings::view(app, tab.unwrap_or_default()),
+        Route::TagEditor => crate::components::tag_editor::view::page(app),
+        Route::Audiobooks => audiobooks::books_view(app),
+        Route::Audiobook(k) => audiobooks::book_view(app, k),
+        Route::AudiobookPlayer(k) => audiobooks::player_view(app, k),
     }
 }

@@ -96,18 +96,87 @@ Each entry: **symptom → cause → fix**.
 
 ---
 
-## Last.fm app key/secret are persisted; the session only if "Stay signed in" is on
+## Last.fm: the app key is compiled in; the login lasts until Log out
 
-**Symptom.** Scrobbling does nothing and the Settings panel shows the API-key form instead of a Connect button — or, conversely, you expect the saved login to survive a restart and it doesn't.
+**Symptom.** Settings → Advanced has no Last.fm section, or Connect says Last.fm isn't available in this build.
 
-**Cause.** Two different lifetimes, deliberately split in `lastfm.rs`:
-- The **app** credentials (`api_key` / `api_secret`) are entered by the user in Settings → Advanced and **persisted** in `app_state` (`lastfm.api_key` / `lastfm.api_secret`). `LastFmInner::creds()` reads them; until both are set, `lastfm_get_status().configured` is false and the panel shows the credentials form. These survive restarts (entered once by whoever sets up the machine).
-- The per-user **session** (`session_key` / `username`) is **memory-only by default** — `load()` purges `lastfm.session_key` / `lastfm.username` on startup, so each person on a shared machine signs into their own account and the login clears on exit. If the user turns on **"Stay signed in on this computer"** (`lastfm.stay_signed_in = "true"`, `lastfm_set_stay_signed_in`), the session is written on connect (or immediately when toggled on while connected) and restored by `load()`. Turning it off, Disconnect, and changing the API key all delete the stored session.
-- A restored session can go stale (user revoked Halo at last.fm/settings/applications). Last.fm then answers **error 9 (Invalid session key)**; `invalidate_session` clears it in memory + DB so the panel shows disconnected. It only clears if the session is still the one that failed, so a racing re-auth isn't wiped. Queued scrobbles are kept for the next sign-in.
+**Cause.** Halo's Last.fm **app** credentials identify the app, not a person, and are compiled in by `option_env!("HALO_LASTFM_API_KEY")` / `option_env!("HALO_LASTFM_API_SECRET")` in [lastfm.rs](../crates/halo-backend/src/commands/lastfm.rs). Release builds get them from the repository secrets of the same names (`release.yml`, build job `env`). A build without them (CI, a contributor's checkout) has `lastfm::is_available() == false` and the panel is hidden — that's intended, not a bug.
 
-(History: the key was briefly a compiled-in constant, then reverted on user request — they wanted it entered in the Settings screen, not baked into source. The session was memory-only with no opt-in until 2026-10, when "Stay signed in" was added.)
+**Fix.** For a local build with Last.fm, put both values in `lastfm.keys` at the repo root (gitignored; read by [crates/halo-backend/build.rs](../crates/halo-backend/build.rs)) or export them as environment variables, which win over the file. Cargo rebuilds when either changes — except the moment the file is **first created**: `build.rs` watches it only while it exists (a missing watched path counts as "always changed" and would rebuild the backend on every build), so after creating it run `touch crates/halo-backend/build.rs`. Never write the key or secret into source or the DB.
 
-**Fix.** Nothing to fix — by design. To enable Last.fm: register an app at last.fm/api/account/create and paste the key + shared secret into the Settings → Advanced form (not into source). `lastfm_set_credentials` persists them and clears any stale session. Keep the session opt-in and default-off — persisting it unconditionally would leak one user's scrobbling onto the next user of a shared machine.
+The per-user **session** (`lastfm.session_key` / `lastfm.username` in `app_state`) is always saved on connect and restored by `LastFmState::load`; only **Log out** deletes it (or `invalidate_session`, when Last.fm answers error 9 because the user revoked Halo at last.fm/settings/applications — it only clears if the session is still the one that failed, so a racing re-auth isn't wiped; queued scrobbles are kept). `load` also removes the rows of the old settings (`lastfm.api_key`, `lastfm.api_secret`, `lastfm.stay_signed_in`) and drops a saved session that was made with a user-entered key, since a session only works with the key that created it.
+
+(History: until v0.1.5 each user typed in an API key + secret, and the session was memory-only unless "Stay signed in on this computer" was ticked — off by default, which is why logins were lost on restart.)
+
+---
+
+## lofty: several items with one key → ID3v2 keeps only the last
+
+**Symptom.** A song edited with several composers (or artists, genres) comes back with only the last name — in MP3 / WAV files; FLAC is fine.
+
+**Cause.** `Tag::push` with the same `ItemKey` several times looks right in memory, but when lofty converts the generic tag to ID3v2 on save each item becomes the same text frame, and the last one wins.
+
+**Fix.** Write multi-value fields through `tag_editor::set_items`, which picks the format's own form: one NUL-separated value for ID3v2 / APE (lofty reads it back as separate values), repeated fields for Vorbis comments, one `"; "`-joined value elsewhere (the scanner splits it again). `write_read_and_undo_a_real_file` in `tag_editor.rs` covers it with a generated WAV.
+
+---
+
+## lofty can panic on unusual files — guard tag reads / writes
+
+**Symptom.** Halo quits while saving tags (or reading them in the tag editor) for one odd file.
+
+**Cause.** lofty 0.21 panics on some inputs instead of returning an error (e.g. writing a FLAC whose last metadata block isn't PADDING indexes out of bounds), and `app::bg` treats a panicking background task as fatal.
+
+**Fix.** `tag_editor::read_file` / `write_fields` run lofty inside `guarded` (`catch_unwind`), so a panic becomes that file's error and the batch goes on (`a_lofty_panic_becomes_an_error`). The scanner doesn't do this yet. Also: BPM lives under `ItemKey::IntegerBpm` for ID3v2 (TBPM) and MP4 (tmpo) but `ItemKey::Bpm` for Vorbis / APE — `write_fields` picks by tag type.
+
+---
+
+## Tag editor renames: tags first, then the file; undo goes the other way
+
+**Symptom.** After renaming files in the tag editor, lyrics go missing, or undo can't find the file.
+
+**Cause.** A rename is stored as a `Field::FileName` change (old / new full path) in `tag_edit_history`. Lyrics files are found by the song's name with `.lrc` (`lyrics.rs`), so they must move with it; and undo must start from the *new* path.
+
+**Fix.** `change_file` writes tag fields to the current path, then `rename_song` renames the song and its `.lrc` (if the target name is free), then `update_db` sets `tracks.file_path`. Undo takes the current path from the change's `new` value. `rename_plan` never overwrites: names that exist, empty names and two songs mapping to one name are skipped with a reason; a letter-case-only rename of the same file is allowed. Files stay in their folder (no "/" in rename patterns).
+
+---
+
+## "The cover" is the front-cover picture — or the first picture of any type
+
+**Symptom.** A new cover is saved but players (and Halo after a rescan) still show the old one; or undo leaves an extra picture behind.
+
+**Cause.** Many downloaded files store the cover as picture type 6 ("media") or 0 ("other"), not 3 ("front cover"), and Halo's scanner simply shows the **first** picture. Adding a front cover next to the old picture leaves the old one first.
+
+**Fix.** `tag_editor::set_cover` replaces the cover slot (`cover_slots`: every front-cover picture, else the first picture) in place, so the new cover is first and other pictures (back cover…) keep their order. The old pictures are cached with their types (`Value::Pictures`) so undo restores them exactly; `Field::ArtPath` restores `tracks.album_art_path` alongside. Covers change only for one song or songs from one album (`cover_scope`). Note when checking MP3s by hand: ID3v2.4 frame sizes are syncsafe integers.
+
+---
+
+## Composer photos: busy MusicBrainz, and Deezer's other artists
+
+**Symptom.** A composer gets no photo although MusicBrainz has one, or gets someone else's photo.
+
+**Cause.** MusicBrainz sometimes answers `{"error": "…server is currently busy…"}` (HTTP 503) even within the rate limit. Deezer's artist search returns other popular artists next to the match, and a placeholder URL (`/artist//…`) for artists without a photo.
+
+**Fix.** `composer_images::find_image` falls through MusicBrainz ("image" relation → Commons) → Wikidata (P18 → Commons) → Deezer, and only stores "none found" when every source *answered*; a failure stores nothing, so it's retried next time. Deezer counts only for the exact folded name in the automatic pick (`DeezerArtist::exact`), close names (≥ 0.8) only as suggestions; placeholders are skipped. Lookups happen only when a composer is shown (`Halo::want_composer_images`), one at a time on the `composer-images` thread, never with Settings → Library → "Download composer images" off. A photo the user picks or removes is `manual` and never replaced. `cargo test -p halo-backend -- --ignored composer_image_live` makes real requests.
+
+---
+
+## Cover optimiser: it rewrites music files — slowly, reversibly, never while busy
+
+**Symptom.** Covers in music files changed without the user editing them; or a scan / tag-editor save and the optimiser fight over a file; or the folder watcher rescans again and again.
+
+**Cause.** `cover_optimizer` (Settings → Library → "Shrink oversized covers", on by default) shrinks covers over 500 KB (`LIMIT`) inside the music files to ≤ 750 px JPEGs, one song at a time, starting a minute after launch.
+
+**Fix / rules.** It only touches covers over 500 KB; keeps each picture's type and position (`tag_editor::set_cover`); backs the originals up in `<cache>/cover-backups` + `cover_backups` for 30 days ("Restore original covers" puts them back byte for byte and marks the songs `cover_state = 3`, never shrunk again); waits while `busy::is_busy()` (scans and tag-editor saves hold a `busy::Guard` — new writers to music files should too); skips the playing song; registers its writes with `watcher::ignore_own_write` so they don't trigger rescans. Halo-only copies (folder images) are shrunk in the cache only. Unreferenced album-art cache files (not in tracks, tag-editor undo history or backups) older than a day are swept at start. `tracks.cover_state`: NULL unchecked, 1 done, 2 failed (retried after a week), 3 restored.
+
+---
+
+## MusicBrainz: one request per second, with a real User-Agent
+
+**Symptom.** MusicBrainz lookups start failing with HTTP 503, or the client gets blocked.
+
+**Cause.** MusicBrainz allows about one request per second per client and wants a User-Agent that names the app and a contact URL.
+
+**Fix.** Go through `tag_editor::lookup_artist` (or reuse `mb_rate_limit` + `user_agent` there for new calls, e.g. composer images): it spaces requests ≥ 1.1 s apart process-wide, sends `HaloMusicPlayer/<version> ( <repo URL> )`, and caches answers in `name_lookups` (migration 013) for 30 days, keyed by the folded name. Failures are not cached. `cargo test -p halo-backend -- --ignored musicbrainz_live` makes one real request.
 
 ---
 
@@ -222,7 +291,7 @@ Each entry: **symptom → cause → fix**.
 1. Fetch `window::scale_factor(main)`.
 2. `commands::mini::open_position_physical` clamps the saved physical position into the nearest monitor's work area (Win32 `MonitorFromPoint` + `GetMonitorInfoW`), and the result is divided by the scale.
 
-Saves multiply by the same scale and clamp again; a window dropped outside the work area is moved back, as the Tauri build did. `transparent: true` is set only on Linux (it lets GTK honour the 30 px height); on Windows a transparent wgpu surface can leave the window blank.
+Saves multiply by the same scale and clamp again; a window dropped outside the work area is moved back, as the Tauri build did. The mini size (`mini.w/h`) is **logical** and clamped to 280×30 … 480×600 on read and save; the Tauri build never saved one, so a missing value means the 280×30 strip. Layout breakpoints (`layout_for` in `mini.rs`) depend on the height only, so a resize through the strip/card boundary swaps the whole view. `transparent: true` is set only on Linux (it lets GTK honour the 30 px height); on Windows a transparent wgpu surface can leave the window blank.
 
 ---
 
@@ -333,6 +402,60 @@ Saves multiply by the same scale and clamp again; a window dropped outside the w
 **Cause.** iced's window compositor asks wgpu for `Backends::all()`. wgpu is built with its default features, so Linux initialises OpenGL / EGL next to Vulkan, and Windows initialises DX12, Vulkan and OpenGL. macOS only compiles Metal. (On Linux the Vulkan loader also loads every installed ICD, lavapipe + LLVM included; disabling it saved only ~4 MB, so it is left alone.)
 
 **Fix.** `prefer_one_gpu_backend` in [main.rs](../crates/halo-app/src/main.rs) sets `WGPU_BACKEND=vulkan` (Linux) / `dx12` (Windows) before any thread starts, unless already set. Linux, back to back: ~450 → ~375 ms, 211 → 187 MB. Windows: not measured yet. Without that backend iced falls back to tiny-skia by itself, as long as `ICED_BACKEND` is not forced (tested on Linux with `WGPU_BACKEND=dx12`). tiny-skia is lighter at rest (~68 MB, ~80 ms startup) but costs ~35 % of a core while covers fade at 1200×750, growing with window pixels. Users choose in Settings → Appearance → Renderer ([renderer.rs](../crates/halo-app/src/renderer.rs)): the pref is read from the database file before any thread starts (`ui::read_pref_early`) and sets `ICED_BACKEND=tiny-skia`; it applies at the next launch.
+
+---
+
+## Rounded main-window corners: transparent window + painted corners (Linux / macOS), DWM (Windows)
+
+**Symptom.** With Settings → Appearance → Window → Corners = Rounded, the window corners are black or square, or the window is blank on Windows.
+
+**Cause.** iced can't clip children to a rounded rectangle, and a transparent wgpu surface can leave a Windows window blank (same reason as the mini player). A rounded window must also be created transparent, so the choice (`ui.window.corners`) is read from the DB at the start of `main` (`chrome::apply_saved`) and only applies from the next launch.
+
+**Fix.** [crates/halo-app/src/chrome.rs](../crates/halo-app/src/chrome.rs): on Linux / macOS the window is `transparent`, the daemon style drops the theme background, the outer shell container is `theme::clear`, and only the two bars that touch the corners (title bar, now-playing bar) draw rounded corners (`Halo::corner_radius`, 12 px). It is 0 while maximised (`window::is_maximized` after every `Resized`) and in full-screen now playing. On Windows the window stays opaque and DWM rounds it (`platform::set_corner_rounding`, `DWMWA_WINDOW_CORNER_PREFERENCE`; Windows 11 only). Known: dialog scrims dim the transparent corners a little. The Windows and macOS paths are untested (no hardware).
+
+---
+
+## Audiobooks are hidden by `tracks.kind`: every music query must filter it
+
+**Symptom.** Audiobook files show up in the music library, search, Home shelves, stats or a smart playlist; or music vanishes after a change to the book rules.
+
+**Cause.** Books live in the same `tracks` table as music. `tracks.kind` is `'music'` or `'audiobook'`, set by `commands::audiobooks::reclassify` (genre Audiobook / Spoken Word, `.m4b`, the folders in `audiobooks.folders`; master switch `audiobooks.enabled`, off = all music). Nothing filters automatically.
+
+**Fix / rule.** Any new user-facing listing of songs, albums, artists, genres … must add `t.kind = 'music'` (`library::MUSIC`); junction joins use `AND x.track_id IN (SELECT id FROM tracks WHERE kind = 'music')`. Lookups by track id (player, lyrics, covers) stay unfiltered; the tag editor shows books too. `reclassify` runs after migration 016, every scan, `import_paths` and tag-editor save / undo — call it after any new code path that changes genres or adds files. The test `music_views_do_not_see_books` covers the main views.
+
+---
+
+## MP4 / M4A / M4B: rodio 0.20 panics, so `audio/mp4.rs` decodes them
+
+**Symptom.** Playing an `.m4a` / `.m4b` (or computing its waveform) panics with "Seek errors should not occur during initialization"; after the audio thread's panic nothing plays any more until restart.
+
+**Cause.** rodio 0.20 gives symphonia a media source whose `byte_len()` is `None`; symphonia's MP4 reader needs it to find the `moov` box (at the end of most files, e.g. everything ffmpeg writes without `faststart`) and returns `SeekError`, which rodio treats as `unreachable!`.
+
+**Fix.** [crates/halo-backend/src/audio/mp4.rs](../crates/halo-backend/src/audio/mp4.rs) is rodio's symphonia decoder trimmed to MP4 with a source that knows its length; `audio::open_decoder` picks it by sniffing `ftyp` and wraps every other decoder in `catch_unwind`. The test fixture `tests/data/tone-moov-at-end.m4a` has `moov` last. Re-check this when upgrading rodio (newer versions have `with_byte_len`).
+
+---
+
+## Playback speed: `SpeedSource` sits after the position counter
+
+**Symptom.** Progress, seeking or chapters drift at speeds other than 1x, or music gets a time-stretch artefact.
+
+**Cause / rule.** [crates/halo-backend/src/audio/stretch.rs](../crates/halo-backend/src/audio/stretch.rs) is WSOLA after `PositionSource`, so the sample counter keeps counting *file* time while the speaker gets the stretched audio — keep that order (decoder → resampler → position → speed → EQ). At speed 1.0 it is a bit-exact pass-through; the speed is set per file before loading (`audiobooks::apply_speed` at the three load sites in `commands/player.rs`): a book's saved speed, 1.0 for music. The position leads the heard audio by up to ~50 ms (lookahead).
+
+---
+
+## Rescan never deletes: missing songs are `kind = 'missing'`
+
+**Symptom.** A whole folder of songs vanishes after a rescan (drive not mounted), or deleted files linger in the library.
+
+**Rule.** [crates/halo-backend/src/scanner/reconcile.rs](../crates/halo-backend/src/scanner/reconcile.rs): after walking a folder the scan marks its songs whose file is gone `missing` (hidden by the same `kind = 'music'` filters as audiobooks, `missing_since` = epoch seconds) and restores `missing` songs whose path was found. **Nothing is marked** when the folder isn't a readable directory, when the walk hit unreadable places (`walker::walk_checked` → `clean = false`), or when the scan found no files although the folder had songs; a song is only marked if its file really doesn't exist (a switched-off extension must not hide songs) and never the playing one. Deleted for good after 30 days / "Clean up now", but never rows in the queue (queue positions must stay contiguous) or a playlist. `reclassify` leaves `missing` (and later `temp`) alone. `release_folder` (folder removed in Settings) hides its songs and clears `folder_id`, which also lets the folder row be deleted with foreign keys on.
+
+---
+
+## Played-from-outside songs are `kind = 'temp'` rows
+
+**Symptom.** Files opened with Halo / dropped with "Play now" show up in the library, or disappear while still in a playlist or the queue.
+
+**Rule.** [crates/halo-backend/src/scanner/temporary.rs](../crates/halo-backend/src/scanner/temporary.rs): `import_paths(app, paths, ImportMode::Temporary)` marks a newly imported file with no library folder `temp` (hidden by the `kind = 'music'` filters); `ImportMode::Library` ("Add to library") leaves it a normal song and promotes an existing temp row. `purge_temp` deletes temp rows not in `queue` / `playlist_tracks` and not playing — it runs at startup, after a scan, in `set_queue_and_play` / `clear_queue` and every ~5 min; never delete queue rows by hand (positions must stay contiguous). `reclassify` skips `temp`; Last.fm's `fetch_meta` accepts `music` and `temp`. `process_file` (a scan finding the file in a library folder) turns `temp` / `missing` into `music` and sets `folder_id`, keeping the row and its stats — so `import_paths` must not call it for files that already exist. Plays of temp songs are counted per folder in `folder_suggestions` (`stats::record_play` → `scanner/suggestions.rs`, migration 019) for the Home nudge: 3 plays in a session, 1 at launch, snooze 7 days, "never" per folder, never for a folder inside the library or one that isn't there (unmounted).
 
 ---
 

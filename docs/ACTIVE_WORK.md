@@ -1,93 +1,65 @@
 # Active Work
 
-What's in flight right now, what's queued next, what's paused. The roadmap with full feature specs lives in [plan/halo-future-features.md](plan/halo-future-features.md) — this file is the lighter, faster-moving tracker.
+The one place for what's planned, in flight and next. Keep entries short; when an item ships, move it to **Done** as a single line (details live in the commits and in [HAZARDS.md](HAZARDS.md) where they matter).
 
-Keep entries short. Link to the full spec rather than duplicating it.
-
----
-
-## In Progress
-
-- **iced port: hardware checks** — the port (Tauri v2 + React → native iced 0.14: `crates/halo-backend` + `crates/halo-app`, cargo-packager installers + `.rpm`) was merged into `main` in [PR #9](https://github.com/SaraVix1/HaloMusicPlayer/pull/9) and ships from v0.1.4. Linux targets Debian 12 + 13 (packages built on bookworm; Release install-tests the `.deb` on both, last passed in `v0.1.3-iced-port.16`). CI green on Debian 12 / 13 / Windows.
-  - Verified: MX KDE (Wayland) — the mini player hides the main window and stays on top (Halo runs under XWayland; `HALO_WAYLAND=1` opts out).
-  - To check, **before the first Release from `main` (v0.1.4, marked Latest)**: Windows 125 % (mini player opens and remembers its position, tray actions); tray actions on KDE and GNOME (with the AppIndicator extension; without it close-to-tray should minimize); `.deb` install on Debian; an `.rpm` (built in run #14, never installed).
-  - Open question: CI compiles on both Debian 12 and 13 — keep, or compile on 12 only plus a quick Debian 13 dependency-name check?
-  - Still unverified: media keys / file associations on Windows & macOS hardware; the macOS build; macOS "Open with" while running (no iced API yet).
-
-<!--
-Template:
-- **<feature name>** — short status note. Links: [spec](plan/halo-future-features.md#section), [PR or branch].
--->
+**Status (29 Nov 2026):** Halo is fully migrated to iced. Done so far: app icon, single instance, UI redesign, optimization. Latest release: **v0.1.5** (25 Nov).
 
 ---
 
-## Architecture — Cross-Platform Refactor
+## Pending
 
-Tracked separately from v1.1 features. Spec: [plan/halo-cross-platform-architecture.md](plan/halo-cross-platform-architecture.md).
+### 7. Audiobook mode
+Branch `feat/audiobooks`. Decisions: a book is the audiobook tracks of one album; detected by genre (Audiobook / Spoken Word), `.m4b`, or chosen folders; shown only in the audiobook view (hidden from music, search, stats, smart playlists, Last.fm); first version = resume, speed, chapters, bookmarks; the mini player's back / forward skip 15 s / 30 s while a book plays.
+- **Stage 1 — backend (done 6 Dec):** migration 016 (`tracks.kind`, progress, state, bookmarks), `commands/audiobooks.rs` (detection, `reclassify` after scans / imports / tag saves, settings, books, progress), music-only filters, `.m4b` in the scanned extensions.
+- **Stage 2 — UI (done 6 Dec):** Settings → Audiobooks (master switch, folders, skip back / forward seconds, rewind on resume), sidebar entry (only while the switch is on), books page with "Continue listening", book page with chapters and Mark as unplayed, audiobook player view (cover, seek, chapter ± , back / forward skip). "Resume" and chapter clicks already start from the saved position; nothing saves progress yet (Stage 3). Default speed setting comes with Stage 3.
+- **Stage 3 — playback (done 6 Dec):** progress saved every 5 s, on pause and when the file changes or ends; speed 0.5x–3x with pitch kept (own WSOLA time-stretch, `audio/stretch.rs`; per book, plus a default in Settings); chapters from an `.m4b`'s `chpl` marks or one per file, with previous / next chapter; bookmarks; the now-playing bar and the mini player show back / forward seconds while a book plays, and the bar's title opens the player view. Not done: QuickTime chapter *tracks* (some Audible-converted `.m4b`s) and MP3 `CHAP` frames; media keys / MPRIS next / previous still change file.
+- **Also fixed on the way:** every MP4 / M4A / M4B crashed rodio's decoder (it gives symphonia no byte length) and took the audio thread down; `audio/mp4.rs` is a trimmed copy of rodio's decoder that knows the length, and decoders that panic now become errors.
 
-- ~~**Phase A — Extract core**~~ — ✅ Complete. Cargo workspace; `halo-core` crate with pure queue/playback logic; 23 unit tests. No behavior change.
-- ~~**Phase B — Event-driven audio**~~ — ✅ Complete. `PositionSource` sample-clock replaces `Instant` drift. `AudioEvent` channel (`TrackFinished`, `NearEnd`) replaces `finished_flag`/`crossfading` atomics. `MediaInput` trait + `LocalFsInput`. Pre-existing bug fixed: play-stats now recorded on natural track end.
-- ~~**Phase C — Platform ports (desktop)**~~ — ✅ Complete. `NowPlayingController` trait + `RemoteCommand` in `halo-core`. `MediaControlsHandle` implements the trait. `handle_remote_command` replaces `handle_hotkey`. Desktop (Windows SMTC / macOS / Linux MPRIS) fully unified.
-- **Phase D — Android** — ⏳ Not started. `MediaStoreSource`, Android `MediaSession` integration, audio-focus/interruption handling, responsive frontend shell + capability gating, `sources` schema migration.
-- **Phase E — iOS** — ⏳ Not started. Document-picker source, `MPNowPlayingInfoCenter` + remote command center, background-audio mode.
+### 8. Windows digital signature
+- **Built (29 Nov), waiting on you:** the Release workflow signs the Windows installers through SignPath Foundation's free open-source certificate, but stays off until the `SIGNPATH_API_TOKEN` secret exists. Left to do, by hand: apply at signpath.org, set up the project, add the secret / variables, run a Release from `main`, then update the status line in [CODE_SIGNING_POLICY.md](../CODE_SIGNING_POLICY.md) — steps in [process/windows-signing.md](process/windows-signing.md).
+- macOS signing is skipped for now (the Apple Developer Program is paid).
 
----
-
-## Next Up (v1.1 — Tier 1)
-
-Pulled from [plan/halo-future-features.md](plan/halo-future-features.md). Mini player (§1.7) and command palette (§3.2) are already shipped and excluded here.
-
-**Recent polish (not in original spec):**
-- ~~Settings reorganization~~ — ✅ Categorized sidebar (General / Appearance / Playback / Equalizer / Library / Advanced). New: close-behavior (minimize-to-tray vs quit), resume-on-launch + watch-folders toggles, auto-scan-on-add. Generic `get_pref`/`set_pref` key/value store added. (Last.fm now lives under Advanced as an optional integration — the standalone Services tab was removed since it held nothing else.)
-- ~~Resume on launch~~ — ✅ Backend wired. The 250ms ticker persists current index / position / status to `app_state` (`player::persist_playback_progress`); at startup `player::resume_on_launch` reloads the saved track and seeks to position. Restores the prior play/pause state, defaulting to **paused** when the status is unknown (avoids surprise audio). Spec [§Tier 3 resume].
-- ~~Watch folders~~ — ✅ Backend wired. [crates/halo-backend/src/watcher.rs](../crates/halo-backend/src/watcher.rs): `notify` crate watches all managed folders recursively; Create/Remove/Modify events are coalesced through a 2s debounce, then trigger a full `run_scan` + `library-changed`. `watcher::reconfigure` is called on startup, on the `set_watch_folders` toggle, and on folder add/remove. Full rescan per change (debounced) — fine for small libraries; incremental scan is a future 50k+ improvement.
-- ~~Unified Playlists~~ — ✅ Manual + smart playlists now share one `/playlists` list page and one sidebar entry (smart badged ✨, built-ins locked; All/Manual/Smart filter; "New ▾" picks manual vs smart). Detail editors and DB tables stay separate; `/smart-playlists` list redirects to `/playlists`. Manual playlist detail gained a Shuffle button and native drag-to-reorder (replacing ↑↓ arrows).
-- ~~Follow system output device~~ — ✅ When the OS default playback device changes, the audio stream reopens on the new device and resumes the current track in place (`PlayerHandle::rebuild_output`).
-- ~~Mini player UX~~ — ✅ Controls visible only past album art on hover; timer labels draggable; expand button distinct background; padding removed.
-- ~~Mini player taskbar~~ — ✅ Mini window never appears in taskbar; main window taskbar entry follows visibility (hidden when X-closed or mini active, restored when main shown). Tray "Show Halo" hides mini player.
-- ~~Shuffle Previous~~ — ✅ In-memory history stack; Previous in shuffle returns actual last-played track. **Superseded (2026-10):** shuffle now uses a persisted Fisher-Yates `ShuffleOrder` — no repeats until every track has played, Previous retraces Next exactly, Repeat All reshuffles per pass, queue add/remove/jump keep the order in sync. History stack removed.
-- ~~Library tabbed view~~ — ✅ Single `/library` route with Artists / Album Artists / Composers / Genres / Years tabs. Tabs lazy-mount on first visit and stay mounted (CSS hide/show, not unmount). VirtualGrid virtualization across all list pages.
-- ~~All Songs play buttons~~ — ✅ Play All (sequential from first) and Shuffle Play (random start, shuffle mode on) buttons in All Songs header.
-- ~~Now-playing bar UI~~ — ✅ 2-line track info (Title · Album / Composer · Artist) with ResizeObserver-driven marquee; time labels moved above seek bar; wider track info section (w-80); improved mode button visibility with active indicator dot; rating moved before shuffle button.
-
-
-- ~~**Equalizer**~~ — ✅ Shipped. 10-band graphic EQ, built-in + user presets (active highlighted), per-device profiles, bypass. Added stereo expander (mid/side widening) and Dynamic EQ (level-adaptive blend). UI reworked: preset chips, dB scale, now-playing EQ shortcut. [Spec §1.1](plan/halo-future-features.md#11-equalizer). Note: per-band dynamic EQ remains a future enhancement.
-- ~~**Lyrics display**~~ — ✅ Shipped. Embedded tag + .lrc file detection, synced highlight with auto-scroll, plain fallback, manual edit. Toggle via Mic button in now-playing bar.
-- ~~**Metadata editor**~~ — ✅ Shipped. Full tag editor: title, artist, album artist, composer, genre, year, track/disc number + totals, comment, publisher, copyright, language. Album art pipeline: extract from file, load from URL, MusicBrainz online search, crop UI, resize to 750×750 + JPEG compress to ≤350 KB. Writes tags back to file (lofty) + updates DB/junction tables. Emits `library-changed` so all views refresh. Edit button (pencil icon) on track rows in All Songs.
-- ~~**Play count & ratings**~~ — ✅ Shipped. 5-star rating, play/skip counts, last played timestamp, reset stats in Settings.
-- ~~**Smart playlists**~~ — ✅ Shipped. Rule-based auto-playlists: text/number/date rules across title, artist, album, genre, composer, year, rating, play/skip count, duration, date added, last played; AND/OR match modes; sort + limit; injection-safe SQL compiler. 5 built-ins seeded by migration (Recently Added, Most Played, Top Rated, Never Played, Recently Played). Detail page auto-refreshes its track list on `library-changed`. [Spec §1.5](plan/halo-future-features.md#15-smart-playlists).
-- ~~**Sleep timer**~~ — ✅ Shipped. Countdown presets (5–60 min), end-of-song mode, 10s fade-out option, live countdown in now-playing bar.
-- ~~**Last.fm scrobbling**~~ — ✅ Shipped + reworked. Now-playing, offline queue with retry. Rework (2026-06-02): (1) **user-entered app key** — API key + shared secret entered in Settings → Advanced and persisted in `app_state` (`lastfm_set_credentials`); not hardcoded (was briefly a compiled-in constant, reverted on user request). Until both are set the panel shows the credentials form; (2) **two-option auth** — "Connect with browser" fetches a token then shows an **Authenticate** step with **Open in browser** + **Copy link** (clipboard via `navigator.clipboard`); auto-poll still finishes hands-free; (3) **correct scrobble threshold** — `halo_core::playback::should_scrobble` (50%-or-4min, min 30s) replaces lenient `is_played` for scrobble gating; (4) **Love/unlove** — `track.love`/`track.unlove` + `track.getInfo` loved-state, heart toggle in now-playing (shown only when connected); (5) panel is a self-contained `LastFmPanel` under Settings → Advanced; per-user session memory-only. [Spec §1.8](plan/halo-future-features.md#18-lastfm-scrobbling).
+### 9. Small UI tweaks
+- To be added here as they come up while using the UI.
+- **Done (6 Dec):** main window — Settings → Appearance → Window: square / rounded corners (next launch), button style (Automatic / Windows / macOS / Round / Soft / Coloured / Minimal), button side (Automatic = right, left on macOS; back / forward go opposite). Windows (DWM corners) and macOS not tested on hardware.
+- **Software renderer repaint glitch** (found 29 Nov): with Settings → Appearance → Renderer = Software, overlays with a text field (Ctrl+K search, tag editor dialogs) leave black / faded areas after typing — seen under the headless KWin test session; the GPU renderer is fine. Check on a real desktop; likely iced tiny-skia damage tracking with stacked layers + shadows.
 
 ---
 
-## Backlog
+## Open checks (from the iced port)
 
-Tracked at tier level — promote individual items to **Next Up** when v1.1 closes out.
-
-- **v1.2 — Library quality.** Duplicate finder, artwork fetcher, ReplayGain, CUE, visualizer, drag-drop, multi-select, casting. See [Tier 2](plan/halo-future-features.md#tier-2--highly-useful-v12).
-- **v1.3 — Power users.** Custom global hotkeys (media keys already shipped), recently added view, most played view, output format settings (WASAPI/ASIO/CoreAudio), playlist import/export. (Folder watcher ✅ shipped early — see Recent polish above.) See [Tier 3](plan/halo-future-features.md#tier-3--power-user-features-v13).
-- **v2.0 — Major expansion.** Podcasts, dynamic color theming, internet radio, Discord Rich Presence, backup/restore, statistics dashboard, album/artist bios, karaoke mode. See [Tier 4](plan/halo-future-features.md#tier-4--nice-to-have-v20).
-
----
-
-## Blocked / Paused
-
-_Nothing blocked._
-
-<!--
-Template:
-- **<feature name>** — blocked on <reason>. Action: <what unblocks it>.
--->
+- Windows 125 %: the mini player opens and remembers its position; tray actions.
+- Tray actions on KDE and GNOME (with the AppIndicator extension; without it, close-to-tray should minimize).
+- Installing an `.rpm` (built, never installed).
+- Media keys and file associations on Windows and macOS hardware; the macOS build in general; macOS "Open with" while running (no iced API yet).
+- Open question: CI compiles on both Debian 12 and 13 — keep, or compile on 12 only plus a quick Debian 13 dependency-name check?
 
 ---
 
-## Cross-cutting tracks
+## Future
 
-Not features per se, but threads that need attention as v1.1 grows. From [plan/halo-future-features.md](plan/halo-future-features.md#cross-cutting-concerns-to-address-with-these-features):
+- **TUI front end** (Ratatui) sharing the core logic, for all Linux distros.
+- **Android** version.
+- Ideas carried over from the old roadmap, not scheduled:
+  - Library: duplicate finder; missing-artwork fetcher; CUE sheets; multi-select with batch actions; playlist import/export (M3U / M3U8 / PLS / XSPF).
+  - Sound: ReplayGain / loudness normalization; output settings (bit depth, sample rate, WASAPI exclusive, ASIO); visualizer.
+  - Integrations: customizable global hotkeys; Discord Rich Presence; casting (Chromecast / DLNA / AirPlay); internet radio; podcasts.
+  - Other: backup & restore; statistics dashboard; artist / album bios; per-band dynamic EQ.
+  - Cross-cutting: large libraries (50k+ tracks, incremental rescans); i18n; accessibility (keyboard navigation, screen readers).
 
-- DB migrations for ratings / play counts / smart-playlist rules / scrobble queue
-- ~~Settings page reorganization (tabs/sections) as the list grows~~ — ✅ Done (categorized sidebar)
-- Large-library performance (50k+ tracks)
-- i18n decision point (commit early or punt to v2)
-- Accessibility pass (ARIA, keyboard nav, screen readers)
+---
+
+## Done
+
+- **iced port** — Tauri v2 + React → native iced 0.14 (`halo-backend` + `halo-app`, cargo-packager installers + `.rpm`), merged in [PR #9](https://github.com/SaraVix1/HaloMusicPlayer/pull/9), shipping since v0.1.4.
+- **Architecture A–C** — `halo-core` extraction, event-driven audio (sample-clock position, `AudioEvent`s), unified OS media controls (SMTC / MPRIS / macOS).
+- **Features** — equalizer (presets, per-device profiles, stereo expander, dynamic EQ); lyrics (synced LRC + embedded); metadata editor (single track, album-art pipeline); ratings and play / skip stats; smart playlists; sleep timer; mini player; Last.fm scrobbling, now playing and love; command palette; queue panel; drag-and-drop; Home, Recently Played and Most Played views; accent colour from album art; resume on launch; folder watcher; follow the OS output device; persisted Fisher–Yates shuffle.
+- **10. Mini player redesign** (29 Nov) — free drag-resize (280×30 … 480×600, size remembered); three layouts by height — Strip (the old bar), Card (cover, title, transport, seek) and Full (big cover, seek, shuffle / repeat), volume as the old 6 px left-edge bar (Strip, Card) or a speaker + slider (Full); still one window; tray left-click toggles main ⇄ mini.
+- **11. Library cleanup** (6 Dec, branch `feat/library-cleanup`) — (1) a rescan hides songs whose file is gone (`kind = 'missing'`, back with their stats if the file returns, deleted after 30 days or via Settings → Library → Clean up now, never from the queue / a playlist; nothing is hidden from an unreadable, partly unreadable or suddenly empty folder or the playing song); (2) files played from outside the library (Open with, drop → Play now / Add to queue) are temporary `temp` rows, deleted when unqueued and out of playlists, promoted in place when their folder is scanned or on "Add to library"; (3) the "Add this folder to your library?" note on Home after 3 plays from one outside folder (1 at the next launch): Add folder / Not now (7 days) / Never for this folder. Details in [HAZARDS.md](HAZARDS.md).
+- **6. Album art optimization** (29 Nov) — new covers ≤ 750 px under 500 KB; a slow background job shrinks existing covers over 500 KB in music files and Halo's cache (type / position kept, originals kept 30 days with Restore, skips the playing song, waits for scans / saves); an 800 px display copy for the full-screen player; setting + status in Settings → Library. Your library: 357 songs, ~230 MB to save.
+- **5. Composer images** (29 Nov) — photos fetched in the background when a composer is shown (MusicBrainz → Wikidata → Deezer, ≤ 1 MusicBrainz request/s, cached), on composer cards, composer pages and album pages; Change image (suggestions / file / remove); setting in Settings → Library.
+- **4. Album detail page** (29 Nov) — the album header shows its composers (prominent, clickable) and album artists (small, muted; hidden when none or the same as the composers).
+- **3. Full metadata editor** (29 Nov) — a Tag editor page (sidebar, or Edit Tags… on songs / albums / artists; replaces the single-song dialog) with cover art for one song or one album, a read-only song info view (ⓘ on rows, right-click, now-playing cover): browse by any field, multi-select, bulk edit with preview and undo, name suggestions (library + MusicBrainz) and merging, extra fields (lyricist, BPM, mood, ISRC, sort names, …), find & replace, tags ⇄ file names. Branch `feat/metadata-window`.
+- **2. Last.fm rework** (29 Nov) — browser-only sign-in with Halo's own app key (compiled in from repo secrets), login saved until Log out.
+- **1. Repo housekeeping** (29 Nov) — one roadmap (this file; the old `docs/plan/` specs removed), README screenshots, open-source credits with licenses.
+- **Recent** — app icon, single instance + "Open with Halo", UI redesign, startup / memory optimization, renderer choice (GPU / Software).

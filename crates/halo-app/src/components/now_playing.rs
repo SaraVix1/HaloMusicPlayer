@@ -55,7 +55,7 @@ pub enum Msg {
 }
 
 fn lastfm_status(b: Backend, track_id: i64) -> (bool, Option<bool>) {
-    let status = commands::lastfm::lastfm_get_status(b.clone(), b.state::<LastFmState>());
+    let status = commands::lastfm::lastfm_get_status(b.state::<LastFmState>());
     if !status.connected {
         return (false, None);
     }
@@ -84,6 +84,21 @@ pub fn on_track(app: &mut Halo, track_id: Option<i64>) -> Task<Message> {
             move |(c, l)| Message::NowPlaying(Msg::LastFm(id, c, l)),
         ),
     ])
+}
+
+/// Re-check the Last.fm connection (and loved state) for the current track,
+/// e.g. after connecting or logging out in Settings.
+pub fn refresh_lastfm(app: &mut Halo) -> Task<Message> {
+    let Some(id) = current_id(app) else {
+        app.now_playing.lfm_connected = false;
+        app.now_playing.loved = None;
+        return Task::none();
+    };
+    bg(
+        &app.backend,
+        move |b| lastfm_status(b, id),
+        move |(c, l)| Message::NowPlaying(Msg::LastFm(id, c, l)),
+    )
 }
 
 fn current_id(app: &Halo) -> Option<i64> {
@@ -275,9 +290,35 @@ pub fn view(app: &Halo) -> Element<'_, Message> {
         .padding(0)
         .style(theme::btn_bare)
         .on_press_maybe(has_track.then(crate::components::fullscreen::open_message));
+    // Right-click: the same menu as a song row, for the current song.
+    // No tooltip while a right-click menu is open (it would cover the menu).
+    let cover: Element<'_, Message> = if crate::components::context_menu::is_open(app) {
+        cover.into()
+    } else {
+        tip(cover, "Full-screen player", Position::Top)
+    };
+    let cover: Element<'_, Message> = match track {
+        Some(t) => iced::widget::mouse_area(cover)
+            .on_right_press(crate::components::context_menu::opener(crate::components::context_menu::Target::Track {
+                id: t.track_id,
+                album: t.album_name.clone(),
+                artists: t.artists.clone(),
+                playlist: None,
+            }))
+            .into(),
+        None => cover,
+    };
+    let texts: Element<'_, Message> = match track.and_then(|t| t.book_key.clone()) {
+        // An audiobook: the title opens its player view.
+        Some(key) => iced::widget::mouse_area(column![line1, line2].spacing(2).width(Length::Fill))
+            .on_press(Message::Navigate(crate::route::Route::AudiobookPlayer(key)))
+            .interaction(iced::mouse::Interaction::Pointer)
+            .into(),
+        None => column![line1, line2].spacing(2).width(Length::Fill).into(),
+    };
     let info = row![
-        tip(cover, "Full-screen player", Position::Top),
-        column![line1, line2].spacing(2).width(Length::Fill),
+        cover,
+        texts,
     ]
     .spacing(12)
     .align_y(Alignment::Center)
@@ -337,6 +378,32 @@ pub fn view(app: &Halo) -> Element<'_, Message> {
         .style(theme::btn_play)
         .on_press_maybe(play_enabled.then_some(Message::Player(PlayerCmd::TogglePlay)));
 
+    // An audiobook: back / forward skip seconds instead of changing files.
+    let (back_btn, forward_btn): (Element<'_, Message>, Element<'_, Message>) = if track.is_some_and(|t| t.book_key.is_some()) {
+        let ab = &app.pages.audiobooks;
+        let step = |ic: Icon, secs: i64, forward: bool, label: String| {
+            tip(
+                button(
+                    row![icon(ic, 15.0), text(secs.to_string()).size(theme::SMALL)].spacing(2).align_y(Alignment::Center),
+                )
+                .padding(Padding::from([0.0, 4.0]))
+                .style(theme::btn_icon)
+                .on_press(crate::pages::audiobooks::am(crate::pages::audiobooks::AMsg::Skip(forward))),
+                label,
+                Position::Top,
+            )
+        };
+        (
+            step(Icon::RotateCcw, ab.skip_back_s(), false, format!("Back {} s", ab.skip_back_s())),
+            step(Icon::RotateCw, ab.skip_forward_s(), true, format!("Forward {} s", ab.skip_forward_s())),
+        )
+    } else {
+        (
+            tip(skip(Icon::SkipBack, PlayerCmd::Previous), "Previous (Ctrl+←)", Position::Top),
+            tip(skip(Icon::SkipForward, PlayerCmd::Next), "Next (Ctrl+→)", Position::Top),
+        )
+    };
+
     let repeat_label = match p.repeat {
         RepeatMode::Off => "Repeat off",
         RepeatMode::All => "Repeat all",
@@ -349,9 +416,9 @@ pub fn view(app: &Halo) -> Element<'_, Message> {
             "Shuffle",
             Message::Player(PlayerCmd::SetShuffle(!p.shuffle))
         ),
-        tip(skip(Icon::SkipBack, PlayerCmd::Previous), "Previous (Ctrl+←)", Position::Top),
+        back_btn,
         tip(play, if is_playing { "Pause (Space)" } else { "Play (Space)" }, Position::Top),
-        tip(skip(Icon::SkipForward, PlayerCmd::Next), "Next (Ctrl+→)", Position::Top),
+        forward_btn,
         mode_btn(
             if p.repeat == RepeatMode::One { Icon::Repeat1 } else { Icon::Repeat },
             p.repeat != RepeatMode::Off,
@@ -459,7 +526,17 @@ pub fn view(app: &Halo) -> Element<'_, Message> {
         .spacing(2)
         .padding(Padding::from([4.0, 16.0]).bottom(8.0));
 
-    container(bar).width(Length::Fill).style(theme::frame).into()
+    let r = app.corner_radius();
+    container(bar)
+        .width(Length::Fill)
+        .style(move |th| {
+            let mut s = theme::frame(th);
+            if r > 0.0 {
+                s.border.radius = iced::border::Radius { top_left: 0.0, top_right: 0.0, bottom_right: r, bottom_left: r };
+            }
+            s
+        })
+        .into()
 }
 
 fn sleep_timer(app: &Halo) -> Element<'_, Message> {

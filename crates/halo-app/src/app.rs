@@ -10,7 +10,7 @@ use iced::keyboard::{self, key, Key, Modifiers};
 use iced::widget::{column, container, mouse_area, row, stack};
 use iced::{event, mouse, window, Element, Length, Point, Size, Subscription, Task, Theme};
 
-use crate::components::{context_menu, drop, fullscreen, lyrics, mini, now_playing, palette, sidebar, title_bar, queue_panel};
+use crate::components::{context_menu, drop, fullscreen, lyrics, mini, now_playing, palette, sidebar, tag_editor, title_bar, queue_panel};
 use crate::pages;
 use crate::route::{History, Route};
 use crate::theme;
@@ -58,9 +58,9 @@ pub enum Message {
     /// Cover thumbnails finished: redraw to show them (`thumbs`).
     ThumbsReady,
     Error(String),
-    /// Several messages handled in order.
-    Batch(Vec<Message>),
     Backend(BackendEvent),
+    /// Every saved composer photo (startup).
+    ComposerImages(std::collections::HashMap<String, Option<String>>),
 
     // Navigation
     Navigate(Route),
@@ -78,6 +78,7 @@ pub enum Message {
     ResizeWindow(window::Id, window::Direction),
     Minimize,
     ToggleMaximize,
+    MainMaximized(bool),
     CloseMain,
     OpenMini,
 
@@ -97,6 +98,7 @@ pub enum Message {
     Mini(mini::Msg),
     Lyrics(lyrics::Msg),
     Palette(palette::Msg),
+    TagEditor(tag_editor::Msg),
     Page(pages::Msg),
 }
 
@@ -114,7 +116,6 @@ pub enum PlayerCmd {
     PlayQueueIndex(i64),
     PlayTracks(Vec<i64>, i64),
     ShufflePlay(Vec<i64>),
-    AddToQueue(i64),
 }
 
 pub struct Halo {
@@ -129,6 +130,9 @@ pub struct Halo {
     pub accent_from_art: bool,
     /// Settings → Appearance → Renderer (saved; applies at next launch).
     pub renderer: crate::renderer::Renderer,
+    /// Window corners / buttons (Settings → Appearance → Window).
+    pub chrome: crate::chrome::Chrome,
+    pub main_maximized: bool,
     /// Cover cross-fade and accent glide on song change.
     pub fades: crate::fade::Fades,
     pub system_mode: iced::theme::Mode,
@@ -144,6 +148,9 @@ pub struct Halo {
     pub context: context_menu::State,
     pub drop: drop::State,
     pub palette: palette::State,
+    pub tag_editor: tag_editor::State,
+    /// Composer photos by folded name (`None`: none found / removed).
+    pub composer_images: std::collections::HashMap<String, Option<String>>,
     pub pages: pages::Pages,
     media_started: bool,
 }
@@ -171,6 +178,8 @@ pub fn main_window_settings() -> window::Settings {
         size: Size::new(1200.0, 750.0),
         min_size: Some(Size::new(900.0, 600.0)),
         decorations: false,
+        // Painted rounded corners need a see-through window (Windows rounds via DWM).
+        transparent: crate::chrome::paints_corners(),
         visible: true,
         exit_on_close_request: false,
         icon: crate::app_icon(),
@@ -213,6 +222,10 @@ impl Halo {
             renderer: crate::renderer::Renderer::from_pref(
                 commands::ui::get_pref(crate::renderer::PREF.into(), backend.db()).ok().flatten().as_deref(),
             ),
+            chrome: crate::chrome::Chrome::from_prefs(|k| {
+                commands::ui::get_pref(k.into(), backend.db()).ok().flatten()
+            }),
+            main_maximized: false,
             system_mode: iced::theme::Mode::Dark,
             player,
             history: History::default(),
@@ -224,8 +237,14 @@ impl Halo {
             context: context_menu::State::default(),
             drop: drop::State::default(),
             palette: palette::State::default(),
+            tag_editor: tag_editor::State::default(),
+            composer_images: Default::default(),
             pages: pages::Pages {
                 library: pages::library::LibraryState::new(&backend),
+                audiobooks: pages::audiobooks::AbState {
+                    settings: pages::audiobooks::load_settings(&backend),
+                    ..Default::default()
+                },
                 ..Default::default()
             },
             media_started: false,
@@ -238,10 +257,37 @@ impl Halo {
             Task::batch([
                 open.map(Message::WindowOpened),
                 iced::system::theme().map(Message::SystemTheme),
+                bg(&backend, |b| commands::composer_images::all(b.db()).unwrap_or_default(), Message::ComposerImages),
+                // The cover optimiser starts itself a minute later, slowly.
+                fire(&backend, |b| {
+                    commands::cover_optimizer::start(&b);
+                    Ok(())
+                }),
                 track_task,
                 page_task,
             ]),
         )
+    }
+
+    /// The saved photo of a composer, if any.
+    pub fn composer_image(&self, name: &str) -> Option<&str> {
+        self.composer_images.get(&commands::tag_editor::name_key(name)).and_then(|p| p.as_deref())
+    }
+
+    /// Fetch photos for these composers in the background (skips known ones
+    /// and does nothing with the setting off).
+    pub fn want_composer_images(&self, names: Vec<String>) -> Task<Message> {
+        let missing: Vec<String> = names
+            .into_iter()
+            .filter(|n| !self.composer_images.contains_key(&commands::tag_editor::name_key(n)))
+            .collect();
+        if missing.is_empty() {
+            return Task::none();
+        }
+        fire(&self.backend, move |b| {
+            commands::composer_images::request(&b, missing);
+            Ok(())
+        })
     }
 
     pub fn route(&self) -> &Route {
@@ -270,6 +316,16 @@ impl Halo {
         theme::set_dark(dark);
     }
 
+    /// Radius of the main window's painted corners: only when this run started
+    /// with rounded corners, and not while maximised or in full-screen now playing.
+    pub fn corner_radius(&self) -> f32 {
+        if crate::chrome::paints_corners() && !self.main_maximized && !self.fullscreen.open {
+            crate::chrome::RADIUS
+        } else {
+            0.0
+        }
+    }
+
     pub fn theme(&self, _id: window::Id) -> Theme {
         theme::iced_theme()
     }
@@ -292,6 +348,9 @@ impl Halo {
             lyrics::on_track(self, id),
             fullscreen::on_track(self),
             self.refresh_accent(),
+            // A book's chapter list shows per-file progress: refresh it when the file changes.
+            crate::pages::audiobooks::on_track_changed(self),
+            crate::pages::home::on_track_changed(self),
         ])
     }
 
@@ -334,10 +393,11 @@ impl Halo {
                 eprintln!("error: {e}");
                 Task::none()
             }
-            Message::Batch(msgs) => {
-                Task::batch(msgs.into_iter().map(|m| self.update(m)).collect::<Vec<_>>())
-            }
             Message::Backend(ev) => self.on_backend_event(ev),
+            Message::ComposerImages(map) => {
+                self.composer_images = map;
+                Task::none()
+            }
 
             Message::Navigate(route) => {
                 let prev = self.route().clone();
@@ -419,6 +479,10 @@ impl Halo {
             Message::DragWindow(id) => window::drag(id),
             Message::ResizeWindow(id, dir) => window::drag_resize(id, dir),
             Message::Minimize => self.main_id.map(|id| window::minimize(id, true)).unwrap_or_else(Task::none),
+            Message::MainMaximized(m) => {
+                self.main_maximized = m;
+                Task::none()
+            }
             Message::ToggleMaximize => self.main_id.map(window::toggle_maximize).unwrap_or_else(Task::none),
             Message::CloseMain => match self.main_id {
                 Some(id) => self.update(Message::CloseRequested(id)),
@@ -438,6 +502,10 @@ impl Halo {
                 TrayAction::Previous => self.update(Message::Player(PlayerCmd::Previous)),
                 TrayAction::Show => self.show_main(),
                 TrayAction::Mini => self.open_mini(),
+                TrayAction::Toggle => match tray::toggle_target(self.main_visible, self.mini_id.is_some()) {
+                    tray::Surface::Main => self.show_main(),
+                    tray::Surface::Mini => self.open_mini(),
+                },
                 TrayAction::Quit => iced::exit(),
             },
 
@@ -450,6 +518,7 @@ impl Halo {
             Message::Mini(m) => mini::update(self, m),
             Message::Lyrics(m) => lyrics::update(self, m),
             Message::Palette(m) => palette::update(self, m),
+            Message::TagEditor(m) => tag_editor::update(self, m),
             Message::Page(m) => pages::update(self, m),
         }
     }
@@ -496,6 +565,14 @@ impl Halo {
             BackendEvent::EqStateChanged(cfg) => pages::on_eq_changed(self, cfg),
             BackendEvent::SleepTimer(info) => {
                 self.player.sleep_timer = info;
+                Task::none()
+            }
+            BackendEvent::CoversOptimised => match self.route() {
+                Route::Settings(Some(crate::route::SettingsTab::Library)) => pages::settings::library::cover_status(self),
+                _ => Task::none(),
+            },
+            BackendEvent::ComposerImage { name, path } => {
+                self.composer_images.insert(commands::tag_editor::name_key(&name), path);
                 Task::none()
             }
             BackendEvent::RatingChanged { track_id, rating } => {
@@ -561,7 +638,6 @@ impl Halo {
                 let start = random_index(ids.len());
                 p::set_queue_and_play(b, ids, start as i64)
             }),
-            PlayerCmd::AddToQueue(id) => fire(b, move |b| p::add_to_queue(b, id)),
         }
     }
 
@@ -637,9 +713,11 @@ impl Halo {
         match ev {
             window::Event::Resized(size) if Some(id) == self.main_id => {
                 self.main_size = size;
-                Task::none()
+                // A maximised window is square: no corners to round.
+                window::is_maximized(id).map(Message::MainMaximized)
             }
             window::Event::Moved(pos) if Some(id) == self.mini_id => mini::on_moved(self, pos),
+            window::Event::Resized(size) if Some(id) == self.mini_id => mini::on_resized(self, size),
             window::Event::Closed if Some(id) == self.mini_id => {
                 self.mini_id = None;
                 Task::none()
@@ -759,7 +837,8 @@ impl Halo {
             .width(Length::Fill)
             .height(Length::Fill);
 
-        let mut layers = stack![container(shell).style(theme::page)]
+        let shell_style = if self.corner_radius() > 0.0 { theme::clear } else { theme::page };
+        let mut layers = stack![container(shell).style(shell_style)]
             .width(Length::Fill)
             .height(Length::Fill);
         if let Some(overlay) = pages::overlay(self) {
@@ -822,6 +901,9 @@ impl Halo {
         if let Some(s) = fullscreen::subscription(self) {
             subs.push(s);
         }
+        if let Some(s) = tag_editor::subscription(self) {
+            subs.push(s);
+        }
         Subscription::batch(subs)
     }
 }
@@ -839,8 +921,12 @@ pub fn random_index(len: usize) -> usize {
 /// Invisible 6px edges/corners on the undecorated main window that start an
 /// OS resize drag (Tauri's undecorated windows were resizable too).
 fn resize_handles<'a>(id: window::Id) -> Element<'a, Message> {
+    edge_handles(id, theme::RESIZE_EDGE)
+}
+
+/// Invisible `e`-px edges / corners that start an OS resize drag.
+pub(crate) fn edge_handles<'a>(id: window::Id, e: f32) -> Element<'a, Message> {
     use window::Direction as D;
-    const E: f32 = 6.0;
     let edge = |dir: D, w: Length, h: Length, cursor: mouse::Interaction| -> Element<'a, Message> {
         mouse_area(container(iced::widget::space()).width(w).height(h))
             .on_press(Message::ResizeWindow(id, dir))
@@ -849,17 +935,17 @@ fn resize_handles<'a>(id: window::Id) -> Element<'a, Message> {
     };
     use iced::widget::{space, Column, Row};
     let top = Row::new()
-        .push(edge(D::NorthWest, Length::Fixed(E), Length::Fixed(E), mouse::Interaction::ResizingDiagonallyDown))
-        .push(edge(D::North, Length::Fill, Length::Fixed(E), mouse::Interaction::ResizingVertically))
-        .push(edge(D::NorthEast, Length::Fixed(E), Length::Fixed(E), mouse::Interaction::ResizingDiagonallyUp));
+        .push(edge(D::NorthWest, Length::Fixed(e), Length::Fixed(e), mouse::Interaction::ResizingDiagonallyDown))
+        .push(edge(D::North, Length::Fill, Length::Fixed(e), mouse::Interaction::ResizingVertically))
+        .push(edge(D::NorthEast, Length::Fixed(e), Length::Fixed(e), mouse::Interaction::ResizingDiagonallyUp));
     let bottom = Row::new()
-        .push(edge(D::SouthWest, Length::Fixed(E), Length::Fixed(E), mouse::Interaction::ResizingDiagonallyUp))
-        .push(edge(D::South, Length::Fill, Length::Fixed(E), mouse::Interaction::ResizingVertically))
-        .push(edge(D::SouthEast, Length::Fixed(E), Length::Fixed(E), mouse::Interaction::ResizingDiagonallyDown));
+        .push(edge(D::SouthWest, Length::Fixed(e), Length::Fixed(e), mouse::Interaction::ResizingDiagonallyUp))
+        .push(edge(D::South, Length::Fill, Length::Fixed(e), mouse::Interaction::ResizingVertically))
+        .push(edge(D::SouthEast, Length::Fixed(e), Length::Fixed(e), mouse::Interaction::ResizingDiagonallyDown));
     let middle = Row::new()
-        .push(edge(D::West, Length::Fixed(E), Length::Fill, mouse::Interaction::ResizingHorizontally))
+        .push(edge(D::West, Length::Fixed(e), Length::Fill, mouse::Interaction::ResizingHorizontally))
         .push(space().width(Length::Fill))
-        .push(edge(D::East, Length::Fixed(E), Length::Fill, mouse::Interaction::ResizingHorizontally))
+        .push(edge(D::East, Length::Fixed(e), Length::Fill, mouse::Interaction::ResizingHorizontally))
         .height(Length::Fill);
     Column::new()
         .push(top)
@@ -905,11 +991,14 @@ fn _unused(_: Point, _: Duration) {}
 fn exe_icon(id: window::Id) -> Task<Message> {
     #[cfg(windows)]
     {
-        window::run(id, |w| {
+        let round = crate::chrome::corners_at_launch() == crate::chrome::Corners::Rounded;
+        window::run(id, move |w| {
             // `window_handle()` comes with iced's `Window` trait.
             use raw_window_handle::RawWindowHandle;
             if let Ok(RawWindowHandle::Win32(h)) = w.window_handle().map(|h| h.as_raw()) {
-                halo_backend::platform::set_window_icon_from_exe(h.hwnd.get() as *mut std::ffi::c_void);
+                let hwnd = h.hwnd.get() as *mut std::ffi::c_void;
+                halo_backend::platform::set_window_icon_from_exe(hwnd);
+                halo_backend::platform::set_corner_rounding(hwnd, round);
             }
         })
         .discard()

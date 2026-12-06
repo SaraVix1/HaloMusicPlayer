@@ -5,9 +5,7 @@
 //! and cached as a `BLOB` on the `tracks` row, so the cost is paid once per
 //! track (lazily, on first play — see `commands::player::get_waveform`).
 
-use rodio::{Decoder, Source};
-use std::fs::File;
-use std::io::BufReader;
+use rodio::Source;
 use std::path::Path;
 
 /// Number of buckets (bars) in the rendered waveform. 200 is plenty of detail
@@ -22,9 +20,7 @@ pub const DEFAULT_BUCKETS: usize = 200;
 /// ~1.5s window almost every peak hits near full scale). The array is then
 /// normalized against the loudest bucket so quiet tracks still fill the bar.
 pub fn extract_peaks(path: &Path, buckets: usize) -> Result<Vec<u8>, String> {
-    let file = File::open(path).map_err(|e| format!("open: {e}"))?;
-    let decoder =
-        Decoder::new(BufReader::new(file)).map_err(|e| format!("decode: {e}"))?;
+    let decoder = crate::audio::open_decoder(crate::audio::local_input::LocalFsInput::open(path)?)?;
 
     let channels = decoder.channels().max(1) as usize;
 

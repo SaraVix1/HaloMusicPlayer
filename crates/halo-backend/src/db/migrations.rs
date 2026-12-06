@@ -60,5 +60,50 @@ pub fn run(conn: &Connection) -> Result<()> {
         conn.execute_batch("PRAGMA user_version = 11;")?;
     }
 
+    if version < 12 {
+        conn.execute_batch(include_str!("../../migrations/012_tag_edit_history.sql"))?;
+        conn.execute_batch("PRAGMA user_version = 12;")?;
+    }
+
+    if version < 13 {
+        conn.execute_batch(include_str!("../../migrations/013_name_lookups.sql"))?;
+        conn.execute_batch("PRAGMA user_version = 13;")?;
+    }
+
+    if version < 14 {
+        conn.execute_batch(include_str!("../../migrations/014_composer_images.sql"))?;
+        conn.execute_batch("PRAGMA user_version = 14;")?;
+    }
+
+    if version < 15 {
+        conn.execute_batch(include_str!("../../migrations/015_cover_optimizer.sql"))?;
+        conn.execute_batch("PRAGMA user_version = 15;")?;
+    }
+
+    if version < 16 {
+        conn.execute_batch(include_str!("../../migrations/016_audiobooks.sql"))?;
+        conn.execute_batch("PRAGMA user_version = 16;")?;
+        // Existing libraries: sort the audiobooks out right away.
+        let _ = crate::commands::audiobooks::reclassify(conn);
+    }
+
+    if version < 17 {
+        conn.execute_batch(include_str!("../../migrations/017_missing_songs.sql"))?;
+        conn.execute_batch("PRAGMA user_version = 17;")?;
+    }
+
+    if version < 18 {
+        // Loose songs added by opening / dropping files (no library folder) become temporary.
+        let _ = crate::scanner::temporary::convert_loose_songs(conn);
+        conn.execute_batch("PRAGMA user_version = 18;")?;
+    }
+
+    if version < 19 {
+        conn.execute_batch(include_str!("../../migrations/019_folder_suggestions.sql"))?;
+        // The songs just made temporary count towards the nudge for their folder.
+        let _ = crate::scanner::suggestions::seed_from_temp(conn);
+        conn.execute_batch("PRAGMA user_version = 19;")?;
+    }
+
     Ok(())
 }
