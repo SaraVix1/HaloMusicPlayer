@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 
-use halo_backend::commands::audiobooks::{self, Book, Progress, Settings};
+use halo_backend::commands::audiobooks::{self, Book, Bookmark, Chapter, Progress, Settings};
 use halo_backend::commands::library::Track;
 use iced::widget::{button, center, column, container, row, slider, text, Space};
 use iced::{Alignment, Element, Length, Padding, Task};
@@ -50,6 +50,20 @@ pub struct Detail {
     pub error: Option<String>,
     pub tracks: Vec<Track>,
     pub progress: HashMap<i64, Progress>,
+    /// Chapters in play order (the chapter marks of an `.m4b`, else one per file).
+    pub chapters: Vec<Chapter>,
+    pub bookmarks: Vec<Bookmark>,
+    pub speed: f32,
+}
+
+/// What a book's page needs, loaded in one go.
+#[derive(Debug, Clone)]
+pub struct DetailData {
+    pub tracks: Vec<Track>,
+    pub progress: HashMap<i64, Progress>,
+    pub chapters: Vec<Chapter>,
+    pub bookmarks: Vec<Bookmark>,
+    pub speed: f32,
 }
 
 impl AbState {
@@ -69,7 +83,7 @@ impl AbState {
 #[derive(Debug, Clone)]
 pub enum AMsg {
     BooksLoaded(Result<Vec<Book>, String>),
-    DetailLoaded(String, Result<(Vec<Track>, HashMap<i64, Progress>), String>),
+    DetailLoaded(String, Result<DetailData, String>),
     /// Play a book from where you stopped (or from this file) and open the player.
     Play(String, Option<i64>),
     Played(Result<(), String>),
@@ -80,6 +94,16 @@ pub enum AMsg {
     Commit,
     /// Back (false) / forward (true) by the configured seconds.
     Skip(bool),
+    /// Play a book at a place: (book, file, position in ms) — chapters and bookmarks.
+    PlayAt(String, i64, i64),
+    PrevChapter,
+    NextChapter,
+    SetSpeed(String, f32),
+    SpeedSet(Result<f32, String>),
+    AddBookmark(String),
+    DeleteBookmark(String, i64),
+    /// A bookmark was added / removed: reload the book's data.
+    BookmarksChanged(String, Result<(), String>),
 }
 
 pub fn am(m: AMsg) -> Message {
@@ -104,7 +128,16 @@ pub fn load_books(app: &mut Halo) -> Task<Message> {
 pub fn load_detail(app: &mut Halo, key: &str) -> Task<Message> {
     let st = &mut app.pages.audiobooks;
     if st.detail.as_ref().map(|d| d.key.as_str()) != Some(key) {
-        st.detail = Some(Detail { key: key.to_string(), loading: true, error: None, tracks: vec![], progress: HashMap::new() });
+        st.detail = Some(Detail {
+            key: key.to_string(),
+            loading: true,
+            error: None,
+            tracks: vec![],
+            progress: HashMap::new(),
+            chapters: vec![],
+            bookmarks: vec![],
+            speed: audiobooks::DEFAULT_SPEED,
+        });
     }
     let k = key.to_string();
     bg(
@@ -112,13 +145,26 @@ pub fn load_detail(app: &mut Halo, key: &str) -> Task<Message> {
         {
             let k = k.clone();
             move |b| {
-                let tracks = audiobooks::get_book_tracks(k.clone(), b.db())?;
-                let progress = audiobooks::get_book_progress(k, b.db())?;
-                Ok((tracks, progress))
+                let db = b.db();
+                Ok(DetailData {
+                    tracks: audiobooks::get_book_tracks(k.clone(), db)?,
+                    progress: audiobooks::get_book_progress(k.clone(), db)?,
+                    chapters: audiobooks::get_book_chapters(k.clone(), db)?,
+                    bookmarks: audiobooks::get_bookmarks(k.clone(), db)?,
+                    speed: audiobooks::get_book_speed(k, db)?,
+                })
             }
         },
         move |r| am(AMsg::DetailLoaded(k.clone(), r)),
     )
+}
+
+/// The playing file changed: reload an open book page's progress.
+pub fn on_track_changed(app: &mut Halo) -> Task<Message> {
+    match app.route().clone() {
+        Route::Audiobook(k) | Route::AudiobookPlayer(k) => load_detail(app, &k),
+        _ => Task::none(),
+    }
 }
 
 pub fn on_enter(app: &mut Halo) -> Task<Message> {
@@ -139,9 +185,12 @@ pub fn update(app: &mut Halo, m: AMsg) -> Task<Message> {
             if let Some(d) = app.pages.audiobooks.detail.as_mut().filter(|d| d.key == key) {
                 d.loading = false;
                 match r {
-                    Ok((tracks, progress)) => {
-                        d.tracks = tracks;
-                        d.progress = progress;
+                    Ok(data) => {
+                        d.tracks = data.tracks;
+                        d.progress = data.progress;
+                        d.chapters = data.chapters;
+                        d.bookmarks = data.bookmarks;
+                        d.speed = data.speed;
                         d.error = None;
                     }
                     Err(e) => d.error = Some(e),
@@ -154,7 +203,7 @@ pub fn update(app: &mut Halo, m: AMsg) -> Task<Message> {
             let k = key.clone();
             let play = bg(
                 &app.backend,
-                move |b| audiobooks::play_book(b, k, from),
+                move |b| audiobooks::play_book(b, k, from, None),
                 |r| am(AMsg::Played(r)),
             );
             Task::batch([open, play])
@@ -179,6 +228,68 @@ pub fn update(app: &mut Halo, m: AMsg) -> Task<Message> {
             Some(v) => app.update(Message::Player(PlayerCmd::Seek(v))),
             None => Task::none(),
         },
+        AMsg::PlayAt(key, track, ms) => {
+            let open = app.update(Message::Navigate(Route::AudiobookPlayer(key.clone())));
+            let play = bg(
+                &app.backend,
+                move |b| audiobooks::play_book(b, key, Some(track), Some(ms)),
+                |r| am(AMsg::Played(r)),
+            );
+            Task::batch([open, play])
+        }
+        AMsg::PrevChapter | AMsg::NextChapter => {
+            let forward = matches!(m, AMsg::NextChapter);
+            let cur = current_track_id(app);
+            let pos = app.player.player.position_ms as i64;
+            let nav = app
+                .pages
+                .audiobooks
+                .detail
+                .as_ref()
+                .zip(cur)
+                .map(|(d, id)| chapter_nav(&d.chapters, id, pos, forward))
+                .unwrap_or(if forward { ChapterNav::NextFile } else { ChapterNav::PreviousFile });
+            match nav {
+                ChapterNav::Seek(ms) => app.update(Message::Player(PlayerCmd::Seek(ms.max(0) as u64))),
+                ChapterNav::NextFile => app.update(Message::Player(PlayerCmd::Next)),
+                ChapterNav::PreviousFile => app.update(Message::Player(PlayerCmd::Previous)),
+            }
+        }
+        AMsg::SetSpeed(key, speed) => {
+            if let Some(d) = app.pages.audiobooks.detail.as_mut().filter(|d| d.key == key) {
+                d.speed = speed;
+            }
+            bg(&app.backend, move |b| audiobooks::set_book_speed(&b, key, speed), |r| am(AMsg::SpeedSet(r)))
+        }
+        AMsg::SpeedSet(r) => match r {
+            Ok(_) => Task::none(),
+            Err(e) => Task::done(Message::Error(e)),
+        },
+        AMsg::AddBookmark(key) => {
+            let Some(id) = current_track_id(app) else { return Task::none() };
+            let pos = app.player.player.position_ms as i64;
+            let label = app
+                .pages
+                .audiobooks
+                .detail
+                .as_ref()
+                .map(|d| bookmark_label(&d.chapters, id, pos))
+                .unwrap_or_default();
+            let k = key.clone();
+            bg(
+                &app.backend,
+                move |b| audiobooks::add_bookmark(id, pos, label, b.db()).map(|_| ()),
+                move |r| am(AMsg::BookmarksChanged(k.clone(), r)),
+            )
+        }
+        AMsg::DeleteBookmark(key, id) => {
+            let k = key.clone();
+            bg(&app.backend, move |b| audiobooks::delete_bookmark(id, b.db()), move |r| am(AMsg::BookmarksChanged(k.clone(), r)))
+        }
+        AMsg::BookmarksChanged(key, r) => match r {
+            Ok(()) => load_detail(app, &key),
+            Err(e) => Task::done(Message::Error(e)),
+        },
         AMsg::Skip(forward) => {
             let pos = app.player.player.position_ms as i64;
             let dur = app.player.player.duration_ms.unwrap_or(i64::MAX as u64) as i64;
@@ -192,6 +303,47 @@ pub fn update(app: &mut Halo, m: AMsg) -> Task<Message> {
 /// `pos + delta` kept inside the file.
 pub fn skip_target(pos_ms: i64, delta_ms: i64, duration_ms: i64) -> i64 {
     (pos_ms + delta_ms).clamp(0, duration_ms.max(0))
+}
+
+/// Where the chapter buttons go.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChapterNav {
+    /// Seek to this position in the current file.
+    Seek(i64),
+    NextFile,
+    PreviousFile,
+}
+
+/// Previous / next chapter from `pos_ms` in file `track_id`. Previous within
+/// the first 3 s of a chapter goes to the one before; later it restarts the
+/// chapter. A chapter in another file means changing file.
+pub fn chapter_nav(chapters: &[Chapter], track_id: i64, pos_ms: i64, forward: bool) -> ChapterNav {
+    let Some(i) = audiobooks::chapter_at(chapters, track_id, pos_ms) else {
+        return if forward { ChapterNav::NextFile } else { ChapterNav::PreviousFile };
+    };
+    if forward {
+        match chapters.get(i + 1) {
+            Some(c) if c.track_id == track_id => ChapterNav::Seek(c.start_ms),
+            _ => ChapterNav::NextFile,
+        }
+    } else if pos_ms - chapters[i].start_ms > 3000 {
+        ChapterNav::Seek(chapters[i].start_ms)
+    } else {
+        match i.checked_sub(1).and_then(|j| chapters.get(j)) {
+            Some(c) if c.track_id == track_id => ChapterNav::Seek(c.start_ms),
+            _ => ChapterNav::PreviousFile,
+        }
+    }
+}
+
+/// "Chapter title · 12:30" — the default name of a new bookmark.
+pub fn bookmark_label(chapters: &[Chapter], track_id: i64, pos_ms: i64) -> String {
+    let title = audiobooks::chapter_at(chapters, track_id, pos_ms).map(|i| chapters[i].title.clone());
+    let at = duration(Some(pos_ms));
+    match title {
+        Some(t) if !t.is_empty() => format!("{t} · {at}"),
+        _ => at,
+    }
 }
 
 // ── Text helpers ──────────────────────────────────────────────────────────────
@@ -385,7 +537,18 @@ pub fn book_view<'a>(app: &'a Halo, key: &'a str) -> Element<'a, Message> {
         meta = meta.push(text(book.author.as_str()).size(theme::BODY).color(k.muted_fg));
     }
     meta = meta
-        .push(muted(format!("{} · {}", plural(book.tracks, "chapter", "chapters"), hm(book.duration_ms)), theme::SMALL))
+        .push(muted(
+            format!(
+                "{} · {}",
+                plural(
+                    st.detail.as_ref().filter(|d| d.key == key && !d.chapters.is_empty()).map(|d| d.chapters.len() as i64).unwrap_or(book.tracks),
+                    "chapter",
+                    "chapters"
+                ),
+                hm(book.duration_ms)
+            ),
+            theme::SMALL,
+        ))
         .push(Space::new().height(Length::Fill));
     if book.listened_ms > 0 {
         meta = meta.push(
@@ -401,11 +564,12 @@ pub fn book_view<'a>(app: &'a Halo, key: &'a str) -> Element<'a, Message> {
     let head = row![book_cover(book, 168.0, theme::R_LG), meta.height(168)].spacing(24);
 
     let mut page = column![head].spacing(24).padding(24);
-    page = page.push(chapters(app, key, false));
+    page = page.push(chapters(app, key, false)).push(bookmarks_list(app, key));
     common::scroll_page(app.route().scroll_key(), page)
 }
 
-/// The chapter list (files of the book). Hidden for a single-file book.
+/// The chapter list: the chapter marks inside an `.m4b`, or one row per file.
+/// Hidden for a book with a single chapter.
 fn chapters<'a>(app: &'a Halo, key: &str, compact: bool) -> Element<'a, Message> {
     let k = t();
     let Some(d) = app.pages.audiobooks.detail.as_ref().filter(|d| d.key == key) else {
@@ -417,53 +581,111 @@ fn chapters<'a>(app: &'a Halo, key: &str, compact: bool) -> Element<'a, Message>
     if d.loading {
         return common::note("Loading…");
     }
-    if d.tracks.len() < 2 {
+    if d.chapters.len() < 2 {
         return Space::new().into();
     }
     let cur = current_track_id(app);
+    let pos = app.player.player.position_ms as i64;
+    let now = cur.and_then(|id| audiobooks::chapter_at(&d.chapters, id, pos));
     let mut list = column![text("Chapters").size(theme::BODY).font(theme::SEMIBOLD)].spacing(2);
-    for (i, tr) in d.tracks.iter().enumerate() {
-        let p = d.progress.get(&tr.id).copied();
-        let playing = cur == Some(tr.id);
-        let status: Element<'_, Message> = match p {
-            Some(p) if p.finished => icon(Icon::Check, 14.0).color(k.muted_fg).into(),
-            Some(p) if p.position_ms > 0 => {
-                container(bar(fraction(p.position_ms, tr.duration_ms.unwrap_or(0)), 3.0)).width(48).into()
+    for (i, c) in d.chapters.iter().enumerate() {
+        let playing = now == Some(i);
+        let file_chapters = d.chapters.iter().filter(|x| x.track_id == c.track_id).count();
+        let p = d.progress.get(&c.track_id).copied();
+        // Done: its file is finished, or the position has passed its end.
+        let done = p.is_some_and(|p| p.finished || (file_chapters > 1 && p.position_ms >= c.end_ms))
+            || (cur == Some(c.track_id) && file_chapters > 1 && pos >= c.end_ms);
+        let status: Element<'_, Message> = if done {
+            icon(Icon::Check, 14.0).color(k.muted_fg).into()
+        } else {
+            match p {
+                Some(p) if file_chapters == 1 && p.position_ms > 0 && !playing => {
+                    let total = c.end_ms.max(1);
+                    container(bar(fraction(p.position_ms, total), 3.0)).width(48).into()
+                }
+                _ => Space::new().width(14).into(),
             }
-            _ => Space::new().width(14).into(),
         };
-        let title = tr.title.clone().unwrap_or_else(|| format!("Chapter {}", i + 1));
+        let num: Element<'_, Message> = if playing {
+            icon(Icon::Play, 12.0).color(k.primary).into()
+        } else {
+            text(format!("{}", i + 1)).size(theme::SMALL).color(k.muted_fg).into()
+        };
         let r = row![
-            container({
-                let n: Element<'_, Message> = if playing {
-                    icon(Icon::Play, 12.0).color(k.primary).into()
-                } else {
-                    text(format!("{}", i + 1)).size(theme::SMALL).color(k.muted_fg).into()
-                };
-                n
-            })
-            .width(28)
-            .align_x(Alignment::Center),
-            line(title)
+            container(num).width(28).align_x(Alignment::Center),
+            line(c.title.clone())
                 .size(theme::BODY)
                 .font(if playing { theme::MEDIUM } else { theme::SANS })
                 .color(if playing { k.primary } else { k.foreground })
                 .width(Length::Fill),
             status,
-            container(muted(duration(tr.duration_ms), theme::SMALL)).width(56).align_x(Alignment::End),
+            container(muted(duration(Some(c.end_ms - c.start_ms)), theme::SMALL)).width(56).align_x(Alignment::End),
+        ]
+        .spacing(12)
+        .align_y(Alignment::Center);
+        // A file with one chapter resumes where you were; a chapter inside a file starts at its mark.
+        let on_press = if file_chapters > 1 {
+            am(AMsg::PlayAt(key.to_string(), c.track_id, c.start_ms))
+        } else {
+            am(AMsg::Play(key.to_string(), Some(c.track_id)))
+        };
+        list = list.push(
+            surface(r)
+                .width(Length::Fill)
+                .padding(Padding::from([if compact { 6.0 } else { 8.0 }, 8.0]))
+                .on_press(on_press)
+                .interaction(iced::mouse::Interaction::Pointer)
+                .style(|s| theme::list_row(false, s.hovered)),
+        );
+    }
+    list.into()
+}
+
+/// The book's bookmarks (nothing when there are none).
+fn bookmarks_list<'a>(app: &'a Halo, key: &str) -> Element<'a, Message> {
+    let k = t();
+    let Some(d) = app.pages.audiobooks.detail.as_ref().filter(|d| d.key == key && !d.bookmarks.is_empty()) else {
+        return Space::new().into();
+    };
+    let mut list = column![text("Bookmarks").size(theme::BODY).font(theme::SEMIBOLD)].spacing(2);
+    for b in &d.bookmarks {
+        let label = if b.label.is_empty() { duration(Some(b.position_ms)) } else { b.label.clone() };
+        let r = row![
+            container(icon(Icon::Bookmark, 13.0).color(k.muted_fg)).width(28).align_x(Alignment::Center),
+            line(label).size(theme::BODY).width(Length::Fill),
+            button(icon(Icon::X, 14.0))
+                .padding(4)
+                .style(theme::btn_text(k.muted_fg, k.destructive))
+                .on_press(am(AMsg::DeleteBookmark(key.to_string(), b.id))),
         ]
         .spacing(12)
         .align_y(Alignment::Center);
         list = list.push(
             surface(r)
                 .width(Length::Fill)
-                .padding(Padding::from([if compact { 6.0 } else { 8.0 }, 8.0]))
-                .on_press(am(AMsg::Play(key.to_string(), Some(tr.id))))
+                .padding(Padding::from([6.0, 8.0]))
+                .on_press(am(AMsg::PlayAt(key.to_string(), b.track_id, b.position_ms)))
                 .interaction(iced::mouse::Interaction::Pointer)
                 .style(|s| theme::list_row(false, s.hovered)),
         );
     }
     list.into()
+}
+
+/// Static labels of the speeds (the segmented control wants `&'static str`).
+pub fn speed_label(v: f32) -> &'static str {
+    match (v * 100.0).round() as i32 {
+        50 => "0.5×",
+        75 => "0.75×",
+        100 => "1×",
+        125 => "1.25×",
+        150 => "1.5×",
+        175 => "1.75×",
+        200 => "2×",
+        250 => "2.5×",
+        300 => "3×",
+        _ => "?",
+    }
 }
 
 // ── Player view ───────────────────────────────────────────────────────────────
@@ -481,14 +703,12 @@ pub fn player_view<'a>(app: &'a Halo, key: &'a str) -> Element<'a, Message> {
     let side = ((app.main_size.height - 420.0).min(app.main_size.width - 320.0)).clamp(140.0, 320.0);
     let cover = book_cover(book, side, theme::R_LG);
 
-    // Chapter line: "Chapter 2 of 3 · title".
+    // Chapter line: "Chapter 2 of 12 · title".
     let chapter_line = d
         .and_then(|d| {
-            let idx = d.tracks.iter().position(|t| Some(t.id) == cur_id)?;
-            (d.tracks.len() > 1).then(|| {
-                let title = d.tracks[idx].title.clone().unwrap_or_default();
-                format!("Chapter {} of {} · {}", idx + 1, d.tracks.len(), title)
-            })
+            let id = cur_id?;
+            let i = audiobooks::chapter_at(&d.chapters, id, app.player.player.position_ms as i64)?;
+            (d.chapters.len() > 1).then(|| format!("Chapter {} of {} · {}", i + 1, d.chapters.len(), d.chapters[i].title))
         })
         .unwrap_or_default();
 
@@ -520,24 +740,47 @@ pub fn player_view<'a>(app: &'a Halo, key: &'a str) -> Element<'a, Message> {
             .style(theme::btn_icon)
             .on_press(am(AMsg::Skip(forward)))
         };
-        let chapter_btn = |ic: Icon, c: PlayerCmd| {
-            button(icon(ic, 18.0)).padding(8).style(theme::btn_icon).on_press(Message::Player(c))
+        let chapter_btn = |ic: Icon, m: AMsg, tip_text: &'static str| {
+            crate::ui::tip(
+                button(icon(ic, 18.0)).padding(8).style(theme::btn_icon).on_press(am(m)),
+                tip_text,
+                iced::widget::tooltip::Position::Top,
+            )
         };
         let play_icon: Element<'_, Message> = if app.is_playing() {
             icon(Icon::Pause, 22.0).into()
         } else {
             container(icon(Icon::Play, 22.0)).padding(Padding::ZERO.left(2.0)).into()
         };
+        let bookmark = crate::ui::tip(
+            button(icon(Icon::BookmarkPlus, 18.0)).padding(8).style(theme::btn_icon).on_press(am(AMsg::AddBookmark(book.key.clone()))),
+            "Bookmark this place",
+            iced::widget::tooltip::Position::Top,
+        );
         let transport = row![
-            chapter_btn(Icon::SkipBack, PlayerCmd::Previous),
+            chapter_btn(Icon::SkipBack, AMsg::PrevChapter, "Previous chapter"),
             step(Icon::RotateCcw, st.skip_back_s(), false),
             button(center(play_icon).width(56).height(56)).padding(0).style(theme::btn_play).on_press(Message::Player(PlayerCmd::TogglePlay)),
             step(Icon::RotateCw, st.skip_forward_s(), true),
-            chapter_btn(Icon::SkipForward, PlayerCmd::Next),
+            chapter_btn(Icon::SkipForward, AMsg::NextChapter, "Next chapter"),
+            bookmark,
         ]
         .spacing(10)
         .align_y(Alignment::Center);
-        column![seek_row, container(transport).width(Length::Fill).align_x(Alignment::Center)].spacing(12).into()
+        let speed_now = app.player.player.speed;
+        let speeds = crate::pages::settings::appearance::segmented(
+            audiobooks::SPEEDS
+                .iter()
+                .map(|&v| (speed_label(v), None, (speed_now - v).abs() < 0.01, am(AMsg::SetSpeed(book.key.clone(), v))))
+                .collect(),
+        );
+        column![
+            seek_row,
+            container(transport).width(Length::Fill).align_x(Alignment::Center),
+            container(speeds).width(Length::Fill).align_x(Alignment::Center),
+        ]
+        .spacing(12)
+        .into()
     } else {
         container(
             button(
@@ -564,7 +807,7 @@ pub fn player_view<'a>(app: &'a Halo, key: &'a str) -> Element<'a, Message> {
     .max_width(640);
     let page = column![
         container(top).width(Length::Fill).align_x(Alignment::Center),
-        container(chapters(app, key, true)).max_width(640).width(Length::Fill),
+        container(column![chapters(app, key, true), bookmarks_list(app, key)].spacing(16)).max_width(640).width(Length::Fill),
     ]
     .spacing(24)
     .padding(24)
@@ -591,6 +834,43 @@ mod tests {
         assert_eq!(skip_target(100_000, 30_000, 600_000), 130_000);
         assert_eq!(skip_target(5_000, -15_000, 600_000), 0);
         assert_eq!(skip_target(595_000, 30_000, 600_000), 600_000);
+    }
+
+    fn ch(track: i64, start: i64, end: i64, title: &str) -> Chapter {
+        Chapter { track_id: track, start_ms: start, end_ms: end, title: title.into() }
+    }
+
+    #[test]
+    fn chapter_buttons_move_between_marks_and_files() {
+        // File 1 has chapters at 0 / 60 s / 120 s; file 2 is one chapter.
+        let c = vec![ch(1, 0, 60_000, "A"), ch(1, 60_000, 120_000, "B"), ch(1, 120_000, 180_000, "C"), ch(2, 0, 30_000, "D")];
+        // Next inside a file seeks to the next mark; from the last mark of a file it changes file.
+        assert_eq!(chapter_nav(&c, 1, 10_000, true), ChapterNav::Seek(60_000));
+        assert_eq!(chapter_nav(&c, 1, 130_000, true), ChapterNav::NextFile);
+        assert_eq!(chapter_nav(&c, 2, 1_000, true), ChapterNav::NextFile);
+        // Previous restarts a chapter you are well into, else goes to the one before.
+        assert_eq!(chapter_nav(&c, 1, 100_000, false), ChapterNav::Seek(60_000));
+        assert_eq!(chapter_nav(&c, 1, 61_000, false), ChapterNav::Seek(0));
+        assert_eq!(chapter_nav(&c, 1, 1_000, false), ChapterNav::PreviousFile);
+        assert_eq!(chapter_nav(&c, 2, 1_000, false), ChapterNav::PreviousFile);
+        // Unknown file: plain next / previous.
+        assert_eq!(chapter_nav(&c, 9, 0, true), ChapterNav::NextFile);
+        assert_eq!(chapter_nav(&c, 9, 0, false), ChapterNav::PreviousFile);
+    }
+
+    #[test]
+    fn bookmark_names() {
+        let c = vec![ch(1, 0, 60_000, "Intro"), ch(1, 60_000, 120_000, "")];
+        assert_eq!(bookmark_label(&c, 1, 75_000), "1:15");
+        assert_eq!(bookmark_label(&c, 1, 5_000), "Intro · 0:05");
+        assert_eq!(bookmark_label(&[], 1, 3_725_000), "1:02:05");
+    }
+
+    #[test]
+    fn speed_labels_cover_every_offered_speed() {
+        for v in audiobooks::SPEEDS {
+            assert_ne!(speed_label(v), "?", "{v}");
+        }
     }
 
     fn book(listened: i64, total: i64, last: Option<&str>) -> Book {

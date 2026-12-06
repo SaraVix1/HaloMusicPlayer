@@ -308,9 +308,17 @@ pub fn view(app: &Halo) -> Element<'_, Message> {
             .into(),
         None => cover,
     };
+    let texts: Element<'_, Message> = match track.and_then(|t| t.book_key.clone()) {
+        // An audiobook: the title opens its player view.
+        Some(key) => iced::widget::mouse_area(column![line1, line2].spacing(2).width(Length::Fill))
+            .on_press(Message::Navigate(crate::route::Route::AudiobookPlayer(key)))
+            .interaction(iced::mouse::Interaction::Pointer)
+            .into(),
+        None => column![line1, line2].spacing(2).width(Length::Fill).into(),
+    };
     let info = row![
         cover,
-        column![line1, line2].spacing(2).width(Length::Fill),
+        texts,
     ]
     .spacing(12)
     .align_y(Alignment::Center)
@@ -370,6 +378,32 @@ pub fn view(app: &Halo) -> Element<'_, Message> {
         .style(theme::btn_play)
         .on_press_maybe(play_enabled.then_some(Message::Player(PlayerCmd::TogglePlay)));
 
+    // An audiobook: back / forward skip seconds instead of changing files.
+    let (back_btn, forward_btn): (Element<'_, Message>, Element<'_, Message>) = if track.is_some_and(|t| t.book_key.is_some()) {
+        let ab = &app.pages.audiobooks;
+        let step = |ic: Icon, secs: i64, forward: bool, label: String| {
+            tip(
+                button(
+                    row![icon(ic, 15.0), text(secs.to_string()).size(theme::SMALL)].spacing(2).align_y(Alignment::Center),
+                )
+                .padding(Padding::from([0.0, 4.0]))
+                .style(theme::btn_icon)
+                .on_press(crate::pages::audiobooks::am(crate::pages::audiobooks::AMsg::Skip(forward))),
+                label,
+                Position::Top,
+            )
+        };
+        (
+            step(Icon::RotateCcw, ab.skip_back_s(), false, format!("Back {} s", ab.skip_back_s())),
+            step(Icon::RotateCw, ab.skip_forward_s(), true, format!("Forward {} s", ab.skip_forward_s())),
+        )
+    } else {
+        (
+            tip(skip(Icon::SkipBack, PlayerCmd::Previous), "Previous (Ctrl+←)", Position::Top),
+            tip(skip(Icon::SkipForward, PlayerCmd::Next), "Next (Ctrl+→)", Position::Top),
+        )
+    };
+
     let repeat_label = match p.repeat {
         RepeatMode::Off => "Repeat off",
         RepeatMode::All => "Repeat all",
@@ -382,9 +416,9 @@ pub fn view(app: &Halo) -> Element<'_, Message> {
             "Shuffle",
             Message::Player(PlayerCmd::SetShuffle(!p.shuffle))
         ),
-        tip(skip(Icon::SkipBack, PlayerCmd::Previous), "Previous (Ctrl+←)", Position::Top),
+        back_btn,
         tip(play, if is_playing { "Pause (Space)" } else { "Play (Space)" }, Position::Top),
-        tip(skip(Icon::SkipForward, PlayerCmd::Next), "Next (Ctrl+→)", Position::Top),
+        forward_btn,
         mode_btn(
             if p.repeat == RepeatMode::One { Icon::Repeat1 } else { Icon::Repeat },
             p.repeat != RepeatMode::Off,

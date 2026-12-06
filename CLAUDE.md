@@ -63,7 +63,8 @@ crates/
 │       ├── platform.rs         # Windows AUMID + Start-menu shortcut (SMTC name); call before any window
 │       ├── open_files.rs       # "Open with Halo": argv → playable paths, 300ms-coalesced enqueue
 │       ├── watcher.rs          # notify-based folder watcher, 2s debounce → rescan
-│       ├── audio/              # rodio engine (mod.rs), EQ + stereo expander, resampler, local input,
+│       ├── audio/              # rodio engine (mod.rs), EQ + stereo expander, resampler, WSOLA speed (stretch.rs),
+│       │                       # MP4 decoder (mp4.rs, HAZARDS), local input,
 │       │                       # media_controls.rs (souvlaki: SMTC / MPRIS / macOS)
 │       ├── db/                 # connection (WAL, FKs) + versioned migrations
 │       ├── scanner/            # walker, lofty metadata, art cache, waveform peaks, import_paths

@@ -425,6 +425,24 @@ Saves multiply by the same scale and clamp again; a window dropped outside the w
 
 ---
 
+## MP4 / M4A / M4B: rodio 0.20 panics, so `audio/mp4.rs` decodes them
+
+**Symptom.** Playing an `.m4a` / `.m4b` (or computing its waveform) panics with "Seek errors should not occur during initialization"; after the audio thread's panic nothing plays any more until restart.
+
+**Cause.** rodio 0.20 gives symphonia a media source whose `byte_len()` is `None`; symphonia's MP4 reader needs it to find the `moov` box (at the end of most files, e.g. everything ffmpeg writes without `faststart`) and returns `SeekError`, which rodio treats as `unreachable!`.
+
+**Fix.** [crates/halo-backend/src/audio/mp4.rs](../crates/halo-backend/src/audio/mp4.rs) is rodio's symphonia decoder trimmed to MP4 with a source that knows its length; `audio::open_decoder` picks it by sniffing `ftyp` and wraps every other decoder in `catch_unwind`. The test fixture `tests/data/tone-moov-at-end.m4a` has `moov` last. Re-check this when upgrading rodio (newer versions have `with_byte_len`).
+
+---
+
+## Playback speed: `SpeedSource` sits after the position counter
+
+**Symptom.** Progress, seeking or chapters drift at speeds other than 1x, or music gets a time-stretch artefact.
+
+**Cause / rule.** [crates/halo-backend/src/audio/stretch.rs](../crates/halo-backend/src/audio/stretch.rs) is WSOLA after `PositionSource`, so the sample counter keeps counting *file* time while the speaker gets the stretched audio — keep that order (decoder → resampler → position → speed → EQ). At speed 1.0 it is a bit-exact pass-through; the speed is set per file before loading (`audiobooks::apply_speed` at the three load sites in `commands/player.rs`): a book's saved speed, 1.0 for music. The position leads the heard audio by up to ~50 ms (lookahead).
+
+---
+
 ## Profiling: `HALO_PROFILE=1`
 
 `HALO_PROFILE=1` prints startup marks (`profile::mark`), every 5 s the number of messages per kind (`app::profile_count`; printed when the **next** message arrives, so a quiet stretch shows up late, not as zeros) and which player-state fields changed. [scripts/perf-measure.py](../scripts/perf-measure.py) measures startup / memory / CPU on a sandboxed copy of the library (volume 0, Last.fm signed out). The ticker sends `PlayerState` only when it changed; something that redraws 4×/s while paused is a regression.

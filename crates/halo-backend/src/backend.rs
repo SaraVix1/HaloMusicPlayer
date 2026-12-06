@@ -367,6 +367,7 @@ impl Backend {
                     // Persist playback progress (~1 s cadence) for resume-on-launch.
                     if tick_count.is_multiple_of(4) {
                         commands::player::persist_playback_progress(&app);
+                        commands::audiobooks::tick(&app);
                     }
                     let state = match commands::player::get_player_state(app.clone()) {
                         Ok(s) => s,

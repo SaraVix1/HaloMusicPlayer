@@ -23,12 +23,17 @@ pub const FOLDERS_PREF: &str = "audiobooks.folders";
 pub const SKIP_BACK_PREF: &str = "audiobooks.skip_back";
 pub const SKIP_FORWARD_PREF: &str = "audiobooks.skip_forward";
 pub const REWIND_PREF: &str = "audiobooks.rewind";
+pub const DEFAULT_SPEED_PREF: &str = "audiobooks.default_speed";
 
 /// Defaults: the usual audiobook skip lengths, and a few seconds of
 /// re-listening when you resume.
 pub const DEFAULT_SKIP_BACK_S: i64 = 15;
 pub const DEFAULT_SKIP_FORWARD_S: i64 = 30;
 pub const DEFAULT_REWIND_S: i64 = 3;
+/// Speed a book starts at, until you pick one for it.
+pub const DEFAULT_SPEED: f32 = 1.0;
+/// The speeds offered in the UI.
+pub const SPEEDS: [f32; 9] = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0];
 
 /// Genre names (lower-case) that mark a book.
 const GENRES: [&str; 5] = ["audiobook", "audiobooks", "audio book", "spoken word", "spokenword"];
@@ -37,7 +42,7 @@ const GENRES: [&str; 5] = ["audiobook", "audiobooks", "audio book", "spoken word
 /// closing jingle …).
 const FINISHED_TAIL_MS: i64 = 10_000;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Settings {
     /// Master switch. Off: no track is a book and the feature is hidden.
     pub enabled: bool,
@@ -48,6 +53,8 @@ pub struct Settings {
     pub skip_forward_s: i64,
     /// Seconds to rewind when you resume a book.
     pub rewind_s: i64,
+    /// Speed of a book you haven't set a speed for.
+    pub default_speed: f32,
 }
 
 /// Pure rule: is this file a book?
@@ -85,6 +92,10 @@ pub fn read_settings(conn: &Connection) -> Settings {
         skip_back_s: seconds(get(SKIP_BACK_PREF), DEFAULT_SKIP_BACK_S),
         skip_forward_s: seconds(get(SKIP_FORWARD_PREF), DEFAULT_SKIP_FORWARD_S),
         rewind_s: seconds(get(REWIND_PREF), DEFAULT_REWIND_S),
+        default_speed: get(DEFAULT_SPEED_PREF)
+            .and_then(|v| v.parse::<f32>().ok())
+            .map(crate::audio::stretch::clamp_speed)
+            .unwrap_or(DEFAULT_SPEED),
     }
 }
 
@@ -204,6 +215,13 @@ pub fn set_seconds(key: &str, value: i64, db: &Mutex<Connection>) -> Result<Sett
     }
     let conn = db.lock().map_err(|e| e.to_string())?;
     write_pref(&conn, key, &value.clamp(0, 600).to_string())?;
+    Ok(read_settings(&conn))
+}
+
+/// The speed a book starts at, from Settings.
+pub fn set_default_speed(speed: f32, db: &Mutex<Connection>) -> Result<Settings, String> {
+    let conn = db.lock().map_err(|e| e.to_string())?;
+    write_pref(&conn, DEFAULT_SPEED_PREF, &crate::audio::stretch::clamp_speed(speed).to_string())?;
     Ok(read_settings(&conn))
 }
 
@@ -333,7 +351,7 @@ pub fn resume_point(
 }
 
 /// Play a book from where you left off (or from the file `from`), as the queue.
-pub fn play_book(app: Backend, key: String, from: Option<i64>) -> Result<(), String> {
+pub fn play_book(app: Backend, key: String, from: Option<i64>, at_ms: Option<i64>) -> Result<(), String> {
     let (ids, progress, last, rewind) = {
         let db = app.db();
         let tracks = get_book_tracks(key.clone(), db)?;
@@ -348,7 +366,11 @@ pub fn play_book(app: Backend, key: String, from: Option<i64>) -> Result<(), Str
         let rewind = read_settings(&conn).rewind_s;
         (tracks.iter().map(|t| t.id).collect::<Vec<_>>(), progress, last, rewind)
     };
-    let (index, pos) = resume_point(&ids, &progress, last, from, rewind);
+    let (index, mut pos) = resume_point(&ids, &progress, last, from, rewind);
+    if let Some(at) = at_ms {
+        // An explicit place (a chapter or bookmark) wins over the saved position.
+        pos = at.max(0);
+    }
     crate::commands::player::set_shuffle(app.clone(), false)?;
     crate::commands::player::set_queue_and_play(app.clone(), ids, index as i64)?;
     if pos > 0 {
@@ -430,6 +452,331 @@ pub fn reset_book(key: String, db: &Mutex<Connection>) -> Result<(), String> {
     .map_err(|e| e.to_string())?;
     conn.execute("UPDATE audiobook_state SET last_track_id = NULL WHERE book_key = ?1", [&key])
         .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+
+// ── Speed ─────────────────────────────────────────────────────────────────────
+
+/// The speed a file plays at: its book's saved speed (else the default speed
+/// from Settings) for an audiobook, 1.0 for music.
+pub fn speed_for_track(conn: &Connection, track_id: i64) -> f32 {
+    let kind: Option<String> = conn.query_row("SELECT kind FROM tracks WHERE id = ?1", [track_id], |r| r.get(0)).ok();
+    if kind.as_deref() != Some("audiobook") {
+        return 1.0;
+    }
+    let saved: Option<f64> = conn
+        .query_row(
+            &format!(
+                "SELECT s.speed FROM tracks t JOIN audiobook_state s ON s.book_key = {BOOK_KEY}
+                 WHERE t.id = ?1 AND t.kind = 'audiobook'"
+            ),
+            [track_id],
+            |r| r.get(0),
+        )
+        .ok();
+    match saved {
+        Some(v) => crate::audio::stretch::clamp_speed(v as f32),
+        None => read_settings(conn).default_speed,
+    }
+}
+
+/// Before loading `track_id`: set the player to that file's speed.
+pub fn apply_speed(conn: &Connection, player: &crate::audio::PlayerHandle, track_id: i64) {
+    player.set_speed(speed_for_track(conn, track_id));
+}
+
+/// Remember `speed` for a book; applied right away when the book is playing.
+pub fn set_book_speed(app: &Backend, key: String, speed: f32) -> Result<f32, String> {
+    let speed = crate::audio::stretch::clamp_speed(speed);
+    let playing_this_book = {
+        let conn = app.db().lock().map_err(|e| e.to_string())?;
+        conn.execute(
+            "INSERT INTO audiobook_state (book_key, speed, updated_at) VALUES (?1, ?2, CURRENT_TIMESTAMP)
+             ON CONFLICT(book_key) DO UPDATE SET speed = excluded.speed, updated_at = CURRENT_TIMESTAMP",
+            params![key, speed as f64],
+        )
+        .map_err(|e| e.to_string())?;
+        let playing = app.state::<crate::audio::PlayerHandle>().snapshot().track_id;
+        match playing {
+            Some(id) => conn
+                .query_row(
+                    &format!("SELECT 1 FROM tracks t WHERE t.id = ?1 AND t.kind = 'audiobook' AND {BOOK_KEY} = ?2"),
+                    params![id, key],
+                    |_| Ok(()),
+                )
+                .is_ok(),
+            None => false,
+        }
+    };
+    if playing_this_book {
+        app.state::<crate::audio::PlayerHandle>().set_speed(speed);
+        crate::commands::player::emit_state(app);
+    }
+    Ok(speed)
+}
+
+/// The saved speed of a book (the default speed when none was set).
+pub fn get_book_speed(key: String, db: &Mutex<Connection>) -> Result<f32, String> {
+    let conn = db.lock().map_err(|e| e.to_string())?;
+    let saved: Option<f64> = conn.query_row("SELECT speed FROM audiobook_state WHERE book_key = ?1", [&key], |r| r.get(0)).ok();
+    Ok(saved.map(|v| crate::audio::stretch::clamp_speed(v as f32)).unwrap_or_else(|| read_settings(&conn).default_speed))
+}
+
+// ── Saving progress while a book plays ────────────────────────────────────────
+
+/// Seconds between saves while playing.
+const SAVE_EVERY_S: u32 = 5;
+
+#[derive(Default)]
+struct Saver {
+    track_id: Option<i64>,
+    is_book: bool,
+    last_pos_ms: u64,
+    was_playing: bool,
+    secs: u32,
+}
+
+static SAVER: Mutex<Saver> = Mutex::new(Saver { track_id: None, is_book: false, last_pos_ms: 0, was_playing: false, secs: 0 });
+
+/// What to do on this tick; pure so it can be tested.
+#[derive(Debug, PartialEq, Eq)]
+enum SaveAction {
+    Nothing,
+    /// Save this file at this position.
+    Save(i64, u64),
+}
+
+/// One ~1 s step of the saver: `now` is the player's track and position,
+/// `playing` whether it is playing. Returns what to save (a track change saves
+/// the file that was playing; a pause saves once; playing saves every few seconds).
+fn step(s: &mut Saver, now_track: Option<i64>, now_is_book: bool, pos_ms: u64, playing: bool) -> SaveAction {
+    let mut action = SaveAction::Nothing;
+    if s.track_id != now_track {
+        if let (true, Some(prev)) = (s.is_book, s.track_id) {
+            action = SaveAction::Save(prev, s.last_pos_ms);
+        }
+        s.track_id = now_track;
+        s.is_book = now_is_book;
+        s.secs = 0;
+        s.was_playing = false;
+        s.last_pos_ms = pos_ms;
+        if action != SaveAction::Nothing {
+            // The new file's own progress is saved from the next tick on.
+            return action;
+        }
+    }
+    if let (true, Some(id)) = (s.is_book, s.track_id) {
+        s.last_pos_ms = pos_ms;
+        if playing {
+            s.secs += 1;
+            if s.secs >= SAVE_EVERY_S {
+                s.secs = 0;
+                action = SaveAction::Save(id, pos_ms);
+            }
+        } else if s.was_playing {
+            s.secs = 0;
+            action = SaveAction::Save(id, pos_ms);
+        }
+        s.was_playing = playing;
+    }
+    action
+}
+
+/// Called by the state ticker about once a second: keep the progress of the
+/// playing book file up to date (every few seconds, on pause, when the file
+/// changes or ends).
+pub fn tick(app: &Backend) {
+    use crate::audio::PlaybackStatus;
+    let snap = app.state::<crate::audio::PlayerHandle>().snapshot();
+    let db = app.db();
+    let action = {
+        let Ok(mut s) = SAVER.lock() else { return };
+        let is_book = if s.track_id == snap.track_id {
+            s.is_book
+        } else {
+            match (snap.track_id, db.lock()) {
+                (Some(id), Ok(conn)) => conn
+                    .query_row("SELECT kind = 'audiobook' FROM tracks WHERE id = ?1", [id], |r| r.get::<_, bool>(0))
+                    .unwrap_or(false),
+                _ => false,
+            }
+        };
+        step(&mut s, snap.track_id, is_book, snap.position_ms, snap.status == PlaybackStatus::Playing)
+    };
+    if let SaveAction::Save(id, pos) = action {
+        if let Err(e) = save_progress(id, pos as i64, db) {
+            eprintln!("audiobooks: saving progress failed: {e}");
+        }
+    }
+}
+
+// ── Chapters ──────────────────────────────────────────────────────────────────
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct Chapter {
+    pub track_id: i64,
+    /// Where it starts in its file.
+    pub start_ms: i64,
+    pub end_ms: i64,
+    pub title: String,
+}
+
+/// Chapter marks of an MP4 / M4B file: the Nero `chpl` atom (`moov/udta/chpl`).
+/// Returns `(start_ms, title)`, empty when the file has none. Only the box
+/// headers are read, so even a very large file is quick.
+pub fn read_mp4_chapters(path: &std::path::Path) -> Vec<(i64, String)> {
+    use std::io::{Read, Seek, SeekFrom};
+    fn find(f: &mut std::fs::File, mut pos: u64, end: u64, name: &[u8; 4]) -> Option<(u64, u64)> {
+        while pos + 8 <= end {
+            f.seek(SeekFrom::Start(pos)).ok()?;
+            let mut h = [0u8; 8];
+            f.read_exact(&mut h).ok()?;
+            let mut size = u32::from_be_bytes([h[0], h[1], h[2], h[3]]) as u64;
+            let mut header = 8;
+            if size == 1 {
+                let mut big = [0u8; 8];
+                f.read_exact(&mut big).ok()?;
+                size = u64::from_be_bytes(big);
+                header = 16;
+            } else if size == 0 {
+                size = end - pos;
+            }
+            if size < header {
+                return None;
+            }
+            if &h[4..8] == name {
+                return Some((pos + header, pos + size));
+            }
+            pos += size;
+        }
+        None
+    }
+    let Ok(mut f) = std::fs::File::open(path) else { return vec![] };
+    let Ok(len) = f.metadata().map(|m| m.len()) else { return vec![] };
+    let Some((moov_s, moov_e)) = find(&mut f, 0, len, b"moov") else { return vec![] };
+    let Some((udta_s, udta_e)) = find(&mut f, moov_s, moov_e, b"udta") else { return vec![] };
+    let Some((chpl_s, chpl_e)) = find(&mut f, udta_s, udta_e, b"chpl") else { return vec![] };
+    let mut data = vec![0u8; (chpl_e - chpl_s).min(4 << 20) as usize];
+    if f.seek(SeekFrom::Start(chpl_s)).is_err() || f.read_exact(&mut data).is_err() {
+        return vec![];
+    }
+    parse_chpl(&data)
+}
+
+/// The payload of a `chpl` box: version, flags, 4 reserved bytes, count, then
+/// per chapter a start time (100 ns units) and a length-prefixed title.
+pub fn parse_chpl(d: &[u8]) -> Vec<(i64, String)> {
+    if d.len() < 9 {
+        return vec![];
+    }
+    let count = d[8] as usize;
+    let mut pos = 9;
+    let mut out = Vec::new();
+    for _ in 0..count {
+        if pos + 9 > d.len() {
+            break;
+        }
+        let start = u64::from_be_bytes(d[pos..pos + 8].try_into().unwrap());
+        let n = d[pos + 8] as usize;
+        pos += 9;
+        if pos + n > d.len() {
+            break;
+        }
+        out.push(((start / 10_000) as i64, String::from_utf8_lossy(&d[pos..pos + n]).trim().to_string()));
+        pos += n;
+    }
+    out.sort_by_key(|c| c.0);
+    out
+}
+
+/// All chapters of a book in play order: the chapter marks inside each file
+/// (an `.m4b` with chapters) or, for a file without marks, the file itself.
+pub fn get_book_chapters(key: String, db: &Mutex<Connection>) -> Result<Vec<Chapter>, String> {
+    let tracks = get_book_tracks(key, db)?;
+    let mut out = Vec::new();
+    for (i, t) in tracks.iter().enumerate() {
+        let dur = t.duration_ms.unwrap_or(0);
+        let marks = read_mp4_chapters(std::path::Path::new(&t.file_path));
+        if marks.len() >= 2 {
+            for (n, (start, title)) in marks.iter().enumerate() {
+                let end = marks.get(n + 1).map(|m| m.0).unwrap_or(dur);
+                out.push(Chapter {
+                    track_id: t.id,
+                    start_ms: *start,
+                    end_ms: end.max(*start),
+                    title: if title.is_empty() { format!("Chapter {}", out.len() + 1) } else { title.clone() },
+                });
+            }
+        } else {
+            out.push(Chapter {
+                track_id: t.id,
+                start_ms: 0,
+                end_ms: dur,
+                title: t.title.clone().filter(|s| !s.trim().is_empty()).unwrap_or_else(|| format!("Chapter {}", i + 1)),
+            });
+        }
+    }
+    Ok(out)
+}
+
+/// Index of the chapter that holds `position_ms` of file `track_id`.
+pub fn chapter_at(chapters: &[Chapter], track_id: i64, position_ms: i64) -> Option<usize> {
+    chapters
+        .iter()
+        .rposition(|c| c.track_id == track_id && c.start_ms <= position_ms)
+        .or_else(|| chapters.iter().position(|c| c.track_id == track_id))
+}
+
+// ── Bookmarks ─────────────────────────────────────────────────────────────────
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct Bookmark {
+    pub id: i64,
+    pub track_id: i64,
+    pub position_ms: i64,
+    pub label: String,
+    pub created_at: String,
+}
+
+pub fn add_bookmark(track_id: i64, position_ms: i64, label: String, db: &Mutex<Connection>) -> Result<Bookmark, String> {
+    let conn = db.lock().map_err(|e| e.to_string())?;
+    conn.query_row("SELECT 1 FROM tracks WHERE id = ?1 AND kind = 'audiobook'", [track_id], |_| Ok(()))
+        .map_err(|_| "bookmarks are for audiobooks".to_string())?;
+    let position_ms = position_ms.max(0);
+    conn.execute(
+        "INSERT INTO audiobook_bookmarks (track_id, position_ms, label) VALUES (?1, ?2, ?3)",
+        params![track_id, position_ms, label.trim()],
+    )
+    .map_err(|e| e.to_string())?;
+    let id = conn.last_insert_rowid();
+    conn.query_row(
+        "SELECT id, track_id, position_ms, label, COALESCE(created_at, '') FROM audiobook_bookmarks WHERE id = ?1",
+        [id],
+        |r| Ok(Bookmark { id: r.get(0)?, track_id: r.get(1)?, position_ms: r.get(2)?, label: r.get(3)?, created_at: r.get(4)? }),
+    )
+    .map_err(|e| e.to_string())
+}
+
+/// A book's bookmarks in book order (file order, then position).
+pub fn get_bookmarks(key: String, db: &Mutex<Connection>) -> Result<Vec<Bookmark>, String> {
+    let conn = db.lock().map_err(|e| e.to_string())?;
+    let sql = format!(
+        "SELECT b.id, b.track_id, b.position_ms, b.label, COALESCE(b.created_at, '')
+         FROM audiobook_bookmarks b JOIN tracks t ON t.id = b.track_id
+         WHERE t.kind = 'audiobook' AND {BOOK_KEY} = ?1
+         ORDER BY COALESCE(t.disc_number, 0), COALESCE(t.track_number, 0), t.file_path COLLATE NOCASE, b.position_ms"
+    );
+    let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([key], |r| Ok(Bookmark { id: r.get(0)?, track_id: r.get(1)?, position_ms: r.get(2)?, label: r.get(3)?, created_at: r.get(4)? }))
+        .map_err(|e| e.to_string())?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+}
+
+pub fn delete_bookmark(id: i64, db: &Mutex<Connection>) -> Result<(), String> {
+    let conn = db.lock().map_err(|e| e.to_string())?;
+    conn.execute("DELETE FROM audiobook_bookmarks WHERE id = ?1", [id]).map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -604,6 +951,140 @@ mod tests {
         assert!(set_seconds("audiobooks.enabled", 1, &db).is_err());
         write_pref(&db.lock().unwrap(), REWIND_PREF, "abc").unwrap();
         assert_eq!(get_settings(&db).unwrap().rewind_s, 3, "junk falls back to the default");
+    }
+
+    #[test]
+    fn saver_saves_every_few_seconds_on_pause_and_on_track_change() {
+        let mut s = Saver::default();
+        // A book file starts playing at 10 s.
+        assert_eq!(step(&mut s, Some(1), true, 10_000, true), SaveAction::Nothing);
+        for i in 1..SAVE_EVERY_S - 1 {
+            assert_eq!(step(&mut s, Some(1), true, 10_000 + i as u64 * 1000, true), SaveAction::Nothing);
+        }
+        // The fifth second saves.
+        assert_eq!(step(&mut s, Some(1), true, 14_000, true), SaveAction::Save(1, 14_000));
+        // Pause saves once, then nothing while paused.
+        assert_eq!(step(&mut s, Some(1), true, 15_000, true), SaveAction::Nothing);
+        assert_eq!(step(&mut s, Some(1), true, 16_000, false), SaveAction::Save(1, 16_000));
+        assert_eq!(step(&mut s, Some(1), true, 16_000, false), SaveAction::Nothing);
+        // Track change saves the file that was playing (at its last position).
+        assert_eq!(step(&mut s, Some(2), true, 0, true), SaveAction::Save(1, 16_000));
+        // Playback stops (track becomes None): the last book file is saved too.
+        assert_eq!(step(&mut s, Some(2), true, 1_000, true), SaveAction::Nothing);
+        assert_eq!(step(&mut s, None, false, 0, false), SaveAction::Save(2, 1_000));
+    }
+
+    #[test]
+    fn saver_ignores_music() {
+        let mut s = Saver::default();
+        for i in 0..20 {
+            assert_eq!(step(&mut s, Some(7), false, i * 1000, true), SaveAction::Nothing);
+        }
+        assert_eq!(step(&mut s, Some(8), false, 0, true), SaveAction::Nothing);
+    }
+
+    fn chpl(entries: &[(u64, &str)]) -> Vec<u8> {
+        let mut d = vec![1, 0, 0, 0, 0, 0, 0, 0, entries.len() as u8];
+        for (ms, title) in entries {
+            d.extend_from_slice(&(ms * 10_000).to_be_bytes());
+            d.push(title.len() as u8);
+            d.extend_from_slice(title.as_bytes());
+        }
+        d
+    }
+
+    #[test]
+    fn chpl_payload_is_parsed() {
+        let d = chpl(&[(0, "Intro"), (90_500, "Part One"), (400_000, "Épilogue")]);
+        assert_eq!(
+            parse_chpl(&d),
+            vec![(0, "Intro".to_string()), (90_500, "Part One".to_string()), (400_000, "Épilogue".to_string())]
+        );
+        // Truncated or empty data never panics.
+        assert!(parse_chpl(&[]).is_empty());
+        assert_eq!(parse_chpl(&d[..d.len() - 3]).len(), 2);
+        // Out-of-order marks are sorted.
+        assert_eq!(parse_chpl(&chpl(&[(5000, "b"), (0, "a")]))[0].1, "a");
+    }
+
+    #[test]
+    fn chapters_of_a_real_mp4_box_tree_and_of_plain_files() {
+        // moov { udta { chpl } } after an mdat, like most .m4b files.
+        let payload = chpl(&[(0, "One"), (60_000, "Two")]);
+        let boxed = |name: &[u8; 4], body: &[u8]| {
+            let mut b = ((body.len() + 8) as u32).to_be_bytes().to_vec();
+            b.extend_from_slice(name);
+            b.extend_from_slice(body);
+            b
+        };
+        let mut file = boxed(b"ftyp", b"M4B \0\0\0\0");
+        file.extend(boxed(b"mdat", &[0u8; 100]));
+        file.extend(boxed(b"moov", &boxed(b"udta", &boxed(b"chpl", &payload))));
+        let dir = std::env::temp_dir().join(format!("halo-chpl-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("b.m4b");
+        std::fs::write(&path, &file).unwrap();
+        assert_eq!(read_mp4_chapters(&path), vec![(0, "One".to_string()), (60_000, "Two".to_string())]);
+        assert!(read_mp4_chapters(&dir.join("missing.m4b")).is_empty());
+
+        // A book with this file (2 chapters) and a plain second file (1 chapter).
+        let conn = db();
+        let p1 = path.to_string_lossy().to_string();
+        add(&conn, 1, &p1, "Book", Some("Audiobook"), 120_000);
+        add(&conn, 2, "/nowhere/02.mp3", "Book", Some("Audiobook"), 30_000);
+        reclassify(&conn).unwrap();
+        let db = Mutex::new(conn);
+        let ch = get_book_chapters("Book".into(), &db).unwrap();
+        assert_eq!(
+            ch.iter().map(|c| (c.track_id, c.start_ms, c.end_ms, c.title.as_str())).collect::<Vec<_>>(),
+            vec![(1, 0, 60_000, "One"), (1, 60_000, 120_000, "Two"), (2, 0, 30_000, "T2")]
+        );
+        assert_eq!(chapter_at(&ch, 1, 59_999), Some(0));
+        assert_eq!(chapter_at(&ch, 1, 60_000), Some(1));
+        assert_eq!(chapter_at(&ch, 2, 5), Some(2));
+        assert_eq!(chapter_at(&ch, 99, 5), None);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn bookmarks_are_per_book_and_ordered() {
+        let conn = db();
+        add(&conn, 1, "/b/Dune/01.mp3", "Dune", Some("Audiobook"), 600_000);
+        add(&conn, 2, "/b/Dune/02.mp3", "Dune", Some("Audiobook"), 600_000);
+        add(&conn, 3, "/b/Hobbit/01.mp3", "Hobbit", Some("Audiobook"), 600_000);
+        add(&conn, 4, "/m/a.mp3", "Album", Some("Rock"), 200_000);
+        reclassify(&conn).unwrap();
+        let db = Mutex::new(conn);
+        let late = add_bookmark(2, 5_000, " Great line ".into(), &db).unwrap();
+        assert_eq!(late.label, "Great line");
+        add_bookmark(1, 90_000, "Start".into(), &db).unwrap();
+        add_bookmark(1, 10_000, "".into(), &db).unwrap();
+        add_bookmark(3, 1_000, "Other book".into(), &db).unwrap();
+        assert!(add_bookmark(4, 1_000, "music".into(), &db).is_err());
+        let dune = get_bookmarks("Dune".into(), &db).unwrap();
+        assert_eq!(dune.iter().map(|b| (b.track_id, b.position_ms)).collect::<Vec<_>>(), vec![(1, 10_000), (1, 90_000), (2, 5_000)]);
+        delete_bookmark(late.id, &db).unwrap();
+        assert_eq!(get_bookmarks("Dune".into(), &db).unwrap().len(), 2);
+        assert_eq!(get_bookmarks("Hobbit".into(), &db).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn speed_follows_the_book_and_music_is_always_normal() {
+        let conn = db();
+        add(&conn, 1, "/b/Dune/01.mp3", "Dune", Some("Audiobook"), 600_000);
+        add(&conn, 2, "/m/a.mp3", "Album", Some("Rock"), 200_000);
+        reclassify(&conn).unwrap();
+        assert_eq!(speed_for_track(&conn, 1), 1.0, "default speed");
+        assert_eq!(speed_for_track(&conn, 2), 1.0);
+        let db = Mutex::new(conn);
+        set_default_speed(1.25, &db).unwrap();
+        assert_eq!(speed_for_track(&db.lock().unwrap(), 1), 1.25);
+        assert_eq!(speed_for_track(&db.lock().unwrap(), 2), 1.0, "music ignores it");
+        db.lock().unwrap().execute("INSERT INTO audiobook_state (book_key, speed) VALUES ('Dune', 1.75)", []).unwrap();
+        assert_eq!(speed_for_track(&db.lock().unwrap(), 1), 1.75);
+        assert_eq!(get_book_speed("Dune".into(), &db).unwrap(), 1.75);
+        assert_eq!(get_book_speed("Other".into(), &db).unwrap(), 1.25);
+        assert_eq!(set_default_speed(9.0, &db).unwrap().default_speed, 3.0);
     }
 
     #[test]

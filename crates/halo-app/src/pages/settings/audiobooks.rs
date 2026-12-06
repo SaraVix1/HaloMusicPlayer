@@ -21,6 +21,7 @@ pub enum Msg {
     RemoveFolder(usize),
     /// Seconds option (preference key, value).
     Seconds(&'static str, i64),
+    DefaultSpeed(f32),
     /// The saved settings came back.
     Saved(Result<Settings, String>),
 }
@@ -78,6 +79,12 @@ pub fn update(app: &mut Halo, m: Msg) -> Task<Message> {
             }
             bg(&app.backend, move |b| audiobooks::set_seconds(key, secs, b.db()), |r| am(Msg::Saved(r)))
         }
+        Msg::DefaultSpeed(v) => {
+            if let Some(s) = app.pages.audiobooks.settings.as_mut() {
+                s.default_speed = v;
+            }
+            bg(&app.backend, move |b| audiobooks::set_default_speed(v, b.db()), |r| am(Msg::Saved(r)))
+        }
         Msg::Saved(r) => {
             match r {
                 Ok(s) => app.pages.audiobooks.settings = Some(s),
@@ -123,6 +130,7 @@ pub fn view(app: &Halo) -> Element<'_, Message> {
         skip_back_s: audiobooks::DEFAULT_SKIP_BACK_S,
         skip_forward_s: audiobooks::DEFAULT_SKIP_FORWARD_S,
         rewind_s: audiobooks::DEFAULT_REWIND_S,
+        default_speed: audiobooks::DEFAULT_SPEED,
     });
 
     let mut col = column![
@@ -178,6 +186,16 @@ pub fn view(app: &Halo) -> Element<'_, Message> {
             "Skip forward",
             "Forward button while a book plays.",
             seconds_seg(s.skip_forward_s, audiobooks::SKIP_FORWARD_PREF, &[15, 30, 45, 60, 90]),
+        ))
+        .push(setting_row(
+            "Default speed",
+            "Playback speed of a book you haven't set a speed for. You can change it per book in the player.",
+            segmented(
+                audiobooks::SPEEDS
+                    .iter()
+                    .map(|&v| (crate::pages::audiobooks::speed_label(v), None, (s.default_speed - v).abs() < 0.01, am(Msg::DefaultSpeed(v))))
+                    .collect(),
+            ),
         ))
         .push(setting_row(
             "Rewind on resume",

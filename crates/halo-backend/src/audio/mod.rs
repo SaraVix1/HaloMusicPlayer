@@ -1,8 +1,10 @@
 pub mod eq;
 pub mod local_input;
 pub mod media_controls;
+pub mod mp4;
 pub mod resampler;
 pub mod spectrum;
+pub mod stretch;
 
 use eq::EqSource;
 use halo_core::audio_event::AudioEvent;
@@ -12,6 +14,7 @@ use resampler::{PositionSource, ResampledSource, device_sample_rate};
 use rodio::{Decoder, OutputStream, Sink, Source};
 use serde::Serialize;
 use spectrum::{SpectrumBuffer, SpectrumTap};
+use stretch::{SpeedControl, SpeedSource};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
@@ -38,6 +41,8 @@ pub struct PlayerState {
     pub position_ms: u64,
     pub duration_ms: Option<u64>,
     pub volume: f32,
+    /// Playback speed (1.0 = normal; audiobooks only).
+    pub speed: f32,
 }
 
 impl Default for PlayerState {
@@ -48,6 +53,7 @@ impl Default for PlayerState {
             position_ms: 0,
             duration_ms: None,
             volume: 0.75,
+            speed: 1.0,
         }
     }
 }
@@ -72,6 +78,7 @@ enum Command {
         reply: Sender<Result<(), String>>,
     },
     SetVolume(f32),
+    SetSpeed(f32),
     /// Reopen the output stream on the current system-default device, resuming
     /// the current track in place. Sent when the OS default output changes.
     RebuildOutput {
@@ -102,6 +109,7 @@ struct Worker {
     /// True once `AudioEvent::NearEnd` has been sent for the current track.
     near_end_sent: bool,
     volume: f32,
+    speed: Arc<SpeedControl>,
     state: Arc<Mutex<PlayerState>>,
     output_sample_rate: u32,
     event_tx: Sender<AudioEvent>,
@@ -137,6 +145,7 @@ impl Worker {
             s.position_ms = self.current_position_ms();
             s.duration_ms = self.duration_ms;
             s.volume = self.volume;
+            s.speed = self.speed.get();
         }
     }
 
@@ -280,6 +289,7 @@ impl PlayerHandle {
                     position_counter: Arc::new(AtomicU64::new(0)),
                     near_end_sent: false,
                     volume: initial_vol,
+                    speed: SpeedControl::new(),
                     state: state_for_thread,
                     output_sample_rate,
                     event_tx,
@@ -381,6 +391,7 @@ impl PlayerHandle {
                                 };
                                 let _ = reply.send(result);
                             }
+                            Command::SetSpeed(v) => worker.speed.set(v),
                             Command::SetVolume(v) => {
                                 let clamped = v.clamp(0.0, 1.0);
                                 worker.volume = clamped;
@@ -491,6 +502,11 @@ impl PlayerHandle {
         let _ = self.send(Command::SetVolume(volume));
     }
 
+    /// Playback speed, 0.5 – 3.0 (pitch stays); music always plays at 1.0.
+    pub fn set_speed(&self, speed: f32) {
+        let _ = self.send(Command::SetSpeed(speed));
+    }
+
     /// Reopen the output on the current system-default device, resuming the
     /// current track in place. Called when the OS default output changes.
     pub fn rebuild_output(&self) -> Result<(), String> {
@@ -520,6 +536,19 @@ impl AudioBackend for PlayerHandle {
 // Worker helpers
 // ---------------------------------------------------------------------------
 
+/// A decoder for any supported file. MP4 / M4A / M4B go through our own decoder
+/// (rodio's panics on them, see `mp4`); a decoder that panics on some other odd
+/// file must not take the audio thread (or a worker) down, so that becomes an error.
+pub fn open_decoder(mut input: Box<dyn MediaInput>) -> Result<Box<dyn Source<Item = i16> + Send>, String> {
+    if mp4::looks_like_mp4(&mut *input) {
+        return Ok(Box::new(mp4::Mp4Decoder::new(input)?));
+    }
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| Decoder::new(input))) {
+        Ok(d) => Ok(Box::new(d.map_err(|e| format!("decode: {e}"))?)),
+        Err(_) => Err("decode: the decoder crashed on this file".into()),
+    }
+}
+
 fn decode_resampled(
     input: Box<dyn MediaInput>,
     output_rate: u32,
@@ -527,8 +556,9 @@ fn decode_resampled(
     eq_state: Arc<eq::EqState>,
     spectrum_buf: SpectrumBuffer,
     skip_ms: u64,
+    speed: Arc<SpeedControl>,
 ) -> Result<(SpectrumTap<eq::StereoExpander>, Option<u64>), String> {
-    let decoder = Decoder::new(input).map_err(|e| format!("decode: {e}"))?;
+    let decoder = open_decoder(input)?;
     let duration_ms = decoder.total_duration().map(|d| d.as_millis() as u64);
     // Apply the skip BEFORE PositionSource so the counter only counts post-seek samples.
     // skip_duration tries try_seek first (fast path); for unseekable sources like FLAC
@@ -541,7 +571,8 @@ fn decode_resampled(
     };
     let resampled = ResampledSource::new(converted, output_rate);
     let position = PositionSource::new(resampled, counter);
-    let eq = EqSource::new(position, Arc::clone(&eq_state));
+    let stretched = SpeedSource::new(position, speed);
+    let eq = EqSource::new(stretched, Arc::clone(&eq_state));
     let expander = eq::StereoExpander::new(eq, eq_state);
     Ok((SpectrumTap::new(expander, spectrum_buf), duration_ms))
 }
@@ -612,7 +643,7 @@ fn load_into_worker(
 ) -> Result<(), String> {
     let counter = Arc::new(AtomicU64::new(0));
     let eq = Arc::clone(&worker.eq_state);
-    let (source, duration_ms) = decode_resampled(input, worker.output_sample_rate, counter.clone(), eq, Arc::clone(&worker.spectrum_buf), skip_ms)?;
+    let (source, duration_ms) = decode_resampled(input, worker.output_sample_rate, counter.clone(), eq, Arc::clone(&worker.spectrum_buf), skip_ms, Arc::clone(&worker.speed))?;
     let channels = source.channels();
 
     let new_sink = Sink::try_new(handle).map_err(|e| e.to_string())?;
@@ -647,7 +678,7 @@ fn start_crossfade(
 
     let counter = Arc::new(AtomicU64::new(0));
     let eq = Arc::clone(&worker.eq_state);
-    let (source, duration_ms) = decode_resampled(input, worker.output_sample_rate, counter.clone(), eq, Arc::clone(&worker.spectrum_buf), 0)?;
+    let (source, duration_ms) = decode_resampled(input, worker.output_sample_rate, counter.clone(), eq, Arc::clone(&worker.spectrum_buf), 0, Arc::clone(&worker.speed))?;
     let channels = source.channels();
 
     let new_sink = Sink::try_new(handle).map_err(|e| e.to_string())?;

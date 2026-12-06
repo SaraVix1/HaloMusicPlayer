@@ -318,6 +318,8 @@ struct Info {
     playing: bool,
     duration: u64,
     pos: u64,
+    /// Playing an audiobook: back / forward skip seconds.
+    book: bool,
 }
 
 fn info(app: &Halo) -> Info {
@@ -336,6 +338,7 @@ fn info(app: &Halo) -> Info {
         playing: app.is_playing(),
         duration: p.player.duration_ms.unwrap_or(0),
         pos: app.mini.scrub.unwrap_or(p.player.position_ms),
+        book: track.is_some_and(|t| t.book_key.is_some()),
     }
 }
 
@@ -381,6 +384,21 @@ fn transport<'a>(app: &Halo, i: &Info, icon_px: f32, play_px: f32) -> Element<'a
             .style(theme::btn_icon)
             .on_press_maybe(i.has_track.then_some(Message::Player(c)))
     };
+    // An audiobook: skip seconds (the Settings → Audiobooks lengths) instead of changing file.
+    let ab = &app.pages.audiobooks;
+    let seconds = |ic: Icon, forward: bool, secs: i64| -> Element<'a, Message> {
+        use crate::pages::audiobooks::{am, AMsg};
+        crate::ui::tip(
+            button(
+                row![icon(ic, icon_px), text(secs.to_string()).size(theme::SMALL)].spacing(2).align_y(Alignment::Center),
+            )
+            .padding(0)
+            .style(theme::btn_icon)
+            .on_press(am(AMsg::Skip(forward))),
+            format!("{} {secs} s", if forward { "Forward" } else { "Back" }),
+            Position::Bottom,
+        )
+    };
     let play_icon: Element<'a, Message> = if i.playing {
         icon(Icon::Pause, play_px * 0.5).into()
     } else {
@@ -388,12 +406,12 @@ fn transport<'a>(app: &Halo, i: &Info, icon_px: f32, play_px: f32) -> Element<'a
     };
     let play_enabled = i.has_track || p.player.status != halo_backend::audio::PlaybackStatus::Stopped;
     row![
-        skip(Icon::SkipBack, PlayerCmd::Previous),
+        if i.book { seconds(Icon::RotateCcw, false, ab.skip_back_s()) } else { skip(Icon::SkipBack, PlayerCmd::Previous).into() },
         button(center(play_icon).width(play_px).height(play_px))
             .padding(0)
             .style(theme::btn_play)
             .on_press_maybe(play_enabled.then_some(Message::Player(PlayerCmd::TogglePlay))),
-        skip(Icon::SkipForward, PlayerCmd::Next),
+        if i.book { seconds(Icon::RotateCw, true, ab.skip_forward_s()) } else { skip(Icon::SkipForward, PlayerCmd::Next).into() },
     ]
     .spacing(6)
     .align_y(Alignment::Center)

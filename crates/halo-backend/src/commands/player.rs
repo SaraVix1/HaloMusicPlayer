@@ -46,6 +46,8 @@ pub struct CurrentTrack {
     pub album_art_path: Option<String>,
     pub file_path: String,
     pub rating: i64,
+    /// The book this file belongs to (`Some` for audiobooks, see `commands::audiobooks`).
+    pub book_key: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -251,7 +253,8 @@ fn fetch_current_track(conn: &Connection, track_id: i64) -> Option<CurrentTrack>
                  WHERE ta.track_id = t.id ORDER BY a.name COLLATE NOCASE)),
                 (SELECT GROUP_CONCAT(name, '||') FROM (
                  SELECT c.name FROM track_composers tc JOIN composers c ON c.id = tc.composer_id
-                 WHERE tc.track_id = t.id ORDER BY c.name COLLATE NOCASE))
+                 WHERE tc.track_id = t.id ORDER BY c.name COLLATE NOCASE)),
+                CASE WHEN t.kind = 'audiobook' THEN COALESCE(NULLIF(t.album_name, ''), t.title, '') END
          FROM tracks t WHERE t.id = ?1",
         [track_id],
         |row| {
@@ -264,6 +267,7 @@ fn fetch_current_track(conn: &Connection, track_id: i64) -> Option<CurrentTrack>
                 album_art_path: row.get(3)?,
                 file_path: row.get(4)?,
                 rating: row.get(5)?,
+                book_key: row.get(8)?,
                 artists: artists_csv
                     .map(|s| s.split("||").map(String::from).collect())
                     .unwrap_or_default(),
@@ -340,6 +344,7 @@ fn load_index(
     let Some((track_id, file_path)) = track_at_index(conn, index)? else {
         return Ok(false);
     };
+    crate::commands::audiobooks::apply_speed(conn, player, track_id);
     player.load_and_play(track_id, PathBuf::from(file_path))?;
     write_string(conn, KEY_CURRENT_INDEX, &index.to_string())?;
     Ok(true)
@@ -391,6 +396,9 @@ pub fn resume_on_launch(app: &Backend) {
     };
 
     let (track_id, file_path) = track;
+    if let Ok(conn) = db.lock() {
+        crate::commands::audiobooks::apply_speed(&conn, player, track_id);
+    }
     if player.load_and_play(track_id, PathBuf::from(file_path)).is_err() {
         return;
     }
@@ -1171,6 +1179,7 @@ fn on_near_end(app: &Backend, _track_id: i64, remaining_ms: u64) -> bool {
         return false;
     };
 
+    crate::commands::audiobooks::apply_speed(&conn, player_handle, next_track_id);
     if player_handle
         .load_and_crossfade(next_track_id, PathBuf::from(file_path), crossfade_ms)
         .is_ok()

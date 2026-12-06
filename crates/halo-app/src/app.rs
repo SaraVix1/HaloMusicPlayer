@@ -348,6 +348,8 @@ impl Halo {
             lyrics::on_track(self, id),
             fullscreen::on_track(self),
             self.refresh_accent(),
+            // A book's chapter list shows per-file progress: refresh it when the file changes.
+            crate::pages::audiobooks::on_track_changed(self),
         ])
     }
 
