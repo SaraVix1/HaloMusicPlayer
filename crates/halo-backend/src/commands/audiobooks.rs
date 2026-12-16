@@ -28,8 +28,8 @@ pub const DEFAULT_SPEED_PREF: &str = "audiobooks.default_speed";
 
 /// Defaults: the usual audiobook skip lengths, and a few seconds of
 /// re-listening when you resume.
-pub const DEFAULT_SKIP_BACK_S: i64 = 15;
-pub const DEFAULT_SKIP_FORWARD_S: i64 = 30;
+pub const DEFAULT_SKIP_BACK_S: i64 = 5;
+pub const DEFAULT_SKIP_FORWARD_S: i64 = 5;
 pub const DEFAULT_REWIND_S: i64 = 3;
 /// Speed a book starts at, until you pick one for it.
 pub const DEFAULT_SPEED: f32 = 1.0;
@@ -1073,7 +1073,7 @@ mod tests {
     fn settings_defaults_and_limits() {
         let conn = db();
         let st = read_settings(&conn);
-        assert_eq!((st.enabled, st.skip_back_s, st.skip_forward_s, st.rewind_s), (true, 15, 30, 3));
+        assert_eq!((st.enabled, st.skip_back_s, st.skip_forward_s, st.rewind_s), (true, 5, 5, 3));
         let db = Mutex::new(conn);
         assert_eq!(set_seconds(SKIP_BACK_PREF, 10, &db).unwrap().skip_back_s, 10);
         assert_eq!(set_seconds(SKIP_FORWARD_PREF, 9999, &db).unwrap().skip_forward_s, 600);

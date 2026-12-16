@@ -227,12 +227,12 @@ pub fn view(app: &Halo) -> Element<'_, Message> {
         .push(setting_row(
             "Skip back",
             "Back button while a book plays.",
-            seconds_seg(s.skip_back_s, audiobooks::SKIP_BACK_PREF, &[10, 15, 30, 45, 60]),
+            seconds_seg(s.skip_back_s, audiobooks::SKIP_BACK_PREF, &[3, 5, 10, 15, 30, 45, 60]),
         ))
         .push(setting_row(
             "Skip forward",
             "Forward button while a book plays.",
-            seconds_seg(s.skip_forward_s, audiobooks::SKIP_FORWARD_PREF, &[15, 30, 45, 60, 90]),
+            seconds_seg(s.skip_forward_s, audiobooks::SKIP_FORWARD_PREF, &[3, 5, 10, 15, 30, 45, 60, 90]),
         ))
         .push(setting_row(
             "Default speed",
