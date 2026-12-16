@@ -421,7 +421,7 @@ Saves multiply by the same scale and clamp again; a window dropped outside the w
 
 **Cause.** Books live in the same `tracks` table as music. `tracks.kind` is `'music'` or `'audiobook'`, set by `commands::audiobooks::reclassify` (genre Audiobook / Spoken Word, `.m4b`, the folders in `audiobooks.folders`; master switch `audiobooks.enabled`, off = all music). Nothing filters automatically.
 
-**Fix / rule.** Any new user-facing listing of songs, albums, artists, genres … must add `t.kind = 'music'` (`library::MUSIC`); junction joins use `AND x.track_id IN (SELECT id FROM tracks WHERE kind = 'music')`. Lookups by track id (player, lyrics, covers) stay unfiltered; the tag editor shows books too. `reclassify` runs after migration 016, every scan, `import_paths` and tag-editor save / undo — call it after any new code path that changes genres or adds files. The test `music_views_do_not_see_books` covers the main views.
+**Fix / rule.** Any new user-facing listing of songs, albums, artists, genres … must add `t.kind = 'music'` (`library::MUSIC`); junction joins use `AND x.track_id IN (SELECT id FROM tracks WHERE kind = 'music')`. Lookups by track id (player, lyrics, covers) stay unfiltered; the tag editor shows books too. `reclassify` runs after migration 016, every scan, `import_paths` and tag-editor save / undo — call it after any new code path that changes genres or adds files. The test `music_views_do_not_see_books` covers the main views. Only scanned songs can be books, so an audiobook folder outside the library is also added as a library folder (`audiobooks::add_folder`); the scanner takes `.opus` / `.wma`, but no decoder plays them.
 
 ---
 

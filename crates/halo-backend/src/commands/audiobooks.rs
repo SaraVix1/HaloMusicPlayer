@@ -212,6 +212,48 @@ pub fn set_folders(app: &Backend, folders: Vec<String>) -> Result<Settings, Stri
     Ok(settings)
 }
 
+/// Is `path` a library folder, or inside one?
+fn in_library(conn: &Connection, path: &str) -> Result<bool, String> {
+    let err = |e: rusqlite::Error| e.to_string();
+    let p = format!("{}/", norm_path(path.trim()));
+    let mut stmt = conn.prepare("SELECT path FROM folders").map_err(err)?;
+    let roots = stmt
+        .query_map([], |r| r.get::<_, String>(0))
+        .map_err(err)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(err)?;
+    Ok(roots.iter().any(|root| {
+        let root = format!("{}/", norm_path(root));
+        if cfg!(windows) {
+            p.to_lowercase().starts_with(&root.to_lowercase())
+        } else {
+            p.starts_with(&root)
+        }
+    }))
+}
+
+/// Add an audiobook folder. A folder outside the library also becomes a
+/// library folder and is scanned (in the background), or its files would
+/// never be seen.
+pub fn add_folder(app: &Backend, path: String) -> Result<Settings, String> {
+    let (mut folders, outside) = {
+        let conn = app.db().lock().map_err(|e| e.to_string())?;
+        (read_settings(&conn).folders, !in_library(&conn, &path)?)
+    };
+    folders.push(path.clone());
+    let settings = set_folders(app, folders)?;
+    if outside {
+        crate::commands::folders::add_folder(path, app.clone(), app.db())?;
+        let app = app.clone();
+        std::thread::spawn(move || {
+            if let Err(e) = crate::commands::scan::scan_library(app, false) {
+                eprintln!("audiobooks: scanning the new folder failed: {e}");
+            }
+        });
+    }
+    Ok(settings)
+}
+
 /// Skip back / forward / rewind seconds (`key` is one of the `*_PREF` names above).
 pub fn set_seconds(key: &str, value: i64, db: &Mutex<Connection>) -> Result<Settings, String> {
     if ![SKIP_BACK_PREF, SKIP_FORWARD_PREF, REWIND_PREF].contains(&key) {
@@ -813,6 +855,17 @@ mod tests {
         assert!(!is_audiobook("/media/Books/01.mp3", &[], &s(&[""])));
         // Windows-style separators compare the same.
         assert!(is_audiobook("C:\\Books\\Dune\\01.mp3", &[], &s(&["C:/Books"])));
+    }
+
+    #[test]
+    fn folders_outside_the_library_are_detected() {
+        let conn = db();
+        conn.execute("INSERT INTO folders (path) VALUES ('/m/Songs')", []).unwrap();
+        assert!(in_library(&conn, "/m/Songs").unwrap());
+        assert!(in_library(&conn, "/m/Songs/Books/").unwrap());
+        assert!(!in_library(&conn, "/m/AudioBooks").unwrap());
+        assert!(!in_library(&conn, "/m/Songs2").unwrap());
+        assert!(!in_library(&conn, "/m").unwrap());
     }
 
     #[test]

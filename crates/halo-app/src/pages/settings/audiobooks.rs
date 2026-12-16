@@ -58,9 +58,7 @@ pub fn update(app: &mut Halo, m: Msg) -> Task<Message> {
         ),
         Msg::Picked(None) => Task::none(),
         Msg::Picked(Some(path)) => {
-            let mut list = folders(app);
-            list.push(path);
-            bg(&app.backend, move |b| audiobooks::set_folders(&b, list), |r| am(Msg::Saved(r)))
+            bg(&app.backend, move |b| audiobooks::add_folder(&b, path), |r| am(Msg::Saved(r)))
         }
         Msg::RemoveFolder(i) => {
             let mut list = folders(app);
@@ -168,7 +166,7 @@ pub fn view(app: &Halo) -> Element<'_, Message> {
     }
     let folders_col = column![
         label("Audiobook folders"),
-        ui::muted("Every song in these folders is an audiobook. Books are also found by genre (Audiobook, Spoken Word) and by .m4b files.", theme::SMALL),
+        ui::muted("Every song in these folders is an audiobook; a folder outside your library is added to it and scanned. Books are also found by genre (Audiobook, Spoken Word) and by .m4b files.", theme::SMALL),
         outline_btn(Some(icon(Icon::FolderOpen, 15.0).into()), "Add folder", Some(am(Msg::AddFolder))),
         list,
     ]
