@@ -80,6 +80,11 @@ pub fn read_scan_options(conn: &Connection) -> rusqlite::Result<(String, Vec<Str
 }
 
 pub fn run_scan(app: Backend, options: ScanOptions) -> Result<ScanSummary, String> {
+    run_scan_folders(app, options, None)
+}
+
+/// `run_scan` limited to the folders in `only` (by id); `None` scans them all.
+pub fn run_scan_folders(app: Backend, options: ScanOptions, only: Option<&[i64]>) -> Result<ScanSummary, String> {
     let _busy = crate::busy::Guard::new();
     let state = app.state::<Mutex<Connection>>();
     let cache_dir = app
@@ -89,10 +94,13 @@ pub fn run_scan(app: Backend, options: ScanOptions) -> Result<ScanSummary, Strin
         .join("album-art");
     std::fs::create_dir_all(&cache_dir).map_err(|e| e.to_string())?;
 
-    let folders: Vec<(i64, PathBuf)> = {
+    let mut folders: Vec<(i64, PathBuf)> = {
         let conn = state.lock().map_err(|e| e.to_string())?;
         managed_folders(&conn)?
     };
+    if let Some(ids) = only {
+        folders.retain(|(id, _)| ids.contains(id));
+    }
 
     let mut files: Vec<(i64, PathBuf)> = Vec::new();
     // Per folder: what the walk found (as stored paths) and whether it read everything.

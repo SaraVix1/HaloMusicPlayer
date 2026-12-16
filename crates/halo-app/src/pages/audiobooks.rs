@@ -37,6 +37,8 @@ const BOOKS: GridSpec = GridSpec {
 pub struct AbState {
     /// Master switch and options; `None` until read (startup).
     pub settings: Option<Settings>,
+    /// A scan was started from Settings → Audiobooks (show its progress there).
+    pub scanned: bool,
     pub books: Coll<Book>,
     /// The book whose page / player view is open.
     pub detail: Option<Detail>,

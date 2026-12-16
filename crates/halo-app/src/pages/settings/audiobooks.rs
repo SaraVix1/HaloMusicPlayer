@@ -6,11 +6,11 @@ use iced::widget::{button, column, container, row, Space};
 use iced::{Alignment, Element, Length, Padding, Task};
 
 use super::appearance::segmented;
-use super::{label, msg, outline_btn, section_header, setting_row, Msg as SMsg};
+use super::{label, library, msg, outline_btn, section_header, setting_row, Msg as SMsg};
 use crate::app::{bg, Halo, Message};
 use crate::icons::{icon, Icon};
 use crate::theme::{self, a, t};
-use crate::ui;
+use crate::ui::{self, spin, spin_angle, Spinner};
 use crate::widgets::line;
 
 #[derive(Debug, Clone)]
@@ -22,6 +22,10 @@ pub enum Msg {
     /// Seconds option (preference key, value).
     Seconds(&'static str, i64),
     DefaultSpeed(f32),
+    /// Scan the audiobook folders.
+    Rescan,
+    /// The folder list was changed: scan it.
+    FoldersSaved(Result<Settings, String>),
     /// The saved settings came back.
     Saved(Result<Settings, String>),
 }
@@ -58,14 +62,16 @@ pub fn update(app: &mut Halo, m: Msg) -> Task<Message> {
         ),
         Msg::Picked(None) => Task::none(),
         Msg::Picked(Some(path)) => {
-            bg(&app.backend, move |b| audiobooks::add_folder(&b, path), |r| am(Msg::Saved(r)))
+            let mut list = folders(app);
+            list.push(path);
+            bg(&app.backend, move |b| audiobooks::set_folders(&b, list), |r| am(Msg::FoldersSaved(r)))
         }
         Msg::RemoveFolder(i) => {
             let mut list = folders(app);
             if i < list.len() {
                 list.remove(i);
             }
-            bg(&app.backend, move |b| audiobooks::set_folders(&b, list), |r| am(Msg::Saved(r)))
+            bg(&app.backend, move |b| audiobooks::set_folders(&b, list), |r| am(Msg::FoldersSaved(r)))
         }
         Msg::Seconds(key, secs) => {
             if let Some(s) = app.pages.audiobooks.settings.as_mut() {
@@ -83,6 +89,20 @@ pub fn update(app: &mut Halo, m: Msg) -> Task<Message> {
             }
             bg(&app.backend, move |b| audiobooks::set_default_speed(v, b.db()), |r| am(Msg::Saved(r)))
         }
+        Msg::Rescan => {
+            let scan = library::start_scan(app, audiobooks::rescan);
+            app.pages.audiobooks.scanned = true;
+            scan
+        }
+        Msg::FoldersSaved(Ok(s)) => {
+            let any = !s.folders.is_empty();
+            app.pages.audiobooks.settings = Some(s);
+            app.pages.audiobooks.scanned &= any;
+            let scan = if any { update(app, Msg::Rescan) } else { Task::none() };
+            // A removed folder's songs are now counted as missing.
+            Task::batch([scan, library::missing_count(app)])
+        }
+        Msg::FoldersSaved(Err(e)) => Task::done(super::err(e)),
         Msg::Saved(r) => {
             match r {
                 Ok(s) => app.pages.audiobooks.settings = Some(s),
@@ -144,6 +164,8 @@ pub fn view(app: &Halo) -> Element<'_, Message> {
     }
 
     // Folders.
+    let lib = &app.pages.settings.library;
+    let busy = lib.scanning;
     let mut list = column![].spacing(4);
     for (i, f) in s.folders.iter().enumerate() {
         let base = container(row![line(f.clone()).size(theme::BODY).width(Length::Fill), Space::new().width(15)].align_y(Alignment::Center))
@@ -155,7 +177,10 @@ pub fn view(app: &Halo) -> Element<'_, Message> {
                 ..Default::default()
             });
         let remove = container(
-            button(icon(Icon::X, 15.0)).padding(0).style(theme::btn_text(k.muted_fg, k.destructive)).on_press(am(Msg::RemoveFolder(i))),
+            button(icon(Icon::X, 15.0))
+                .padding(0)
+                .style(theme::btn_text(k.muted_fg, k.destructive))
+                .on_press_maybe((!busy).then(|| am(Msg::RemoveFolder(i)))),
         )
         .width(Length::Fill)
         .height(Length::Fill)
@@ -164,14 +189,38 @@ pub fn view(app: &Halo) -> Element<'_, Message> {
         .align_y(Alignment::Center);
         list = list.push(iced::widget::hover(base, remove));
     }
-    let folders_col = column![
+    let rescan_icon: Element<'_, Message> = if busy {
+        spin(Spinner::Refresh, 15.0, spin_angle(), k.foreground).into()
+    } else {
+        icon(Icon::RefreshCw, 15.0).into()
+    };
+    let buttons = row![
+        outline_btn(
+            Some(icon(Icon::FolderOpen, 15.0).into()),
+            "Add folder",
+            (!busy).then(|| am(Msg::AddFolder)),
+        ),
+        outline_btn(
+            Some(rescan_icon),
+            if busy { "Scanning…" } else { "Rescan" },
+            (!s.folders.is_empty() && !busy).then(|| am(Msg::Rescan)),
+        ),
+    ]
+    .spacing(12);
+    let mut folders_col = column![
         label("Audiobook folders"),
-        ui::muted("Every song in these folders is an audiobook; a folder outside your library is added to it and scanned. Books are also found by genre (Audiobook, Spoken Word) and by .m4b files.", theme::SMALL),
-        outline_btn(Some(icon(Icon::FolderOpen, 15.0).into()), "Add folder", Some(am(Msg::AddFolder))),
+        ui::muted("Every song in these folders is an audiobook, and they stay out of your music folders. Books are also found by genre (Audiobook, Spoken Word) and by .m4b files.", theme::SMALL),
+        buttons,
         list,
     ]
     .spacing(10)
     .padding(Padding::from([12.0, 0.0]));
+    // Progress of a scan started from here.
+    if app.pages.audiobooks.scanned {
+        if let Some(p) = &lib.progress {
+            folders_col = folders_col.push(library::scan_card(p));
+        }
+    }
     col = col.push(folders_col).push(ui::hline_alpha(0.5));
 
     col = col

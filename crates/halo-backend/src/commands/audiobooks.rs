@@ -17,6 +17,7 @@ use std::sync::Mutex;
 
 use crate::backend::{Backend, BackendEvent};
 use crate::commands::library::{norm_path, track_row, Track, TRACK_COLUMNS};
+use crate::scanner::{self, ScanSummary};
 
 pub const ENABLED_PREF: &str = "audiobooks.enabled";
 pub const FOLDERS_PREF: &str = "audiobooks.folders";
@@ -205,53 +206,89 @@ pub fn set_folders(app: &Backend, folders: Vec<String>) -> Result<Settings, Stri
     let settings = {
         let conn = app.db().lock().map_err(|e| e.to_string())?;
         write_pref(&conn, FOLDERS_PREF, &serde_json::to_string(&clean).map_err(|e| e.to_string())?)?;
+        sync_folders(&conn, &clean)?;
         reclassify(&conn)?;
         read_settings(&conn)
     };
+    crate::watcher::reconfigure(app);
     app.emit(BackendEvent::LibraryChanged);
     Ok(settings)
 }
 
-/// Is `path` a library folder, or inside one?
-fn in_library(conn: &Connection, path: &str) -> Result<bool, String> {
-    let err = |e: rusqlite::Error| e.to_string();
+/// Is folder `path` the folder `root`, or inside it?
+fn within(path: &str, root: &str) -> bool {
     let p = format!("{}/", norm_path(path.trim()));
-    let mut stmt = conn.prepare("SELECT path FROM folders").map_err(err)?;
-    let roots = stmt
-        .query_map([], |r| r.get::<_, String>(0))
-        .map_err(err)?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(err)?;
-    Ok(roots.iter().any(|root| {
-        let root = format!("{}/", norm_path(root));
-        if cfg!(windows) {
-            p.to_lowercase().starts_with(&root.to_lowercase())
-        } else {
-            p.starts_with(&root)
-        }
-    }))
+    let root = format!("{}/", norm_path(root));
+    if cfg!(windows) {
+        p.to_lowercase().starts_with(&root.to_lowercase())
+    } else {
+        p.starts_with(&root)
+    }
 }
 
-/// Add an audiobook folder. A folder outside the library also becomes a
-/// library folder and is scanned (in the background), or its files would
-/// never be seen.
-pub fn add_folder(app: &Backend, path: String) -> Result<Settings, String> {
-    let (mut folders, outside) = {
-        let conn = app.db().lock().map_err(|e| e.to_string())?;
-        (read_settings(&conn).folders, !in_library(&conn, &path)?)
-    };
-    folders.push(path.clone());
-    let settings = set_folders(app, folders)?;
-    if outside {
-        crate::commands::folders::add_folder(path, app.clone(), app.db())?;
-        let app = app.clone();
-        std::thread::spawn(move || {
-            if let Err(e) = crate::commands::scan::scan_library(app, false) {
-                eprintln!("audiobooks: scanning the new folder failed: {e}");
+/// The scanned folders as `(id, path, audiobooks_only)`.
+fn folder_rows(conn: &Connection) -> Result<Vec<(i64, String, bool)>, String> {
+    let err = |e: rusqlite::Error| e.to_string();
+    let mut stmt = conn.prepare("SELECT id, path, audiobooks_only FROM folders").map_err(err)?;
+    let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map_err(err)?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(err)
+}
+
+/// Keep the scanned folders in step with the audiobook folders. One outside the
+/// library gets its own row, which Settings → Library doesn't list. Such a row
+/// goes away with its folder, and its songs are hidden as missing, so progress
+/// returns if the folder is added again.
+fn sync_folders(conn: &Connection, chosen: &[String]) -> Result<(), String> {
+    let err = |e: rusqlite::Error| e.to_string();
+    let (gone, kept): (Vec<_>, Vec<_>) = folder_rows(conn)?
+        .into_iter()
+        .partition(|(_, path, only)| *only && !chosen.iter().any(|c| *c == norm_path(path)));
+    for (id, path, _) in gone {
+        match kept.iter().find(|(_, root, _)| within(&path, root)) {
+            // Still scanned as part of another folder.
+            Some((cover, _, _)) => {
+                conn.execute("UPDATE tracks SET folder_id = ?2 WHERE folder_id = ?1", [id, *cover]).map_err(err)?;
             }
-        });
+            None => {
+                crate::scanner::reconcile::release_folder(conn, id)?;
+            }
+        }
+        conn.execute("DELETE FROM folders WHERE id = ?1", [id]).map_err(err)?;
     }
-    Ok(settings)
+
+    // Outer folders first, so one inside another needs no row of its own.
+    let mut chosen: Vec<&String> = chosen.iter().collect();
+    chosen.sort_by_key(|c| c.len());
+    for c in chosen {
+        if !folder_rows(conn)?.iter().any(|(_, root, _)| within(c, root)) {
+            // Native separators, like a path from the folder picker.
+            let path: std::path::PathBuf = std::path::Path::new(c).components().collect();
+            conn.execute(
+                "INSERT OR IGNORE INTO folders (path, audiobooks_only) VALUES (?1, 1)",
+                [path.to_string_lossy().as_ref()],
+            )
+            .map_err(err)?;
+        }
+    }
+    Ok(())
+}
+
+/// Scan the audiobook folders only. Blocking — run it off the UI thread.
+pub fn rescan(app: Backend) -> Result<ScanSummary, String> {
+    let (ids, options) = {
+        let conn = app.db().lock().map_err(|e| e.to_string())?;
+        let chosen = read_settings(&conn).folders;
+        sync_folders(&conn, &chosen)?;
+        let ids: Vec<i64> = folder_rows(&conn)?
+            .into_iter()
+            .filter(|(_, root, _)| chosen.iter().any(|c| within(c, root) || within(root, c)))
+            .map(|(id, _, _)| id)
+            .collect();
+        let (delimiters, extensions) = scanner::read_scan_options(&conn).map_err(|e| e.to_string())?;
+        (ids, scanner::ScanOptions { override_metadata: false, delimiters, extensions })
+    };
+    crate::watcher::reconfigure(&app);
+    scanner::run_scan_folders(app, options, Some(&ids))
 }
 
 /// Skip back / forward / rewind seconds (`key` is one of the `*_PREF` names above).
@@ -857,15 +894,50 @@ mod tests {
         assert!(is_audiobook("C:\\Books\\Dune\\01.mp3", &[], &s(&["C:/Books"])));
     }
 
+    fn scanned(conn: &Connection) -> Vec<(String, bool)> {
+        let mut rows: Vec<(String, bool)> = folder_rows(conn).unwrap().into_iter().map(|(_, p, o)| (p, o)).collect();
+        rows.sort();
+        rows
+    }
+
     #[test]
-    fn folders_outside_the_library_are_detected() {
+    fn audiobook_folders_are_scanned_apart_from_the_library() {
         let conn = db();
         conn.execute("INSERT INTO folders (path) VALUES ('/m/Songs')", []).unwrap();
-        assert!(in_library(&conn, "/m/Songs").unwrap());
-        assert!(in_library(&conn, "/m/Songs/Books/").unwrap());
-        assert!(!in_library(&conn, "/m/AudioBooks").unwrap());
-        assert!(!in_library(&conn, "/m/Songs2").unwrap());
-        assert!(!in_library(&conn, "/m").unwrap());
+        let chosen = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+
+        // Inside the library: nothing to add. Outside: a row of its own, once.
+        sync_folders(&conn, &chosen(&["/m/Songs/Books", "/m/Audio/A", "/m/Audio"])).unwrap();
+        assert_eq!(scanned(&conn), vec![("/m/Audio".into(), true), ("/m/Songs".into(), false)]);
+
+        // A song in it is hidden when the folder is no longer an audiobook folder.
+        let id: i64 = conn.query_row("SELECT id FROM folders WHERE path = '/m/Audio'", [], |r| r.get(0)).unwrap();
+        add(&conn, 1, "/m/Audio/1.mp3", "A", None, 1000);
+        conn.execute("UPDATE tracks SET folder_id = ?1", [id]).unwrap();
+        sync_folders(&conn, &[]).unwrap();
+        assert_eq!(scanned(&conn), vec![("/m/Songs".into(), false)]);
+        assert_eq!(kinds(&conn), vec![(1, "missing".to_string())]);
+    }
+
+    #[test]
+    fn migration_moves_a_shared_folder_to_audiobooks() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE folders (id INTEGER PRIMARY KEY, path TEXT UNIQUE);
+             CREATE TABLE app_state (key TEXT PRIMARY KEY, value TEXT);
+             INSERT INTO folders (path) VALUES ('/m/Songs'), ('/m/Books');
+             INSERT INTO app_state VALUES ('audiobooks.folders', '[\"/m/Books\"]');",
+        )
+        .unwrap();
+        conn.execute_batch(include_str!("../../migrations/020_audiobook_folders.sql")).unwrap();
+        let only: Vec<String> = conn
+            .prepare("SELECT path FROM folders WHERE audiobooks_only = 1")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .flatten()
+            .collect();
+        assert_eq!(only, vec!["/m/Books".to_string()]);
     }
 
     #[test]
