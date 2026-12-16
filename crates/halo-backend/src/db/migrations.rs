@@ -110,5 +110,12 @@ pub fn run(conn: &Connection) -> Result<()> {
         conn.execute_batch("PRAGMA user_version = 20;")?;
     }
 
+    if version < 21 {
+        conn.execute_batch(include_str!("../../migrations/021_books_by_folder.sql"))?;
+        conn.execute_batch("PRAGMA user_version = 21;")?;
+        // Group existing books by folder and carry their speed over.
+        let _ = crate::commands::audiobooks::reclassify(conn);
+    }
+
     Ok(())
 }

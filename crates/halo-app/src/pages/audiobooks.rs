@@ -456,7 +456,7 @@ fn continue_card(b: &Book) -> Element<'_, Message> {
     let k = t();
     let body = column![
         text("Continue listening").size(theme::SMALL).color(k.primary).font(theme::MEDIUM),
-        line(b.key.clone()).size(theme::BODY).font(theme::SEMIBOLD).width(Length::Fill),
+        line(b.title.clone()).size(theme::BODY).font(theme::SEMIBOLD).width(Length::Fill),
         line(b.author.clone()).size(theme::SMALL).color(k.muted_fg).width(Length::Fill),
         Space::new().height(Length::Fill),
         row![
@@ -495,7 +495,7 @@ fn book_card(b: &Book, side: f32) -> Element<'_, Message> {
     let content = column![
         art_box,
         column![
-            line(b.key.clone()).size(theme::BODY).font(theme::MEDIUM).width(Length::Fill),
+            line(b.title.clone()).size(theme::BODY).font(theme::MEDIUM).width(Length::Fill),
             line(if b.author.is_empty() { plural(b.tracks, "chapter", "chapters") } else { b.author.clone() })
                 .size(theme::SMALL)
                 .color(k.muted_fg)
@@ -550,7 +550,7 @@ pub fn book_view<'a>(app: &'a Halo, key: &'a str) -> Element<'a, Message> {
         );
     }
     let mut meta = column![
-        text(book.key.as_str()).size(theme::TITLE).font(theme::SEMIBOLD),
+        text(book.title.as_str()).size(theme::TITLE).font(theme::SEMIBOLD),
     ]
     .spacing(4);
     if !book.author.is_empty() {
@@ -759,7 +759,7 @@ pub fn player_view<'a>(app: &'a Halo, key: &'a str) -> Element<'a, Message> {
         .unwrap_or_default();
 
     let titles = column![
-        text(book.key.as_str()).size(theme::TITLE).font(theme::SEMIBOLD),
+        text(book.title.as_str()).size(theme::TITLE).font(theme::SEMIBOLD),
         text(book.author.as_str()).size(theme::BODY).color(k.muted_fg),
         text(chapter_line).size(theme::SMALL).color(a(k.muted_fg, 0.9)),
     ]
@@ -924,6 +924,7 @@ mod tests {
     fn book(listened: i64, total: i64, last: Option<&str>) -> Book {
         Book {
             key: "B".into(),
+            title: "B".into(),
             author: String::new(),
             album_art_path: None,
             tracks: 1,

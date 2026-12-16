@@ -12,7 +12,7 @@
 
 use rusqlite::{params, Connection};
 use serde::Serialize;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 
 use crate::backend::{Backend, BackendEvent};
@@ -159,18 +159,98 @@ pub fn reclassify(conn: &Connection) -> Result<usize, String> {
         })
         .collect();
 
-    if changes.is_empty() {
-        return Ok(0);
+    if !changes.is_empty() {
+        let tx = conn.unchecked_transaction().map_err(err)?;
+        {
+            let mut update = tx.prepare("UPDATE tracks SET kind = ?2 WHERE id = ?1").map_err(err)?;
+            for (id, kind) in &changes {
+                update.execute(params![id, kind]).map_err(err)?;
+            }
+        }
+        tx.commit().map_err(err)?;
     }
-    let tx = conn.unchecked_transaction().map_err(err)?;
-    {
-        let mut update = tx.prepare("UPDATE tracks SET kind = ?2 WHERE id = ?1").map_err(err)?;
-        for (id, kind) in &changes {
-            update.execute(params![id, kind]).map_err(err)?;
+    assign_books(conn)?;
+    Ok(changes.len())
+}
+
+/// Between a folder and the album name in the key of a book that shares its folder.
+const KEY_SEP: char = '\u{1f}';
+
+/// The name shown for a book: its folder, or its album when the folder holds several.
+pub fn book_title(key: &str) -> &str {
+    match key.split_once(KEY_SEP) {
+        Some((_, album)) => album,
+        None => key.rsplit('/').next().filter(|s| !s.is_empty()).unwrap_or(key),
+    }
+}
+
+/// Set `tracks.book_key` of every audiobook file: one book per folder, except
+/// that `.m4b` files with different album names in a folder are a book each.
+/// A book whose key changes takes its speed and last file along.
+fn assign_books(conn: &Connection) -> Result<(), String> {
+    let err = |e: rusqlite::Error| e.to_string();
+    // (id, folder, album or title, is .m4b, current key)
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, file_path, COALESCE(NULLIF(album_name, ''), title, ''), book_key
+             FROM tracks WHERE kind = 'audiobook'",
+        )
+        .map_err(err)?;
+    let rows: Vec<(i64, String, String, bool, Option<String>)> = stmt
+        .query_map([], |r| {
+            let path = norm_path(&r.get::<_, String>(1)?);
+            let folder = path.rsplit_once('/').map_or("", |p| p.0).to_string();
+            Ok((r.get(0)?, folder, r.get(2)?, path.to_ascii_lowercase().ends_with(".m4b"), r.get(3)?))
+        })
+        .map_err(err)?
+        .collect::<Result<_, _>>()
+        .map_err(err)?;
+    drop(stmt);
+
+    let mut m4b_albums: HashMap<&str, HashSet<&str>> = HashMap::new();
+    for (_, folder, album, m4b, _) in &rows {
+        if *m4b {
+            m4b_albums.entry(folder).or_default().insert(album);
         }
     }
-    tx.commit().map_err(err)?;
-    Ok(changes.len())
+
+    let tx = conn.unchecked_transaction().map_err(err)?;
+    // (old key, new key); a file not keyed yet was grouped by album name.
+    let mut moved: HashSet<(String, String)> = HashSet::new();
+    for (id, folder, album, m4b, old) in &rows {
+        let split = *m4b && m4b_albums.get(folder.as_str()).is_some_and(|a| a.len() > 1);
+        let key = if split { format!("{folder}{KEY_SEP}{album}") } else { folder.clone() };
+        if old.as_ref() != Some(&key) {
+            tx.execute("UPDATE tracks SET book_key = ?2 WHERE id = ?1", params![id, key]).map_err(err)?;
+            moved.insert((old.clone().unwrap_or_else(|| album.clone()), key));
+        }
+    }
+    for (old, new) in &moved {
+        // Two books merged into one folder: the more recently used settings win.
+        tx.execute(
+            "INSERT INTO audiobook_state (book_key, last_track_id, speed, updated_at)
+             SELECT ?2, last_track_id, speed, updated_at FROM audiobook_state WHERE book_key = ?1
+             ON CONFLICT(book_key) DO UPDATE SET last_track_id = excluded.last_track_id,
+                 speed = excluded.speed, updated_at = excluded.updated_at
+             WHERE excluded.updated_at > audiobook_state.updated_at",
+            [old, new],
+        )
+        .map_err(err)?;
+        tx.execute(
+            "UPDATE audiobook_state SET last_track_id = NULL
+             WHERE book_key = ?1 AND last_track_id NOT IN (SELECT id FROM tracks WHERE book_key = ?1)",
+            [new],
+        )
+        .map_err(err)?;
+    }
+    for (old, _) in &moved {
+        tx.execute(
+            "DELETE FROM audiobook_state WHERE book_key = ?1 AND NOT EXISTS (SELECT 1 FROM tracks WHERE book_key = ?1)",
+            [old],
+        )
+        .map_err(err)?;
+    }
+    tx.commit().map_err(err)
 }
 
 // ── Settings commands ─────────────────────────────────────────────────────────
@@ -310,8 +390,10 @@ pub fn set_default_speed(speed: f32, db: &Mutex<Connection>) -> Result<Settings,
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct Book {
-    /// Album name (or the title of a single-file book).
+    /// The book's folder (see `assign_books`).
     pub key: String,
+    /// Its folder name, or the album of an `.m4b` that shares a folder.
+    pub title: String,
     pub author: String,
     pub album_art_path: Option<String>,
     pub tracks: i64,
@@ -325,7 +407,7 @@ pub struct Book {
     pub resume_track_id: Option<i64>,
 }
 
-const BOOK_KEY: &str = "COALESCE(NULLIF(t.album_name, ''), t.title, '')";
+const BOOK_KEY: &str = "t.book_key";
 
 /// Every book, most recently listened first, then by name.
 pub fn get_books(db: &Mutex<Connection>) -> Result<Vec<Book>, String> {
@@ -338,34 +420,35 @@ pub fn get_books(db: &Mutex<Connection>) -> Result<Vec<Book>, String> {
                 COALESCE(SUM(p.finished), 0),
                 MAX(p.updated_at),
                 (SELECT t2.album_art_path FROM tracks t2
-                 WHERE t2.kind = 'audiobook' AND COALESCE(NULLIF(t2.album_name, ''), t2.title, '') = {BOOK_KEY}
+                 WHERE t2.kind = 'audiobook' AND t2.book_key = {BOOK_KEY}
                    AND t2.album_art_path IS NOT NULL LIMIT 1),
                 (SELECT GROUP_CONCAT(name, ', ') FROM (
                    SELECT DISTINCT aa.name AS name FROM tracks t3
                    JOIN track_album_artists taa ON taa.track_id = t3.id
                    JOIN album_artists aa ON aa.id = taa.album_artist_id
-                   WHERE t3.kind = 'audiobook' AND COALESCE(NULLIF(t3.album_name, ''), t3.title, '') = {BOOK_KEY}
+                   WHERE t3.kind = 'audiobook' AND t3.book_key = {BOOK_KEY}
                    ORDER BY aa.name COLLATE NOCASE)),
                 (SELECT GROUP_CONCAT(name, ', ') FROM (
                    SELECT DISTINCT a.name AS name FROM tracks t4
                    JOIN track_artists ta ON ta.track_id = t4.id
                    JOIN artists a ON a.id = ta.artist_id
-                   WHERE t4.kind = 'audiobook' AND COALESCE(NULLIF(t4.album_name, ''), t4.title, '') = {BOOK_KEY}
+                   WHERE t4.kind = 'audiobook' AND t4.book_key = {BOOK_KEY}
                    ORDER BY a.name COLLATE NOCASE)),
                 (SELECT s.last_track_id FROM audiobook_state s WHERE s.book_key = {BOOK_KEY})
          FROM tracks t
          LEFT JOIN audiobook_progress p ON p.track_id = t.id
          WHERE t.kind = 'audiobook'
-         GROUP BY book
-         ORDER BY MAX(p.updated_at) IS NULL, MAX(p.updated_at) DESC, book COLLATE NOCASE"
+         GROUP BY book"
     );
     let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
     let rows = stmt
         .query_map([], |r| {
             let album_artists: Option<String> = r.get(7)?;
             let artists: Option<String> = r.get(8)?;
+            let key: String = r.get(0)?;
             Ok(Book {
-                key: r.get(0)?,
+                title: book_title(&key).to_string(),
+                key,
                 tracks: r.get(1)?,
                 duration_ms: r.get(2)?,
                 listened_ms: r.get(3)?,
@@ -377,7 +460,10 @@ pub fn get_books(db: &Mutex<Connection>) -> Result<Vec<Book>, String> {
             })
         })
         .map_err(|e| e.to_string())?;
-    rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    let mut books = rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?;
+    // Started books first (newest first; `None` sorts last reversed), then by name.
+    books.sort_by_cached_key(|b| (std::cmp::Reverse(b.last_listened_at.clone()), b.title.to_lowercase()));
+    Ok(books)
 }
 
 /// The files of a book in play order (disc, track number, then file name).
@@ -1038,8 +1124,8 @@ mod tests {
         // … and the book view sees only the book.
         let books = get_books(&db).unwrap();
         assert_eq!(books.len(), 1);
-        assert_eq!(books[0].key, "Dune");
-        assert_eq!(get_book_tracks("Dune".into(), &db).unwrap().len(), 1);
+        assert_eq!((books[0].key.as_str(), books[0].title.as_str()), ("/m/Books/Dune", "Dune"));
+        assert_eq!(get_book_tracks("/m/Books/Dune".into(), &db).unwrap().len(), 1);
         assert!(get_book_tracks("Album".into(), &db).unwrap().is_empty());
     }
 
@@ -1158,10 +1244,10 @@ mod tests {
         let conn = db();
         let p1 = path.to_string_lossy().to_string();
         add(&conn, 1, &p1, "Book", Some("Audiobook"), 120_000);
-        add(&conn, 2, "/nowhere/02.mp3", "Book", Some("Audiobook"), 30_000);
+        add(&conn, 2, &dir.join("c.mp3").to_string_lossy(), "Book", Some("Audiobook"), 30_000);
         reclassify(&conn).unwrap();
         let db = Mutex::new(conn);
-        let ch = get_book_chapters("Book".into(), &db).unwrap();
+        let ch = get_book_chapters(norm_path(&dir.to_string_lossy()), &db).unwrap();
         assert_eq!(
             ch.iter().map(|c| (c.track_id, c.start_ms, c.end_ms, c.title.as_str())).collect::<Vec<_>>(),
             vec![(1, 0, 60_000, "One"), (1, 60_000, 120_000, "Two"), (2, 0, 30_000, "T2")]
@@ -1171,6 +1257,27 @@ mod tests {
         assert_eq!(chapter_at(&ch, 2, 5), Some(2));
         assert_eq!(chapter_at(&ch, 99, 5), None);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_book_is_a_folder_and_keeps_its_speed() {
+        let conn = db();
+        // Grouped by album before: one speed saved under the album name.
+        add(&conn, 1, "/b/KI PI/Ep 1.mp3", "K.I. P.I.", Some("Audiobook"), 1000);
+        add(&conn, 2, "/b/KI PI/Ep 2.mp3", "Other tag", Some("Audiobook"), 1000);
+        add(&conn, 3, "/b/Loose/Dune.m4b", "Dune", None, 1000);
+        add(&conn, 4, "/b/Loose/Emma.m4b", "Emma", None, 1000);
+        add(&conn, 5, "/b/One/Part 1.m4b", "Iliad", None, 1000);
+        add(&conn, 6, "/b/One/Part 2.m4b", "Iliad", None, 1000);
+        conn.execute("INSERT INTO audiobook_state (book_key, speed, last_track_id) VALUES ('K.I. P.I.', 1.3, 1)", []).unwrap();
+        reclassify(&conn).unwrap();
+        assert_eq!(speed_for_track(&conn, 2), 1.3, "carried over to the folder");
+        let states: i64 = conn.query_row("SELECT COUNT(*) FROM audiobook_state", [], |r| r.get(0)).unwrap();
+        assert_eq!(states, 1, "the old row is gone");
+        let db = Mutex::new(conn);
+        let mut titles: Vec<String> = get_books(&db).unwrap().into_iter().map(|b| b.title).collect();
+        titles.sort();
+        assert_eq!(titles, ["Dune", "Emma", "KI PI", "One"]);
     }
 
     #[test]
@@ -1188,11 +1295,11 @@ mod tests {
         add_bookmark(1, 10_000, "".into(), &db).unwrap();
         add_bookmark(3, 1_000, "Other book".into(), &db).unwrap();
         assert!(add_bookmark(4, 1_000, "music".into(), &db).is_err());
-        let dune = get_bookmarks("Dune".into(), &db).unwrap();
+        let dune = get_bookmarks("/b/Dune".into(), &db).unwrap();
         assert_eq!(dune.iter().map(|b| (b.track_id, b.position_ms)).collect::<Vec<_>>(), vec![(1, 10_000), (1, 90_000), (2, 5_000)]);
         delete_bookmark(late.id, &db).unwrap();
-        assert_eq!(get_bookmarks("Dune".into(), &db).unwrap().len(), 2);
-        assert_eq!(get_bookmarks("Hobbit".into(), &db).unwrap().len(), 1);
+        assert_eq!(get_bookmarks("/b/Dune".into(), &db).unwrap().len(), 2);
+        assert_eq!(get_bookmarks("/b/Hobbit".into(), &db).unwrap().len(), 1);
     }
 
     #[test]
@@ -1207,9 +1314,9 @@ mod tests {
         set_default_speed(1.25, &db).unwrap();
         assert_eq!(speed_for_track(&db.lock().unwrap(), 1), 1.25);
         assert_eq!(speed_for_track(&db.lock().unwrap(), 2), 1.0, "music ignores it");
-        db.lock().unwrap().execute("INSERT INTO audiobook_state (book_key, speed) VALUES ('Dune', 1.75)", []).unwrap();
+        db.lock().unwrap().execute("INSERT INTO audiobook_state (book_key, speed) VALUES ('/b/Dune', 1.75)", []).unwrap();
         assert_eq!(speed_for_track(&db.lock().unwrap(), 1), 1.75);
-        assert_eq!(get_book_speed("Dune".into(), &db).unwrap(), 1.75);
+        assert_eq!(get_book_speed("/b/Dune".into(), &db).unwrap(), 1.75);
         assert_eq!(get_book_speed("Other".into(), &db).unwrap(), 1.25);
         assert_eq!(set_default_speed(9.0, &db).unwrap().default_speed, 3.0);
     }
@@ -1244,7 +1351,7 @@ mod tests {
         assert!(save_progress(3, 1_000, &db).is_err());
 
         // Mark as unplayed.
-        reset_book("Dune".into(), &db).unwrap();
+        reset_book("/m/Books/Dune".into(), &db).unwrap();
         let b = &get_books(&db).unwrap()[0];
         assert_eq!((b.listened_ms, b.resume_track_id, b.last_listened_at.clone()), (0, None, None));
     }
