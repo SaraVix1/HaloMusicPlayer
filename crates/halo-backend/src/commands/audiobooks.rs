@@ -410,6 +410,20 @@ pub struct Book {
 const BOOK_KEY: &str = "t.book_key";
 
 /// Every book, most recently listened first, then by name.
+/// The author from "count\u{1f}name" of the top album artist and artist: the
+/// one on more files (the album artist on a tie).
+fn most_common_author(album_artist: Option<String>, artist: Option<String>) -> String {
+    let split = |v: Option<String>| {
+        v.and_then(|v| v.split_once('\u{1f}').map(|(n, name)| (n.parse::<i64>().unwrap_or(0), name.to_string())))
+    };
+    match (split(album_artist), split(artist)) {
+        (Some((na, a)), Some((nb, b))) => if nb > na { b } else { a },
+        (Some((_, a)), None) => a,
+        (None, Some((_, b))) => b,
+        (None, None) => String::new(),
+    }
+}
+
 pub fn get_books(db: &Mutex<Connection>) -> Result<Vec<Book>, String> {
     let conn = db.lock().map_err(|e| e.to_string())?;
     let sql = format!(
@@ -422,18 +436,17 @@ pub fn get_books(db: &Mutex<Connection>) -> Result<Vec<Book>, String> {
                 (SELECT t2.album_art_path FROM tracks t2
                  WHERE t2.kind = 'audiobook' AND t2.book_key = {BOOK_KEY}
                    AND t2.album_art_path IS NOT NULL LIMIT 1),
-                (SELECT GROUP_CONCAT(name, ', ') FROM (
-                   SELECT DISTINCT aa.name AS name FROM tracks t3
+                -- The author: the album artist or artist on the most files.
+                (SELECT COUNT(*) || char(31) || aa.name FROM tracks t3
                    JOIN track_album_artists taa ON taa.track_id = t3.id
                    JOIN album_artists aa ON aa.id = taa.album_artist_id
                    WHERE t3.kind = 'audiobook' AND t3.book_key = {BOOK_KEY}
-                   ORDER BY aa.name COLLATE NOCASE)),
-                (SELECT GROUP_CONCAT(name, ', ') FROM (
-                   SELECT DISTINCT a.name AS name FROM tracks t4
+                   GROUP BY aa.id ORDER BY COUNT(*) DESC, aa.name COLLATE NOCASE LIMIT 1),
+                (SELECT COUNT(*) || char(31) || a.name FROM tracks t4
                    JOIN track_artists ta ON ta.track_id = t4.id
                    JOIN artists a ON a.id = ta.artist_id
                    WHERE t4.kind = 'audiobook' AND t4.book_key = {BOOK_KEY}
-                   ORDER BY a.name COLLATE NOCASE)),
+                   GROUP BY a.id ORDER BY COUNT(*) DESC, a.name COLLATE NOCASE LIMIT 1),
                 (SELECT s.last_track_id FROM audiobook_state s WHERE s.book_key = {BOOK_KEY})
          FROM tracks t
          LEFT JOIN audiobook_progress p ON p.track_id = t.id
@@ -455,7 +468,7 @@ pub fn get_books(db: &Mutex<Connection>) -> Result<Vec<Book>, String> {
                 finished_tracks: r.get(4)?,
                 last_listened_at: r.get(5)?,
                 album_art_path: r.get(6)?,
-                author: album_artists.or(artists).unwrap_or_default(),
+                author: most_common_author(album_artists, artists),
                 resume_track_id: r.get(9)?,
             })
         })
@@ -466,17 +479,72 @@ pub fn get_books(db: &Mutex<Connection>) -> Result<Vec<Book>, String> {
     Ok(books)
 }
 
-/// The files of a book in play order (disc, track number, then file name).
+/// A piece of a file name, for ordering: a number (by value) or letters.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum NamePart {
+    /// Digits without leading zeros, compared by length first (so 999 < 1000).
+    Number(usize, String),
+    Text(String),
+}
+
+/// How a file sorts in a book: by its name, ignoring case, spaces and
+/// punctuation, with numbers compared by value ("Ep 999" before "Ep 1000",
+/// "Ep 7" the same as "ep 007"). The extension is left out.
+pub fn name_order(path: &str) -> Vec<NamePart> {
+    let path = norm_path(path);
+    let name = path.rsplit('/').next().unwrap_or(&path);
+    let stem = name.rsplit_once('.').map_or(name, |(s, _)| s);
+    let mut parts = Vec::new();
+    let mut digits = String::new();
+    let mut letters = String::new();
+    let flush_digits = |digits: &mut String, parts: &mut Vec<NamePart>| {
+        if !digits.is_empty() {
+            let n = digits.trim_start_matches('0').to_string();
+            parts.push(NamePart::Number(n.len(), n));
+            digits.clear();
+        }
+    };
+    for c in stem.chars() {
+        if c.is_ascii_digit() {
+            if !letters.is_empty() {
+                parts.push(NamePart::Text(std::mem::take(&mut letters)));
+            }
+            digits.push(c);
+        } else if c.is_alphanumeric() {
+            flush_digits(&mut digits, &mut parts);
+            letters.extend(c.to_lowercase());
+        } else {
+            // Spaces and punctuation are skipped, but they end a number ("2500 001").
+            flush_digits(&mut digits, &mut parts);
+        }
+    }
+    flush_digits(&mut digits, &mut parts);
+    if !letters.is_empty() {
+        parts.push(NamePart::Text(letters));
+    }
+    parts
+}
+
+/// The files of a book in play order: by file name (`name_order`), then disc /
+/// track number and path for names that compare equal.
 pub fn get_book_tracks(key: String, db: &Mutex<Connection>) -> Result<Vec<Track>, String> {
     let conn = db.lock().map_err(|e| e.to_string())?;
     let sql = format!(
         "SELECT {TRACK_COLUMNS} FROM tracks t
-         WHERE t.kind = 'audiobook' AND {BOOK_KEY} = ?1
-         ORDER BY COALESCE(t.disc_number, 0), COALESCE(t.track_number, 0), t.file_path COLLATE NOCASE"
+         WHERE t.kind = 'audiobook' AND {BOOK_KEY} = ?1"
     );
     let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
     let rows = stmt.query_map([key], track_row).map_err(|e| e.to_string())?;
-    rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    let mut tracks = rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?;
+    tracks.sort_by_cached_key(|t| {
+        (
+            name_order(&t.file_path),
+            t.disc_number.unwrap_or(0),
+            t.track_number.unwrap_or(0),
+            t.file_path.to_lowercase(),
+        )
+    });
+    Ok(tracks)
 }
 
 /// Per-file progress of one book (files without progress are absent).
@@ -927,18 +995,21 @@ pub fn add_bookmark(track_id: i64, position_ms: i64, label: String, db: &Mutex<C
 
 /// A book's bookmarks in book order (file order, then position).
 pub fn get_bookmarks(key: String, db: &Mutex<Connection>) -> Result<Vec<Bookmark>, String> {
+    let order: HashMap<i64, usize> =
+        get_book_tracks(key.clone(), db)?.iter().enumerate().map(|(i, t)| (t.id, i)).collect();
     let conn = db.lock().map_err(|e| e.to_string())?;
     let sql = format!(
         "SELECT b.id, b.track_id, b.position_ms, b.label, COALESCE(b.created_at, '')
          FROM audiobook_bookmarks b JOIN tracks t ON t.id = b.track_id
-         WHERE t.kind = 'audiobook' AND {BOOK_KEY} = ?1
-         ORDER BY COALESCE(t.disc_number, 0), COALESCE(t.track_number, 0), t.file_path COLLATE NOCASE, b.position_ms"
+         WHERE t.kind = 'audiobook' AND {BOOK_KEY} = ?1"
     );
     let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
     let rows = stmt
         .query_map([key], |r| Ok(Bookmark { id: r.get(0)?, track_id: r.get(1)?, position_ms: r.get(2)?, label: r.get(3)?, created_at: r.get(4)? }))
         .map_err(|e| e.to_string())?;
-    rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    let mut marks = rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?;
+    marks.sort_by_key(|b| (order.get(&b.track_id).copied().unwrap_or(usize::MAX), b.position_ms));
+    Ok(marks)
 }
 
 pub fn delete_bookmark(id: i64, db: &Mutex<Connection>) -> Result<(), String> {
@@ -1260,6 +1331,40 @@ mod tests {
     }
 
     #[test]
+    fn files_sort_by_name_with_numbers_by_value() {
+        let mut names = vec![
+            "/b/KI PI 2500 Ep 1000.mp3",
+            "/b/KI PI 2500 EP 1927.mp3",
+            "/b/KI PI 2500 Ep 999.mp3",
+            "/b/KI PI 2500 Ep 1583..mp3",
+            "/b/KI PI 2500 Ep 1539 .mp3",
+            "/b/KI PI 2500 Ep 1612.MP3",
+            "/b/KI PI 2500 Ep 135.mp3",
+            "/b/KI PI 2500 Ep 002.mp3",
+            "/b/KI PI 2500 Ep 10.mp3",
+            "/b/KI.PI. 2500 Ep 3.mp3",
+        ];
+        names.sort_by_cached_key(|n| name_order(n));
+        assert_eq!(
+            names,
+            [
+                "/b/KI PI 2500 Ep 002.mp3",
+                "/b/KI.PI. 2500 Ep 3.mp3",
+                "/b/KI PI 2500 Ep 10.mp3",
+                "/b/KI PI 2500 Ep 135.mp3",
+                "/b/KI PI 2500 Ep 999.mp3",
+                "/b/KI PI 2500 Ep 1000.mp3",
+                "/b/KI PI 2500 Ep 1539 .mp3",
+                "/b/KI PI 2500 Ep 1583..mp3",
+                "/b/KI PI 2500 Ep 1612.MP3",
+                "/b/KI PI 2500 EP 1927.mp3",
+            ]
+        );
+        assert_eq!(name_order("/b/Ep 7.mp3"), name_order("/b/ep-007.mp3"));
+        assert!(name_order("/b/Book 2500 001.mp3") < name_order("/b/Book 2500 002.mp3"));
+    }
+
+    #[test]
     fn a_book_is_a_folder_and_keeps_its_speed() {
         let conn = db();
         // Grouped by album before: one speed saved under the album name.
@@ -1278,6 +1383,25 @@ mod tests {
         let mut titles: Vec<String> = get_books(&db).unwrap().into_iter().map(|b| b.title).collect();
         titles.sort();
         assert_eq!(titles, ["Dune", "Emma", "KI PI", "One"]);
+    }
+
+    #[test]
+    fn a_books_author_is_its_most_common_artist() {
+        let conn = db();
+        for i in 1..=3 {
+            add(&conn, i, &format!("/b/KI PI/Ep {i}.mp3"), "KI PI", Some("Audiobook"), 1000);
+        }
+        conn.execute_batch(
+            "INSERT INTO artists (id, name) VALUES (1, 'Kalki'), (2, '@somechannel'), (3, 'donate');
+             INSERT INTO track_artists (track_id, artist_id) VALUES (1, 1), (2, 1), (3, 1), (2, 2), (3, 3);
+             INSERT INTO album_artists (id, name) VALUES (1, '@pocketfm');
+             INSERT INTO track_album_artists (track_id, album_artist_id) VALUES (1, 1);",
+        )
+        .unwrap();
+        reclassify(&conn).unwrap();
+        let db = Mutex::new(conn);
+        assert_eq!(get_books(&db).unwrap()[0].author, "Kalki", "the artist is on more files than the album artist");
+        assert_eq!(most_common_author(Some("3\u{1f}Narrator".into()), Some("3\u{1f}X".into())), "Narrator");
     }
 
     #[test]

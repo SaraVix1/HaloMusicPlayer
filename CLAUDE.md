@@ -123,7 +123,7 @@ crates/
             │                   # recently added, `get_home_shelves`)
             ├── tracks.rs       # shared track table (Songs / Recently Played / Most Played)
             ├── songs.rs  recently_played.rs  most_played.rs  albums.rs
-            ├── audiobooks.rs   # Audiobooks page, a book's page (chapters), the audiobook player view
+            ├── audiobooks.rs   # Audiobooks page; a book's page (player while it plays, chapters)
             ├── folders.rs      # folder cards + breadcrumb (Route::Folder(path)), a folder's songs as rows
             ├── library/        # mod.rs (tabs page: Songs | Albums | Artists | Genres | More ▾, Sort ▾;
             │                   # Songs, Albums, Folders keep their own routes) + sort.rs (per-tab sort,
