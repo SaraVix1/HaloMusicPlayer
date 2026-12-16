@@ -6,6 +6,7 @@
 
 use std::collections::HashMap;
 
+use halo_backend::audio::stretch::{MAX_SPEED, MIN_SPEED};
 use halo_backend::commands::audiobooks::{self, Book, Bookmark, Chapter, Progress, Settings};
 use halo_backend::commands::library::Track;
 use iced::widget::{button, center, column, container, row, slider, text, Space};
@@ -101,6 +102,9 @@ pub enum AMsg {
     PrevChapter,
     NextChapter,
     SetSpeed(String, f32),
+    /// The speed slider is being dragged / was let go (then it is saved).
+    DragSpeed(String, f32),
+    SaveSpeed(String),
     SpeedSet(Result<f32, String>),
     AddBookmark(String),
     DeleteBookmark(String, i64),
@@ -262,6 +266,20 @@ pub fn update(app: &mut Halo, m: AMsg) -> Task<Message> {
                 d.speed = speed;
             }
             bg(&app.backend, move |b| audiobooks::set_book_speed(&b, key, speed), |r| am(AMsg::SpeedSet(r)))
+        }
+        AMsg::DragSpeed(key, speed) => {
+            if let Some(d) = app.pages.audiobooks.detail.as_mut().filter(|d| d.key == key) {
+                d.speed = round_speed(speed);
+                // Heard while dragging (the slider is only shown for the playing book).
+                app.backend.player().set_speed(d.speed);
+            }
+            Task::none()
+        }
+        AMsg::SaveSpeed(key) => {
+            match app.pages.audiobooks.detail.as_ref().filter(|d| d.key == key).map(|d| d.speed) {
+                Some(speed) => update(app, AMsg::SetSpeed(key, speed)),
+                None => Task::none(),
+            }
         }
         AMsg::SpeedSet(r) => match r {
             Ok(_) => Task::none(),
@@ -674,20 +692,46 @@ fn bookmarks_list<'a>(app: &'a Halo, key: &str) -> Element<'a, Message> {
     list.into()
 }
 
-/// Static labels of the speeds (the segmented control wants `&'static str`).
-pub fn speed_label(v: f32) -> &'static str {
-    match (v * 100.0).round() as i32 {
-        50 => "0.5×",
-        75 => "0.75×",
-        100 => "1×",
-        125 => "1.25×",
-        150 => "1.5×",
-        175 => "1.75×",
-        200 => "2×",
-        250 => "2.5×",
-        300 => "3×",
-        _ => "?",
-    }
+/// The speed in hundredths, inside the supported range.
+fn round_speed(v: f32) -> f32 {
+    ((v * 100.0).round() / 100.0).clamp(MIN_SPEED, MAX_SPEED)
+}
+
+/// Any speed from 0.5× to 3×: a slider, − / + in steps of 0.01, and the value
+/// (click it for 1×). `on_drag` follows the slider, `on_release` saves it.
+pub fn speed_control<'a>(
+    value: f32,
+    on_drag: impl Fn(f32) -> Message + 'a,
+    on_release: Message,
+    on_set: impl Fn(f32) -> Message,
+) -> Element<'a, Message> {
+    let step = |ic: Icon, delta: f32, enabled: bool| {
+        button(icon(ic, 14.0))
+            .padding(6)
+            .style(theme::btn_icon)
+            .on_press_maybe(enabled.then(|| on_set(round_speed(value + delta))))
+    };
+    let shown = crate::ui::tip(
+        button(text(format!("{value:.2}×")).size(theme::BODY).font(theme::MEDIUM).width(48).align_x(Alignment::Center))
+            .padding(Padding::from([4.0, 4.0]))
+            .style(theme::btn_icon)
+            .on_press(on_set(1.0)),
+        "Back to 1×",
+        iced::widget::tooltip::Position::Top,
+    );
+    row![
+        step(Icon::Minus, -0.01, value > MIN_SPEED),
+        slider(MIN_SPEED..=MAX_SPEED, value, on_drag)
+            .step(0.01_f32)
+            .on_release(on_release)
+            .width(220)
+            .style(theme::slider_style),
+        step(Icon::Plus, 0.01, value < MAX_SPEED),
+        shown,
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center)
+    .into()
 }
 
 // ── Player view ───────────────────────────────────────────────────────────────
@@ -769,12 +813,12 @@ pub fn player_view<'a>(app: &'a Halo, key: &'a str) -> Element<'a, Message> {
         ]
         .spacing(10)
         .align_y(Alignment::Center);
-        let speed_now = app.player.player.speed;
-        let speeds = crate::pages::settings::appearance::segmented(
-            audiobooks::SPEEDS
-                .iter()
-                .map(|&v| (speed_label(v), None, (speed_now - v).abs() < 0.01, am(AMsg::SetSpeed(book.key.clone(), v))))
-                .collect(),
+        let key = book.key.clone();
+        let speeds = speed_control(
+            d.map_or(app.player.player.speed, |d| d.speed),
+            move |v| am(AMsg::DragSpeed(key.clone(), v)),
+            am(AMsg::SaveSpeed(book.key.clone())),
+            |v| am(AMsg::SetSpeed(book.key.clone(), v)),
         );
         column![
             seek_row,
@@ -869,10 +913,12 @@ mod tests {
     }
 
     #[test]
-    fn speed_labels_cover_every_offered_speed() {
-        for v in audiobooks::SPEEDS {
-            assert_ne!(speed_label(v), "?", "{v}");
-        }
+    fn speed_moves_in_hundredths_inside_the_range() {
+        assert_eq!(round_speed(1.0 + 0.01), 1.01);
+        assert_eq!(round_speed(1.01 - 0.01), 1.0);
+        assert_eq!(round_speed(1.234_567), 1.23);
+        assert_eq!(round_speed(0.5 - 0.01), 0.5);
+        assert_eq!(round_speed(3.0 + 0.01), 3.0);
     }
 
     fn book(listened: i64, total: i64, last: Option<&str>) -> Book {

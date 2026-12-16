@@ -22,6 +22,8 @@ pub enum Msg {
     /// Seconds option (preference key, value).
     Seconds(&'static str, i64),
     DefaultSpeed(f32),
+    DragDefaultSpeed(f32),
+    SaveDefaultSpeed,
     /// Scan the audiobook folders.
     Rescan,
     /// The folder list was changed: scan it.
@@ -89,6 +91,16 @@ pub fn update(app: &mut Halo, m: Msg) -> Task<Message> {
             }
             bg(&app.backend, move |b| audiobooks::set_default_speed(v, b.db()), |r| am(Msg::Saved(r)))
         }
+        Msg::DragDefaultSpeed(v) => {
+            if let Some(s) = app.pages.audiobooks.settings.as_mut() {
+                s.default_speed = v;
+            }
+            Task::none()
+        }
+        Msg::SaveDefaultSpeed => match app.pages.audiobooks.settings.as_ref().map(|s| s.default_speed) {
+            Some(v) => update(app, Msg::DefaultSpeed(v)),
+            None => Task::none(),
+        },
         Msg::Rescan => {
             let scan = library::start_scan(app, audiobooks::rescan);
             app.pages.audiobooks.scanned = true;
@@ -237,11 +249,11 @@ pub fn view(app: &Halo) -> Element<'_, Message> {
         .push(setting_row(
             "Default speed",
             "Playback speed of a book you haven't set a speed for. You can change it per book in the player.",
-            segmented(
-                audiobooks::SPEEDS
-                    .iter()
-                    .map(|&v| (crate::pages::audiobooks::speed_label(v), None, (s.default_speed - v).abs() < 0.01, am(Msg::DefaultSpeed(v))))
-                    .collect(),
+            crate::pages::audiobooks::speed_control(
+                s.default_speed,
+                |v| am(Msg::DragDefaultSpeed(v)),
+                am(Msg::SaveDefaultSpeed),
+                |v| am(Msg::DefaultSpeed(v)),
             ),
         ))
         .push(setting_row(

@@ -33,8 +33,6 @@ pub const DEFAULT_SKIP_FORWARD_S: i64 = 5;
 pub const DEFAULT_REWIND_S: i64 = 3;
 /// Speed a book starts at, until you pick one for it.
 pub const DEFAULT_SPEED: f32 = 1.0;
-/// The speeds offered in the UI.
-pub const SPEEDS: [f32; 9] = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0];
 
 /// Genre names (lower-case) that mark a book.
 const GENRES: [&str; 5] = ["audiobook", "audiobooks", "audio book", "spoken word", "spokenword"];
