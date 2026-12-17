@@ -534,6 +534,7 @@ A book is a folder: `reclassify` also sets `tracks.book_key` (the folder; folder
 
 **Fix / rule.**
 - Merge `dev` → `main` with **Create a merge commit**. `main`'s ruleset allows only that. Squash is fine for feature branches into `dev`.
+- That merge commit is on `main` only, so GitHub shows "main had recent pushes … Compare & pull request" on the repo page (no close button; it expires after about an hour). Don't open that PR: the bump workflow first brings `main` into `dev` (fast-forward when `dev` hasn't moved, else a clean merge commit), then bumps, so after each release `main` is contained in `dev`. The banner can show until the bump lands (its CI takes ~10 min). After a hotfix the merge can conflict: the bot skips it with a warning and you merge `main` into `dev` by hand with a PR, as below.
 - A failed bump: run **Actions → Bump version → Run workflow** with `released` = the version just released, or bump by hand: `python3 scripts/bump-version.py <next>` in a PR into `dev`.
 - Hotfix for a release: branch `hotfix/<name>` off `main`, bump to the next patch in it, open a PR into `main` (it releases on merge), then merge `main` back into `dev` with a PR. The version line in `Cargo.toml` / `Cargo.lock` will conflict there; keep `dev`'s version if it is higher.
 - A merge into `main` that must not release (docs, CI): put `[skip release]` in the merge commit's **title**. Put it in the PR title too, or the "PR source" check asks for release notes (then re-run that check: editing the title doesn't restart CI).
