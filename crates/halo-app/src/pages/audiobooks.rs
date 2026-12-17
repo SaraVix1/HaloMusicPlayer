@@ -6,9 +6,10 @@
 
 use std::collections::HashMap;
 
+use halo_backend::audio::stretch::{MAX_SPEED, MIN_SPEED};
 use halo_backend::commands::audiobooks::{self, Book, Bookmark, Chapter, Progress, Settings};
 use halo_backend::commands::library::Track;
-use iced::widget::{button, center, column, container, row, slider, text, Space};
+use iced::widget::{button, column, container, row, slider, text, Space};
 use iced::{Alignment, Element, Length, Padding, Task};
 
 use super::common::{self, GridSpec};
@@ -37,11 +38,13 @@ const BOOKS: GridSpec = GridSpec {
 pub struct AbState {
     /// Master switch and options; `None` until read (startup).
     pub settings: Option<Settings>,
+    /// A scan was started from Settings → Audiobooks (show its progress there).
+    pub scanned: bool,
     pub books: Coll<Book>,
-    /// The book whose page / player view is open.
+    /// The book whose page is open.
     pub detail: Option<Detail>,
-    /// Seek-bar position while dragging (player view).
-    pub scrub: Option<u64>,
+    /// Scroll its list to the playing chapter once it has loaded.
+    pub reveal: bool,
 }
 
 pub struct Detail {
@@ -54,6 +57,8 @@ pub struct Detail {
     pub chapters: Vec<Chapter>,
     pub bookmarks: Vec<Bookmark>,
     pub speed: f32,
+    /// The description is shown in full.
+    pub desc_open: bool,
 }
 
 /// What a book's page needs, loaded in one go.
@@ -84,14 +89,12 @@ impl AbState {
 pub enum AMsg {
     BooksLoaded(Result<Vec<Book>, String>),
     DetailLoaded(String, Result<DetailData, String>),
-    /// Play a book from where you stopped (or from this file) and open the player.
+    /// Play a book from where you stopped (or from this file) and open its page.
     Play(String, Option<i64>),
     Played(Result<(), String>),
     /// "Mark as unplayed".
     Unplayed(String),
     UnplayedDone(String, Result<(), String>),
-    Scrub(u64),
-    Commit,
     /// Back (false) / forward (true) by the configured seconds.
     Skip(bool),
     /// Play a book at a place: (book, file, position in ms) — chapters and bookmarks.
@@ -102,6 +105,10 @@ pub enum AMsg {
     SpeedSet(Result<f32, String>),
     AddBookmark(String),
     DeleteBookmark(String, i64),
+    /// Open the book's page at the playing chapter (the now-playing bar).
+    Reveal(String),
+    /// Show the whole description / only its first line.
+    ToggleDescription,
     /// A bookmark was added / removed: reload the book's data.
     BookmarksChanged(String, Result<(), String>),
 }
@@ -137,6 +144,7 @@ pub fn load_detail(app: &mut Halo, key: &str) -> Task<Message> {
             chapters: vec![],
             bookmarks: vec![],
             speed: audiobooks::DEFAULT_SPEED,
+            desc_open: false,
         });
     }
     let k = key.to_string();
@@ -159,10 +167,39 @@ pub fn load_detail(app: &mut Halo, key: &str) -> Task<Message> {
     )
 }
 
+/// Go to a book's page, unless it is open already.
+fn open_book(app: &mut Halo, key: &str) -> Task<Message> {
+    if matches!(app.route(), Route::Audiobook(k) if k == key) {
+        Task::none()
+    } else {
+        app.update(Message::Navigate(Route::Audiobook(key.to_string())))
+    }
+}
+
+/// After "reveal": scroll the open book's list to the playing chapter.
+fn reveal_playing(app: &mut Halo, key: &str) -> Task<Message> {
+    let st = &mut app.pages.audiobooks;
+    let Some(d) = st.detail.as_ref().filter(|d| st.reveal && d.key == key && !d.loading) else {
+        return Task::none();
+    };
+    st.reveal = false;
+    let Some(id) = app.player.current_track.as_ref().map(|t| t.track_id) else { return Task::none() };
+    let Some(ch) = audiobooks::chapter_at(&d.chapters, id, app.player.player.position_ms as i64) else { return Task::none() };
+    let Some(index) = lines(d).iter().position(|l| *l == Line::Chapter(ch)) else { return Task::none() };
+    let scroll_key = app.route().scroll_key();
+    let viewport = app.pages.scroll.viewport(&scroll_key).unwrap_or(400.0);
+    let y = reveal_offset(index, viewport);
+    app.pages.scroll.set(scroll_key.clone(), y, viewport);
+    iced::widget::operation::scroll_to(
+        iced::widget::Id::from(scroll_key),
+        iced::widget::scrollable::AbsoluteOffset { x: None, y: Some(y) },
+    )
+}
+
 /// The playing file changed: reload an open book page's progress.
 pub fn on_track_changed(app: &mut Halo) -> Task<Message> {
     match app.route().clone() {
-        Route::Audiobook(k) | Route::AudiobookPlayer(k) => load_detail(app, &k),
+        Route::Audiobook(k) => load_detail(app, &k),
         _ => Task::none(),
     }
 }
@@ -170,7 +207,7 @@ pub fn on_track_changed(app: &mut Halo) -> Task<Message> {
 pub fn on_enter(app: &mut Halo) -> Task<Message> {
     match app.route().clone() {
         Route::Audiobooks => load_books(app),
-        Route::Audiobook(k) | Route::AudiobookPlayer(k) => Task::batch([load_books(app), load_detail(app, &k)]),
+        Route::Audiobook(k) => Task::batch([load_books(app), load_detail(app, &k)]),
         _ => Task::none(),
     }
 }
@@ -196,10 +233,24 @@ pub fn update(app: &mut Halo, m: AMsg) -> Task<Message> {
                     Err(e) => d.error = Some(e),
                 }
             }
+            reveal_playing(app, &key)
+        }
+        AMsg::ToggleDescription => {
+            if let Some(d) = app.pages.audiobooks.detail.as_mut() {
+                d.desc_open = !d.desc_open;
+            }
             Task::none()
         }
+        AMsg::Reveal(key) => {
+            app.pages.audiobooks.reveal = true;
+            if matches!(app.route(), Route::Audiobook(k) if *k == key) {
+                load_detail(app, &key)
+            } else {
+                app.update(Message::Navigate(Route::Audiobook(key)))
+            }
+        }
         AMsg::Play(key, from) => {
-            let open = app.update(Message::Navigate(Route::AudiobookPlayer(key.clone())));
+            let open = open_book(app, &key);
             let k = key.clone();
             let play = bg(
                 &app.backend,
@@ -220,16 +271,8 @@ pub fn update(app: &mut Halo, m: AMsg) -> Task<Message> {
             Ok(()) => Task::batch([load_books(app), load_detail(app, &key)]),
             Err(e) => Task::done(Message::Error(e)),
         },
-        AMsg::Scrub(v) => {
-            app.pages.audiobooks.scrub = Some(v);
-            Task::none()
-        }
-        AMsg::Commit => match app.pages.audiobooks.scrub.take() {
-            Some(v) => app.update(Message::Player(PlayerCmd::Seek(v))),
-            None => Task::none(),
-        },
         AMsg::PlayAt(key, track, ms) => {
-            let open = app.update(Message::Navigate(Route::AudiobookPlayer(key.clone())));
+            let open = open_book(app, &key);
             let play = bg(
                 &app.backend,
                 move |b| audiobooks::play_book(b, key, Some(track), Some(ms)),
@@ -258,6 +301,11 @@ pub fn update(app: &mut Halo, m: AMsg) -> Task<Message> {
         AMsg::SetSpeed(key, speed) => {
             if let Some(d) = app.pages.audiobooks.detail.as_mut().filter(|d| d.key == key) {
                 d.speed = speed;
+            }
+            // The playing book: heard and shown at once (a quick second click builds on it).
+            if app.player.current_track.as_ref().and_then(|t| t.book_key.as_deref()) == Some(key.as_str()) {
+                app.player.player.speed = speed;
+                app.backend.player().set_speed(speed);
             }
             bg(&app.backend, move |b| audiobooks::set_book_speed(&b, key, speed), |r| am(AMsg::SpeedSet(r)))
         }
@@ -436,7 +484,7 @@ fn continue_card(b: &Book) -> Element<'_, Message> {
     let k = t();
     let body = column![
         text("Continue listening").size(theme::SMALL).color(k.primary).font(theme::MEDIUM),
-        line(b.key.clone()).size(theme::BODY).font(theme::SEMIBOLD).width(Length::Fill),
+        line(b.title.clone()).size(theme::BODY).font(theme::SEMIBOLD).width(Length::Fill),
         line(b.author.clone()).size(theme::SMALL).color(k.muted_fg).width(Length::Fill),
         Space::new().height(Length::Fill),
         row![
@@ -475,7 +523,7 @@ fn book_card(b: &Book, side: f32) -> Element<'_, Message> {
     let content = column![
         art_box,
         column![
-            line(b.key.clone()).size(theme::BODY).font(theme::MEDIUM).width(Length::Fill),
+            line(b.title.clone()).size(theme::BODY).font(theme::MEDIUM).width(Length::Fill),
             line(if b.author.is_empty() { plural(b.tracks, "chapter", "chapters") } else { b.author.clone() })
                 .size(theme::SMALL)
                 .color(k.muted_fg)
@@ -504,6 +552,41 @@ fn current_track_id(app: &Halo) -> Option<i64> {
     app.player.current_track.as_ref().map(|t| t.track_id)
 }
 
+/// Height of a row in a book's list (bookmarks and chapters).
+const ROW_H: f32 = 36.0;
+
+/// A row of a book's list.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Line {
+    Heading(&'static str),
+    Bookmark(usize),
+    Chapter(usize),
+}
+
+/// Bookmarks first (there are few), then the chapters (hidden for a single one).
+fn lines(d: &Detail) -> Vec<Line> {
+    let mut v = Vec::new();
+    if !d.bookmarks.is_empty() {
+        v.push(Line::Heading("Bookmarks"));
+        v.extend((0..d.bookmarks.len()).map(Line::Bookmark));
+    }
+    if d.chapters.len() > 1 {
+        v.push(Line::Heading("Chapters"));
+        v.extend((0..d.chapters.len()).map(Line::Chapter));
+    }
+    v
+}
+
+/// The scroll offset that puts row `index` a third of the way down the view.
+fn reveal_offset(index: usize, viewport: f32) -> f32 {
+    (index as f32 * ROW_H - viewport / 3.0).max(0.0)
+}
+
+/// Is the playing file part of this book?
+fn plays_book(app: &Halo, d: Option<&Detail>) -> bool {
+    d.zip(current_track_id(app)).is_some_and(|(d, id)| d.tracks.iter().any(|t| t.id == id))
+}
+
 pub fn book_view<'a>(app: &'a Halo, key: &'a str) -> Element<'a, Message> {
     let k = t();
     let st = &app.pages.audiobooks;
@@ -512,44 +595,29 @@ pub fn book_view<'a>(app: &'a Halo, key: &'a str) -> Element<'a, Message> {
             .padding(24)
             .into();
     };
-    let mut buttons = row![button(
-        row![icon(Icon::Play, 14.0), text(if book.listened_ms > 0 { "Resume" } else { "Play" }).size(theme::BODY).font(theme::MEDIUM)]
-            .spacing(8)
-            .align_y(Alignment::Center),
-    )
-    .padding(Padding::from([8.0, 16.0]))
-    .style(theme::btn_primary)
-    .on_press(am(AMsg::Play(book.key.clone(), None)))]
-    .spacing(12);
-    if book.listened_ms > 0 {
-        buttons = buttons.push(
-            button(text("Mark as unplayed").size(theme::BODY).font(theme::MEDIUM))
-                .padding(Padding::from([8.0, 16.0]))
-                .style(theme::btn_outline)
-                .on_press(am(AMsg::Unplayed(book.key.clone()))),
-        );
+    let d = st.detail.as_ref().filter(|d| d.key == key);
+    let playing = plays_book(app, d);
+
+    let mut meta = column![line(book.title.clone()).size(theme::TITLE).font(theme::SEMIBOLD)].spacing(4);
+    if let Some(credits) = credits(book) {
+        meta = meta.push(line(credits).size(theme::BODY).color(k.muted_fg));
     }
-    let mut meta = column![
-        text(book.key.as_str()).size(theme::TITLE).font(theme::SEMIBOLD),
-    ]
-    .spacing(4);
-    if !book.author.is_empty() {
-        meta = meta.push(text(book.author.as_str()).size(theme::BODY).color(k.muted_fg));
-    }
-    meta = meta
-        .push(muted(
-            format!(
-                "{} · {}",
-                plural(
-                    st.detail.as_ref().filter(|d| d.key == key && !d.chapters.is_empty()).map(|d| d.chapters.len() as i64).unwrap_or(book.tracks),
-                    "chapter",
-                    "chapters"
-                ),
-                hm(book.duration_ms)
-            ),
-            theme::SMALL,
-        ))
-        .push(Space::new().height(Length::Fill));
+    let chapter_count = d.filter(|d| !d.chapters.is_empty()).map(|d| d.chapters.len() as i64).unwrap_or(book.tracks);
+    // While it plays: where you are (the controls are in the now-playing bar).
+    let now = playing
+        .then(|| {
+            d.zip(current_track_id(app)).and_then(|(d, id)| {
+                let i = audiobooks::chapter_at(&d.chapters, id, app.player.player.position_ms as i64)?;
+                Some(format!("Chapter {} of {} · {}", i + 1, d.chapters.len(), d.chapters[i].title))
+            })
+        })
+        .flatten();
+    let summary = now.unwrap_or_else(|| format!("{} · {}", plural(chapter_count, "chapter", "chapters"), hm(book.duration_ms)));
+    let summary = match series(book) {
+        Some(s) => format!("{s} · {summary}"),
+        None => summary,
+    };
+    meta = meta.push(line(summary).size(theme::SMALL).color(k.muted_fg)).push(Space::new().height(Length::Fill));
     if book.listened_ms > 0 {
         meta = meta.push(
             row![
@@ -560,259 +628,237 @@ pub fn book_view<'a>(app: &'a Halo, key: &'a str) -> Element<'a, Message> {
             .align_y(Alignment::Center),
         );
     }
+    let label = |ic: Icon, s: &'static str| row![icon(ic, 14.0), text(s).size(theme::BODY).font(theme::MEDIUM)].spacing(8).align_y(Alignment::Center);
+    let first = if playing {
+        button(label(Icon::BookmarkPlus, "Add bookmark"))
+            .padding(Padding::from([8.0, 16.0]))
+            .style(theme::btn_outline)
+            .on_press(am(AMsg::AddBookmark(book.key.clone())))
+    } else {
+        button(label(Icon::Play, if book.listened_ms > 0 { "Resume" } else { "Play" }))
+            .padding(Padding::from([8.0, 16.0]))
+            .style(theme::btn_primary)
+            .on_press(am(AMsg::Play(book.key.clone(), None)))
+    };
+    let mut buttons = row![first].spacing(12);
+    if book.listened_ms > 0 {
+        buttons = buttons.push(
+            button(text("Mark as unplayed").size(theme::BODY).font(theme::MEDIUM))
+                .padding(Padding::from([8.0, 16.0]))
+                .style(theme::btn_outline)
+                .on_press(am(AMsg::Unplayed(book.key.clone()))),
+        );
+    }
     meta = meta.push(Space::new().height(12)).push(buttons);
-    let head = row![book_cover(book, 168.0, theme::R_LG), meta.height(168)].spacing(24);
-
-    let mut page = column![head].spacing(24).padding(24);
-    page = page.push(chapters(app, key, false)).push(bookmarks_list(app, key));
-    common::scroll_page(app.route().scroll_key(), page)
-}
-
-/// The chapter list: the chapter marks inside an `.m4b`, or one row per file.
-/// Hidden for a book with a single chapter.
-fn chapters<'a>(app: &'a Halo, key: &str, compact: bool) -> Element<'a, Message> {
-    let k = t();
-    let Some(d) = app.pages.audiobooks.detail.as_ref().filter(|d| d.key == key) else {
-        return common::note("Loading…");
+    let head = row![book_cover(book, 168.0, theme::R_LG), meta.width(Length::Fill).height(168)]
+        .spacing(24)
+        .padding(Padding::from([24.0, 24.0]).bottom(12.0));
+    let head: Element<'_, Message> = match book.description.as_deref() {
+        Some(desc) => column![head, description(desc, d.is_some_and(|d| d.desc_open))].into(),
+        None => head.into(),
     };
-    if let Some(e) = &d.error {
-        return common::error_text(e);
-    }
-    if d.loading {
-        return common::note("Loading…");
-    }
-    if d.chapters.len() < 2 {
-        return Space::new().into();
-    }
-    let cur = current_track_id(app);
-    let pos = app.player.player.position_ms as i64;
-    let now = cur.and_then(|id| audiobooks::chapter_at(&d.chapters, id, pos));
-    let mut list = column![text("Chapters").size(theme::BODY).font(theme::SEMIBOLD)].spacing(2);
-    for (i, c) in d.chapters.iter().enumerate() {
-        let playing = now == Some(i);
-        let file_chapters = d.chapters.iter().filter(|x| x.track_id == c.track_id).count();
-        let p = d.progress.get(&c.track_id).copied();
-        // Done: its file is finished, or the position has passed its end.
-        let done = p.is_some_and(|p| p.finished || (file_chapters > 1 && p.position_ms >= c.end_ms))
-            || (cur == Some(c.track_id) && file_chapters > 1 && pos >= c.end_ms);
-        let status: Element<'_, Message> = if done {
-            icon(Icon::Check, 14.0).color(k.muted_fg).into()
-        } else {
-            match p {
-                Some(p) if file_chapters == 1 && p.position_ms > 0 && !playing => {
-                    let total = c.end_ms.max(1);
-                    container(bar(fraction(p.position_ms, total), 3.0)).width(48).into()
-                }
-                _ => Space::new().width(14).into(),
-            }
-        };
-        let num: Element<'_, Message> = if playing {
-            icon(Icon::Play, 12.0).color(k.primary).into()
-        } else {
-            text(format!("{}", i + 1)).size(theme::SMALL).color(k.muted_fg).into()
-        };
-        let r = row![
-            container(num).width(28).align_x(Alignment::Center),
-            line(c.title.clone())
-                .size(theme::BODY)
-                .font(if playing { theme::MEDIUM } else { theme::SANS })
-                .color(if playing { k.primary } else { k.foreground })
-                .width(Length::Fill),
-            status,
-            container(muted(duration(Some(c.end_ms - c.start_ms)), theme::SMALL)).width(56).align_x(Alignment::End),
-        ]
-        .spacing(12)
-        .align_y(Alignment::Center);
-        // A file with one chapter resumes where you were; a chapter inside a file starts at its mark.
-        let on_press = if file_chapters > 1 {
-            am(AMsg::PlayAt(key.to_string(), c.track_id, c.start_ms))
-        } else {
-            am(AMsg::Play(key.to_string(), Some(c.track_id)))
-        };
-        list = list.push(
-            surface(r)
-                .width(Length::Fill)
-                .padding(Padding::from([if compact { 6.0 } else { 8.0 }, 8.0]))
-                .on_press(on_press)
-                .interaction(iced::mouse::Interaction::Pointer)
-                .style(|s| theme::list_row(false, s.hovered)),
-        );
-    }
-    list.into()
-}
 
-/// The book's bookmarks (nothing when there are none).
-fn bookmarks_list<'a>(app: &'a Halo, key: &str) -> Element<'a, Message> {
-    let k = t();
-    let Some(d) = app.pages.audiobooks.detail.as_ref().filter(|d| d.key == key && !d.bookmarks.is_empty()) else {
-        return Space::new().into();
+    let list: Element<'_, Message> = match d {
+        None => container(common::note("Loading…")).padding([0, 24]).into(),
+        Some(d) if d.error.is_some() => container(common::error_text(d.error.as_deref().unwrap_or_default())).padding([0, 24]).into(),
+        Some(d) if d.loading && d.chapters.is_empty() => container(common::note("Loading…")).padding([0, 24]).into(),
+        Some(d) => {
+            let rows = lines(d);
+            let key = key.to_string();
+            common::vlist(app.route().scroll_key(), &app.pages.scroll, rows.len(), ROW_H, 24.0, move |i| {
+                let r = match rows[i] {
+                    Line::Heading(h) => container(text(h).size(theme::BODY).font(theme::SEMIBOLD))
+                        .height(Length::Fill)
+                        .padding(Padding::ZERO.left(8.0).bottom(4.0))
+                        .align_y(Alignment::End)
+                        .into(),
+                    Line::Bookmark(b) => bookmark_row(d, &key, b),
+                    Line::Chapter(c) => chapter_row(app, d, &key, c),
+                };
+                container(r).padding([0, 24]).height(Length::Fill).into()
+            })
+        }
     };
-    let mut list = column![text("Bookmarks").size(theme::BODY).font(theme::SEMIBOLD)].spacing(2);
-    for b in &d.bookmarks {
-        let label = if b.label.is_empty() { duration(Some(b.position_ms)) } else { b.label.clone() };
-        let r = row![
-            container(icon(Icon::Bookmark, 13.0).color(k.muted_fg)).width(28).align_x(Alignment::Center),
-            line(label).size(theme::BODY).width(Length::Fill),
-            button(icon(Icon::X, 14.0))
-                .padding(4)
-                .style(theme::btn_text(k.muted_fg, k.destructive))
-                .on_press(am(AMsg::DeleteBookmark(key.to_string(), b.id))),
-        ]
-        .spacing(12)
-        .align_y(Alignment::Center);
-        list = list.push(
-            surface(r)
-                .width(Length::Fill)
-                .padding(Padding::from([6.0, 8.0]))
-                .on_press(am(AMsg::PlayAt(key.to_string(), b.track_id, b.position_ms)))
-                .interaction(iced::mouse::Interaction::Pointer)
-                .style(|s| theme::list_row(false, s.hovered)),
-        );
-    }
-    list.into()
+    column![head, list].into()
 }
 
-/// Static labels of the speeds (the segmented control wants `&'static str`).
-pub fn speed_label(v: f32) -> &'static str {
-    match (v * 100.0).round() as i32 {
-        50 => "0.5×",
-        75 => "0.75×",
-        100 => "1×",
-        125 => "1.25×",
-        150 => "1.5×",
-        175 => "1.75×",
-        200 => "2×",
-        250 => "2.5×",
-        300 => "3×",
-        _ => "?",
+/// "by Author · read by Narrator" (either may be missing).
+fn credits(book: &Book) -> Option<String> {
+    let by = Some(book.author.as_str()).filter(|s| !s.is_empty()).map(|a| format!("by {a}"));
+    let read = book.narrator.as_deref().map(|n| format!("read by {n}"));
+    match (by, read) {
+        (Some(a), Some(n)) => Some(format!("{a} · {n}")),
+        (a, n) => a.or(n),
     }
 }
 
-// ── Player view ───────────────────────────────────────────────────────────────
+/// "Series, Book 2" / "Series" / "Book 2".
+fn series(book: &Book) -> Option<String> {
+    let part = book.series_part.as_deref().map(|p| format!("Book {p}"));
+    match (book.series.as_deref(), part) {
+        (Some(s), Some(p)) => Some(format!("{s}, {p}")),
+        (Some(s), None) => Some(s.to_string()),
+        (None, p) => p,
+    }
+}
 
-pub fn player_view<'a>(app: &'a Halo, key: &'a str) -> Element<'a, Message> {
+/// The book's description: its first line with "More", or all of it.
+fn description(desc: &str, open: bool) -> Element<'_, Message> {
     let k = t();
-    let st = &app.pages.audiobooks;
-    let Some(book) = book_of(app, key) else {
-        return container(common::note("Loading…")).padding(24).into();
-    };
-    let d = st.detail.as_ref().filter(|d| d.key == key);
-    let cur_id = current_track_id(app);
-    let in_book = d.zip(cur_id).is_some_and(|(d, id)| d.tracks.iter().any(|t| t.id == id));
-
-    let side = ((app.main_size.height - 420.0).min(app.main_size.width - 320.0)).clamp(140.0, 320.0);
-    let cover = book_cover(book, side, theme::R_LG);
-
-    // Chapter line: "Chapter 2 of 12 · title".
-    let chapter_line = d
-        .and_then(|d| {
-            let id = cur_id?;
-            let i = audiobooks::chapter_at(&d.chapters, id, app.player.player.position_ms as i64)?;
-            (d.chapters.len() > 1).then(|| format!("Chapter {} of {} · {}", i + 1, d.chapters.len(), d.chapters[i].title))
-        })
-        .unwrap_or_default();
-
-    let titles = column![
-        text(book.key.as_str()).size(theme::TITLE).font(theme::SEMIBOLD),
-        text(book.author.as_str()).size(theme::BODY).color(k.muted_fg),
-        text(chapter_line).size(theme::SMALL).color(a(k.muted_fg, 0.9)),
-    ]
-    .spacing(2)
-    .align_x(Alignment::Center);
-
-    let controls: Element<'_, Message> = if in_book {
-        let pos = st.scrub.unwrap_or(app.player.player.position_ms);
-        let dur = app.player.player.duration_ms.unwrap_or(0);
-        let seek = slider(0.0..=(dur.max(1) as f64), (pos as f64).min(dur.max(1) as f64), |v| am(AMsg::Scrub(v as u64)))
-            .on_release(am(AMsg::Commit))
-            .width(Length::Fill)
-            .style(theme::slider_style);
-        let time = |ms: u64| text(duration(Some(ms as i64))).size(theme::SMALL).color(k.muted_fg).width(56);
-        let seek_row = row![time(pos).align_x(Alignment::End), seek, time(dur)].spacing(8).align_y(Alignment::Center);
-
-        let step = |ic: Icon, label: i64, forward: bool| {
-            button(
-                column![icon(ic, 22.0), text(label.to_string()).size(theme::SMALL)]
-                    .spacing(0)
-                    .align_x(Alignment::Center),
-            )
-            .padding(Padding::from([4.0, 8.0]))
-            .style(theme::btn_icon)
-            .on_press(am(AMsg::Skip(forward)))
-        };
-        let chapter_btn = |ic: Icon, m: AMsg, tip_text: &'static str| {
-            crate::ui::tip(
-                button(icon(ic, 18.0)).padding(8).style(theme::btn_icon).on_press(am(m)),
-                tip_text,
-                iced::widget::tooltip::Position::Top,
-            )
-        };
-        let play_icon: Element<'_, Message> = if app.is_playing() {
-            icon(Icon::Pause, 22.0).into()
-        } else {
-            container(icon(Icon::Play, 22.0)).padding(Padding::ZERO.left(2.0)).into()
-        };
-        let bookmark = crate::ui::tip(
-            button(icon(Icon::BookmarkPlus, 18.0)).padding(8).style(theme::btn_icon).on_press(am(AMsg::AddBookmark(book.key.clone()))),
-            "Bookmark this place",
-            iced::widget::tooltip::Position::Top,
-        );
-        let transport = row![
-            chapter_btn(Icon::SkipBack, AMsg::PrevChapter, "Previous chapter"),
-            step(Icon::RotateCcw, st.skip_back_s(), false),
-            button(center(play_icon).width(56).height(56)).padding(0).style(theme::btn_play).on_press(Message::Player(PlayerCmd::TogglePlay)),
-            step(Icon::RotateCw, st.skip_forward_s(), true),
-            chapter_btn(Icon::SkipForward, AMsg::NextChapter, "Next chapter"),
-            bookmark,
-        ]
-        .spacing(10)
-        .align_y(Alignment::Center);
-        let speed_now = app.player.player.speed;
-        let speeds = crate::pages::settings::appearance::segmented(
-            audiobooks::SPEEDS
-                .iter()
-                .map(|&v| (speed_label(v), None, (speed_now - v).abs() < 0.01, am(AMsg::SetSpeed(book.key.clone(), v))))
-                .collect(),
-        );
+    let toggle = button(text(if open { "Less" } else { "More" }).size(theme::SMALL).font(theme::MEDIUM))
+        .padding(0)
+        .style(theme::btn_text(k.muted_fg, k.foreground))
+        .on_press(am(AMsg::ToggleDescription));
+    let body: Element<'_, Message> = if open {
         column![
-            seek_row,
-            container(transport).width(Length::Fill).align_x(Alignment::Center),
-            container(speeds).width(Length::Fill).align_x(Alignment::Center),
+            container(
+                iced::widget::scrollable(
+                    container(text(desc).size(theme::BODY).color(k.muted_fg)).padding(Padding::ZERO.right(12.0))
+                )
+                .direction(theme::vscroll())
+                .style(theme::scroll)
+            )
+            .max_height(160),
+            toggle,
         ]
-        .spacing(12)
+        .spacing(6)
         .into()
     } else {
-        container(
-            button(
-                row![icon(Icon::Play, 14.0), text(if book.listened_ms > 0 { "Resume" } else { "Play" }).size(theme::BODY).font(theme::MEDIUM)]
-                    .spacing(8)
-                    .align_y(Alignment::Center),
-            )
-            .padding(Padding::from([10.0, 24.0]))
-            .style(theme::btn_primary)
-            .on_press(am(AMsg::Play(book.key.clone(), None))),
-        )
-        .width(Length::Fill)
-        .align_x(Alignment::Center)
-        .into()
+        let first = desc.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or_default();
+        row![line(first.to_string()).size(theme::BODY).color(k.muted_fg).width(Length::Fill), toggle]
+            .spacing(12)
+            .align_y(Alignment::Center)
+            .into()
     };
+    container(body).padding(Padding::from([0.0, 24.0]).bottom(12.0)).into()
+}
 
-    let top = column![
-        container(cover).width(Length::Fill).align_x(Alignment::Center),
-        titles,
-        controls,
+/// One chapter: the chapter marks inside an `.m4b`, or one row per file.
+fn chapter_row<'a>(app: &'a Halo, d: &'a Detail, key: &str, i: usize) -> Element<'a, Message> {
+    let k = t();
+    let c = &d.chapters[i];
+    let cur = current_track_id(app);
+    let pos = app.player.player.position_ms as i64;
+    let playing = cur.and_then(|id| audiobooks::chapter_at(&d.chapters, id, pos)) == Some(i);
+    let file_chapters = d.chapters.iter().filter(|x| x.track_id == c.track_id).count();
+    let p = d.progress.get(&c.track_id).copied();
+    // Done: its file is finished, or the position has passed its end.
+    let done = p.is_some_and(|p| p.finished || (file_chapters > 1 && p.position_ms >= c.end_ms))
+        || (cur == Some(c.track_id) && file_chapters > 1 && pos >= c.end_ms);
+    let status: Element<'_, Message> = if done {
+        icon(Icon::Check, 14.0).color(k.muted_fg).into()
+    } else {
+        match p {
+            Some(p) if file_chapters == 1 && p.position_ms > 0 && !playing => {
+                container(bar(fraction(p.position_ms, c.end_ms.max(1)), 3.0)).width(48).into()
+            }
+            _ => Space::new().width(14).into(),
+        }
+    };
+    let num: Element<'_, Message> = if playing {
+        icon(Icon::Play, 12.0).color(k.primary).into()
+    } else {
+        text(format!("{}", i + 1)).size(theme::SMALL).color(k.muted_fg).into()
+    };
+    let r = row![
+        container(num).width(36).align_x(Alignment::Center),
+        line(c.title.clone())
+            .size(theme::BODY)
+            .font(if playing { theme::MEDIUM } else { theme::SANS })
+            .color(if playing { k.primary } else { k.foreground })
+            .width(Length::Fill),
+        status,
+        container(muted(duration(Some(c.end_ms - c.start_ms)), theme::SMALL)).width(56).align_x(Alignment::End),
     ]
-    .spacing(18)
-    .align_x(Alignment::Center)
-    .max_width(640);
-    let page = column![
-        container(top).width(Length::Fill).align_x(Alignment::Center),
-        container(column![chapters(app, key, true), bookmarks_list(app, key)].spacing(16)).max_width(640).width(Length::Fill),
+    .spacing(12)
+    .align_y(Alignment::Center);
+    // A file with one chapter resumes where you were; a chapter inside a file starts at its mark.
+    let on_press = if file_chapters > 1 {
+        am(AMsg::PlayAt(key.to_string(), c.track_id, c.start_ms))
+    } else {
+        am(AMsg::Play(key.to_string(), Some(c.track_id)))
+    };
+    surface(container(r).height(Length::Fill).align_y(Alignment::Center))
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .padding(Padding::from([0.0, 8.0]))
+        .on_press(on_press)
+        .interaction(iced::mouse::Interaction::Pointer)
+        .style(move |s| theme::list_row(playing, s.hovered))
+        .into()
+}
+
+fn bookmark_row<'a>(d: &'a Detail, key: &str, i: usize) -> Element<'a, Message> {
+    let k = t();
+    let b = &d.bookmarks[i];
+    let label = if b.label.is_empty() { duration(Some(b.position_ms)) } else { b.label.clone() };
+    let r = row![
+        container(icon(Icon::Bookmark, 13.0).color(k.muted_fg)).width(36).align_x(Alignment::Center),
+        line(label).size(theme::BODY).width(Length::Fill),
+        button(icon(Icon::X, 14.0))
+            .padding(4)
+            .style(theme::btn_text(k.muted_fg, k.destructive))
+            .on_press(am(AMsg::DeleteBookmark(key.to_string(), b.id))),
     ]
-    .spacing(24)
-    .padding(24)
-    .align_x(Alignment::Center);
-    common::scroll_page(app.route().scroll_key(), page)
+    .spacing(12)
+    .align_y(Alignment::Center);
+    surface(container(r).height(Length::Fill).align_y(Alignment::Center))
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .padding(Padding::from([0.0, 8.0]))
+        .on_press(am(AMsg::PlayAt(key.to_string(), b.track_id, b.position_ms)))
+        .interaction(iced::mouse::Interaction::Pointer)
+        .style(|s| theme::list_row(false, s.hovered))
+        .into()
+}
+
+/// The speed in hundredths, inside the supported range.
+fn round_speed(v: f32) -> f32 {
+    ((v * 100.0).round() / 100.0).clamp(MIN_SPEED, MAX_SPEED)
+}
+
+/// The next speed on the 0.05 grid up (`forward`) or down, inside the range.
+pub fn speed_step(v: f32, forward: bool) -> f32 {
+    let h = (v * 100.0).round() as i32;
+    let next = if forward { (h.div_euclid(5) + 1) * 5 } else { (h - 1).div_euclid(5) * 5 };
+    round_speed(next as f32 / 100.0)
+}
+
+/// Any speed from 0.5× to 3×: a slider (0.01 steps), − / + in steps of 0.05,
+/// and the value (click it for 1×). `on_drag` follows the slider, `on_release` saves it.
+pub fn speed_control<'a>(
+    value: f32,
+    on_drag: impl Fn(f32) -> Message + 'a,
+    on_release: Message,
+    on_set: impl Fn(f32) -> Message,
+) -> Element<'a, Message> {
+    let step = |ic: Icon, forward: bool, enabled: bool| {
+        button(icon(ic, 14.0))
+            .padding(6)
+            .style(theme::btn_icon)
+            .on_press_maybe(enabled.then(|| on_set(speed_step(value, forward))))
+    };
+    let shown = crate::ui::tip(
+        button(text(format!("{value:.2}×")).size(theme::BODY).font(theme::MEDIUM).width(48).align_x(Alignment::Center))
+            .padding(Padding::from([4.0, 4.0]))
+            .style(theme::btn_icon)
+            .on_press(on_set(1.0)),
+        "Back to 1×",
+        iced::widget::tooltip::Position::Top,
+    );
+    row![
+        step(Icon::Minus, false, value > MIN_SPEED),
+        slider(MIN_SPEED..=MAX_SPEED, value, on_drag)
+            .step(0.01_f32)
+            .on_release(on_release)
+            .width(140)
+            .style(theme::slider_style),
+        step(Icon::Plus, true, value < MAX_SPEED),
+        shown,
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center)
+    .into()
 }
 
 #[cfg(test)]
@@ -867,15 +913,34 @@ mod tests {
     }
 
     #[test]
-    fn speed_labels_cover_every_offered_speed() {
-        for v in audiobooks::SPEEDS {
-            assert_ne!(speed_label(v), "?", "{v}");
-        }
+    fn speed_moves_in_hundredths_inside_the_range() {
+        assert_eq!(round_speed(1.0 + 0.01), 1.01);
+        assert_eq!(round_speed(1.01 - 0.01), 1.0);
+        assert_eq!(round_speed(1.234_567), 1.23);
+        assert_eq!(round_speed(0.5 - 0.01), 0.5);
+        assert_eq!(round_speed(3.0 + 0.01), 3.0);
+    }
+
+    #[test]
+    fn reveal_puts_the_row_a_third_down() {
+        assert_eq!(reveal_offset(0, 300.0), 0.0);
+        assert_eq!(reveal_offset(100, 300.0), 100.0 * ROW_H - 100.0);
+    }
+
+    #[test]
+    fn speed_buttons_move_on_the_005_grid() {
+        assert_eq!(speed_step(1.0, true), 1.05);
+        assert_eq!(speed_step(1.0, false), 0.95);
+        assert_eq!(speed_step(1.03, true), 1.05);
+        assert_eq!(speed_step(1.03, false), 1.0);
+        assert_eq!(speed_step(0.5, false), 0.5);
+        assert_eq!(speed_step(3.0, true), 3.0);
     }
 
     fn book(listened: i64, total: i64, last: Option<&str>) -> Book {
         Book {
             key: "B".into(),
+            title: "B".into(),
             author: String::new(),
             album_art_path: None,
             tracks: 1,
@@ -884,6 +949,10 @@ mod tests {
             finished_tracks: 0,
             last_listened_at: last.map(String::from),
             resume_track_id: None,
+            narrator: None,
+            series: None,
+            series_part: None,
+            description: None,
         }
     }
 

@@ -1,0 +1,32 @@
+# Changelog
+
+What changed in each Halo release, newest first. Each section becomes the notes of its GitHub release; the release adds the list of merged pull requests under it.
+
+Add a line under the top heading (the version `dev` carries) with every change a user would notice. A pull request from `dev` into `main` can't merge while that section is empty, and after a release the version bump adds the next empty heading.
+
+A section describes the version as it ships, compared with the previous regular release, not the steps on the way. Previews show the section as it stands, so when a later pull request reworks something an earlier one added, **edit that bullet instead of adding another**. Something added and then removed before the release isn't mentioned at all.
+
+## 0.1.8
+
+### New
+- **Lyrics in the side panel.** The panel on the right now has two tabs, *Up next* and *Lyrics*. Pin it beside the page or let it float over it, and drag its edge to resize it. The lyrics button and Ctrl+L open it on the Lyrics tab. The separate lyrics page is gone.
+- **Settings → Lyrics:** turn each online lyrics source (LRCLIB, lrc.red) on or off. With both off, Halo contacts neither.
+- **Audiobook tags:** narrator, series (with its number) and description are read from your files, shown on the book page and editable in the Tag editor, which shows a book form when every chosen file is an audiobook.
+- **One page per book:** cover, credits, progress, Resume, Add bookmark, Mark as unplayed, bookmarks and the chapter list. Clicking the cover or title in the now-playing bar opens it at the playing episode.
+- Audiobook folders outside your library are scanned on their own, with their own **Rescan** in Settings → Audiobooks; they no longer show up under Library.
+
+### Changed
+- Online lyrics come from two public services, LRCLIB and lrc.red, asked together. Synced lyrics win over plain ones, and a result is used only when the title, version (live, remix, acoustic…), length (±3 s) and an artist match. NetEase and JioSaavn are no longer used, and composer names are never sent.
+- A book is one folder, named after the folder; its episodes play in file-name order, with numbers by value (Ep 999 before Ep 1000). The author is the artist on most of its files.
+- Any audiobook speed from 0.5× to 3× (0.01 steps on the slider, ± 0.05 buttons), and skip back / forward from 3 s (5 s by default).
+- While a book plays, the now-playing bar has previous / next chapter and − speed + instead of shuffle, repeat and lyrics.
+- A song's artists keep the order of its tags everywhere (they were sorted A→Z).
+- Search no longer matches composer names.
+- **Rescan library** scans music folders only.
+
+### Fixed
+- Files whose tags can't be read (for example a broken date) are added anyway, titled by file name.
+
+## Earlier releases
+
+See the [releases page](https://github.com/SaraVix1/HaloMusicPlayer/releases) for 0.1.7 and before.

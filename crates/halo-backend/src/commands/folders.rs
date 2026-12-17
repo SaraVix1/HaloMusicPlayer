@@ -13,7 +13,7 @@ pub struct Folder {
 pub fn get_folders(db: &Mutex<Connection>) -> Result<Vec<Folder>, String> {
     let conn = db.lock().map_err(|e| e.to_string())?;
     let mut stmt = conn
-        .prepare("SELECT id, path, added_at FROM folders ORDER BY added_at ASC")
+        .prepare("SELECT id, path, added_at FROM folders WHERE audiobooks_only = 0 ORDER BY added_at ASC")
         .map_err(|e| e.to_string())?;
     let folders = stmt
         .query_map([], |row| {
@@ -37,6 +37,9 @@ pub fn add_folder(
     let folder = {
         let conn = db.lock().map_err(|e| e.to_string())?;
         conn.execute("INSERT OR IGNORE INTO folders (path) VALUES (?1)", [&path])
+            .map_err(|e| e.to_string())?;
+        // Added as a music folder: list it, even if it was an audiobook folder.
+        conn.execute("UPDATE folders SET audiobooks_only = 0 WHERE path = ?1", [&path])
             .map_err(|e| e.to_string())?;
         conn.query_row(
             "SELECT id, path, added_at FROM folders WHERE path = ?1",

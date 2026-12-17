@@ -25,7 +25,8 @@ permissions:
 
 jobs:
   # main only takes stable work: PRs from dev, or hotfix/* branches for an
-  # urgent fix to a release. Required by main's ruleset.
+  # urgent fix to a release. Every merge into main is a release, so the version
+  # it releases needs notes in CHANGELOG.md. Required by main's ruleset.
   pr-source:
     name: PR source
     if: github.event_name == 'pull_request' && github.base_ref == 'main'
@@ -41,6 +42,48 @@ jobs:
           else
             echo "::error::PRs into main must come from dev or a hotfix/* branch of this repo, not $HEAD. Open the PR against dev instead."
             exit 1
+          fi
+
+      - uses: actions/checkout@v5
+
+      # A PR meant to merge with [skip release] (docs, CI) puts it in its PR
+      # title to skip this; if the merge title then lacks it, the Release
+      # workflow stops at the missing notes, before creating anything.
+      - name: Release notes in CHANGELOG.md
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          if [[ "$TITLE" == *"[skip release]"* ]]; then
+            echo "PR title has [skip release]: no notes needed."
+            exit 0
+          fi
+          if ! out=$(python3 scripts/release-notes.py --check 2>&1); then
+            echo "::error::$out"
+            exit 1
+          fi
+          echo "$out"
+
+  # A reminder, never a failure: a PR into dev that doesn't touch CHANGELOG.md
+  # gets a warning (docs / CI-only PRs can ignore it). The notes are enforced
+  # on the dev -> main PR.
+  changelog-reminder:
+    name: CHANGELOG reminder
+    if: github.event_name == 'pull_request' && github.base_ref == 'dev'
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: read
+    steps:
+      - env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          if gh api "repos/$REPO/pulls/$PR/files" --paginate -q '.[].filename' | grep -qx CHANGELOG.md; then
+            echo "CHANGELOG.md is updated."
+          else
+            msg="CHANGELOG.md isn't touched. If users will notice this change, add (or edit) a one-line bullet under the top heading."
+            echo "::warning::$msg"
+            echo "$msg" >> "$GITHUB_STEP_SUMMARY"
           fi
 
   # Linux support targets Debian: the current release and the one before.

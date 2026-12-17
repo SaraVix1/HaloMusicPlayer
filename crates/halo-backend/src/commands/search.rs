@@ -150,7 +150,7 @@ pub fn search_library(query: String, db: &Mutex<Connection>) -> Result<SearchRes
         "SELECT t.id, t.title, t.album_name, t.duration_ms, t.album_art_path, t.play_count,
                 (SELECT GROUP_CONCAT(name, '||') FROM (
                  SELECT a.name FROM track_artists ta JOIN artists a ON a.id = ta.artist_id
-                 WHERE ta.track_id = t.id ORDER BY a.name COLLATE NOCASE))
+                 WHERE ta.track_id = t.id ORDER BY ta.rowid))
          FROM tracks t
          WHERE t.kind = 'music' AND ({})
          ORDER BY t.play_count DESC

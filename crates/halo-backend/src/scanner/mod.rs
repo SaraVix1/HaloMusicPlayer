@@ -1,4 +1,5 @@
 pub mod art;
+pub mod book_tags;
 pub mod metadata;
 pub mod reconcile;
 pub mod suggestions;
@@ -80,6 +81,11 @@ pub fn read_scan_options(conn: &Connection) -> rusqlite::Result<(String, Vec<Str
 }
 
 pub fn run_scan(app: Backend, options: ScanOptions) -> Result<ScanSummary, String> {
+    run_scan_folders(app, options, None)
+}
+
+/// `run_scan` limited to the folders in `only` (by id); `None` scans them all.
+pub fn run_scan_folders(app: Backend, options: ScanOptions, only: Option<&[i64]>) -> Result<ScanSummary, String> {
     let _busy = crate::busy::Guard::new();
     let state = app.state::<Mutex<Connection>>();
     let cache_dir = app
@@ -89,10 +95,13 @@ pub fn run_scan(app: Backend, options: ScanOptions) -> Result<ScanSummary, Strin
         .join("album-art");
     std::fs::create_dir_all(&cache_dir).map_err(|e| e.to_string())?;
 
-    let folders: Vec<(i64, PathBuf)> = {
+    let mut folders: Vec<(i64, PathBuf)> = {
         let conn = state.lock().map_err(|e| e.to_string())?;
         managed_folders(&conn)?
     };
+    if let Some(ids) = only {
+        folders.retain(|(id, _)| ids.contains(id));
+    }
 
     let mut files: Vec<(i64, PathBuf)> = Vec::new();
     // Per folder: what the walk found (as stored paths) and whether it read everything.
@@ -418,6 +427,7 @@ fn upsert_track(
                 folder_id = ?13, modified_at = datetime(?14, 'unixepoch'),
                 scanned_at = CURRENT_TIMESTAMP,
                 lyrics = COALESCE(?15, lyrics),
+                narrator = ?16, series = ?17, series_part = ?18, description = ?19,
                 kind = CASE WHEN kind IN ('missing', 'temp') THEN 'music' ELSE kind END,
                 missing_since = NULL
             WHERE file_path = ?1",
@@ -437,6 +447,10 @@ fn upsert_track(
                 folder_id,
                 modified_at,
                 meta.lyrics,
+                meta.narrator,
+                meta.series,
+                meta.series_part,
+                meta.description,
             ],
         )
         .map_err(|e| e.to_string())?;
@@ -445,9 +459,10 @@ fn upsert_track(
             "INSERT INTO tracks (
                 file_path, title, album_name, track_number, disc_number,
                 duration_ms, year, bitrate, sample_rate, file_format,
-                file_size, album_art_path, folder_id, modified_at, lyrics, added_at
+                file_size, album_art_path, folder_id, modified_at, lyrics,
+                narrator, series, series_part, description, added_at
             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, datetime(?14, 'unixepoch'), ?15,
-                      CURRENT_TIMESTAMP)",
+                      ?16, ?17, ?18, ?19, CURRENT_TIMESTAMP)",
             params![
                 path,
                 meta.title,
@@ -464,6 +479,10 @@ fn upsert_track(
                 folder_id,
                 modified_at,
                 meta.lyrics,
+                meta.narrator,
+                meta.series,
+                meta.series_part,
+                meta.description,
             ],
         )
         .map_err(|e| e.to_string())?;

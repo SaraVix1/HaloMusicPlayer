@@ -44,11 +44,24 @@ pub struct Row {
     pub mode: ListMode,
 }
 
+/// Which fields the form shows, by how many of the selected files are audiobooks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Books {
+    /// Songs only: the music fields.
+    #[default]
+    None,
+    /// Songs and audiobooks: the music fields plus an Audiobook section.
+    Some,
+    /// Audiobooks only: book labels and fields, music-only fields hidden.
+    All,
+}
+
 #[derive(Debug, Clone)]
 pub struct Form {
     pub rows: Vec<(Field, Row)>,
     /// How many songs the form describes.
     pub count: usize,
+    pub books: Books,
 }
 
 impl Default for Form {
@@ -56,9 +69,36 @@ impl Default for Form {
         Self {
             rows: Field::ALL.iter().map(|f| (*f, Row::default())).collect(),
             count: 0,
+            books: Books::None,
         }
     }
 }
+
+/// A field's label; an all-audiobook form names the main ones after the book.
+pub fn label(f: Field, books: Books) -> &'static str {
+    match (books, f) {
+        (Books::All, Field::Album) => "Book title",
+        (Books::All, Field::Title) => "Chapter title",
+        (Books::All, Field::Artists) => "Author",
+        _ => f.label(),
+    }
+}
+
+/// Fields only music has, hidden from an all-audiobook form (unless edited).
+const MUSIC_ONLY: [Field; 9] = [
+    Field::AlbumArtists,
+    Field::Composers,
+    Field::Lyricist,
+    Field::Conductor,
+    Field::Bpm,
+    Field::OriginalDate,
+    Field::Mood,
+    Field::Isrc,
+    Field::SortAlbumArtist,
+];
+
+/// Fields only audiobooks have, hidden from a songs-only form (unless edited).
+const BOOK_ONLY: [Field; 4] = [Field::Narrator, Field::Series, Field::SeriesPart, Field::Description];
 
 #[derive(Debug, Clone)]
 pub enum Msg {
@@ -92,6 +132,12 @@ impl Form {
     /// already made are kept (they apply to whatever is selected).
     pub fn sync(&mut self, sel: &[TrackTags], delims: &str) {
         self.count = sel.len();
+        let books = sel.iter().filter(|t| t.audiobook).count();
+        self.books = match books {
+            0 => Books::None,
+            n if n == sel.len() => Books::All,
+            _ => Books::Some,
+        };
         for (f, r) in &mut self.rows {
             let mut values = sel.iter().map(|t| t.get(*f).display(delims));
             let first = values.next().unwrap_or_default();
@@ -158,7 +204,7 @@ impl Form {
                 Kind::Number => Op::Set(Value::Number(if text.is_empty() {
                     None
                 } else {
-                    Some(text.parse().map_err(|_| format!("{} must be a whole number.", f.label()))?)
+                    Some(text.parse().map_err(|_| format!("{} must be a whole number.", label(*f, self.books)))?)
                 })),
                 Kind::List => {
                     let names: Vec<String> =
@@ -182,7 +228,7 @@ fn field_row(form: &Form, f: Field) -> Element<'_, Message> {
     let k = t();
     let r = form.row(f);
     let label_color = if r.dirty { k.primary } else { k.muted_fg };
-    let mut head = row![text(f.label()).size(theme::SMALL).font(theme::MEDIUM).color(label_color).width(Length::Fill)]
+    let mut head = row![text(label(f, form.books)).size(theme::SMALL).font(theme::MEDIUM).color(label_color).width(Length::Fill)]
         .spacing(2)
         .align_y(Alignment::Center);
 
@@ -239,32 +285,70 @@ fn section<'a>(title: &'a str) -> Element<'a, Message> {
 /// The scrollable list of fields, under `top` (the Cover section).
 pub fn view<'a>(form: &'a Form, top: Element<'a, Message>) -> Element<'a, Message> {
     let fr = |f| field_row(form, f);
-    let fields = column![
-        top,
-        fr(Field::Title),
-        fr(Field::Artists),
-        fr(Field::Album),
-        fr(Field::AlbumArtists),
-        fr(Field::Composers),
-        fr(Field::Genres),
-        pair(fr(Field::Year), fr(Field::Language)),
-        pair(fr(Field::Track), fr(Field::TrackTotal)),
-        pair(fr(Field::Disc), fr(Field::DiscTotal)),
-        fr(Field::Comment),
-        fr(Field::Publisher),
-        fr(Field::Copyright),
-        section("Credits"),
-        fr(Field::Lyricist),
-        fr(Field::Conductor),
-        section("Music"),
-        pair(fr(Field::Bpm), fr(Field::OriginalDate)),
-        pair(fr(Field::Mood), fr(Field::Isrc)),
-        section("Sorting"),
-        fr(Field::SortTitle),
-        fr(Field::SortArtist),
-        fr(Field::SortAlbumArtist),
-        fr(Field::SortAlbum),
-    ]
+    let fields = match form.books {
+        Books::All => {
+            let mut c = column![
+                top,
+                fr(Field::Album),
+                fr(Field::Title),
+                fr(Field::Artists),
+                fr(Field::Narrator),
+                pair(fr(Field::Series), fr(Field::SeriesPart)),
+                fr(Field::Genres),
+                pair(fr(Field::Year), fr(Field::Language)),
+                pair(fr(Field::Track), fr(Field::TrackTotal)),
+                pair(fr(Field::Disc), fr(Field::DiscTotal)),
+                fr(Field::Description),
+                fr(Field::Comment),
+                fr(Field::Publisher),
+                fr(Field::Copyright),
+                section("Sorting"),
+                fr(Field::SortTitle),
+                fr(Field::SortArtist),
+                fr(Field::SortAlbum),
+            ];
+            // A music-only field edited before the selection changed still gets written: show it.
+            let edited: Vec<Field> = MUSIC_ONLY.into_iter().filter(|f| form.row(*f).dirty).collect();
+            if !edited.is_empty() {
+                c = c.push(section("Other changes"));
+                for f in edited {
+                    c = c.push(fr(f));
+                }
+            }
+            c
+        }
+        books => {
+            let mut c = column![
+                top,
+                fr(Field::Title),
+                fr(Field::Artists),
+                fr(Field::Album),
+                fr(Field::AlbumArtists),
+                fr(Field::Composers),
+                fr(Field::Genres),
+                pair(fr(Field::Year), fr(Field::Language)),
+                pair(fr(Field::Track), fr(Field::TrackTotal)),
+                pair(fr(Field::Disc), fr(Field::DiscTotal)),
+                fr(Field::Comment),
+                fr(Field::Publisher),
+                fr(Field::Copyright),
+                section("Credits"),
+                fr(Field::Lyricist),
+                fr(Field::Conductor),
+                section("Music"),
+                pair(fr(Field::Bpm), fr(Field::OriginalDate)),
+                pair(fr(Field::Mood), fr(Field::Isrc)),
+            ];
+            if books == Books::Some || BOOK_ONLY.iter().any(|f| form.row(*f).dirty) {
+                c = c.push(section("Audiobook")).push(fr(Field::Narrator)).push(pair(fr(Field::Series), fr(Field::SeriesPart))).push(fr(Field::Description));
+            }
+            c.push(section("Sorting"))
+                .push(fr(Field::SortTitle))
+                .push(fr(Field::SortArtist))
+                .push(fr(Field::SortAlbumArtist))
+                .push(fr(Field::SortAlbum))
+        }
+    }
     .spacing(12)
     .padding(Padding::from([4.0, 16.0]).right(20.0));
     container(
@@ -292,6 +376,27 @@ mod tests {
             ..Default::default()
         };
         vec![mk(1, "X", &["Deva"]), mk(2, "Y", &["Deva"])]
+    }
+
+    #[test]
+    fn audiobooks_get_the_book_form() {
+        let book = |id| TrackTags { id, audiobook: true, narrator: vec!["Reader".into()], ..Default::default() };
+        let mut f = Form::default();
+        f.sync(&songs(), D);
+        assert_eq!(f.books, Books::None);
+        f.sync(&[book(1), book(2)], D);
+        assert_eq!(f.books, Books::All);
+        assert_eq!(label(Field::Album, f.books), "Book title");
+        assert_eq!(label(Field::Artists, f.books), "Author");
+        assert_eq!(f.row(Field::Narrator).text, "Reader");
+        let mut mixed = songs();
+        mixed.push(book(3));
+        f.sync(&mixed, D);
+        assert_eq!(f.books, Books::Some);
+        assert_eq!(label(Field::Album, f.books), "Album");
+        assert!(f.row(Field::Narrator).mixed);
+        f.update(Msg::Input(Field::Series, "Saga".into()), &mixed, D);
+        assert_eq!(f.bulk_edit().unwrap().ops, vec![(Field::Series, Op::Set(Value::Text(Some("Saga".into()))))]);
     }
 
     #[test]

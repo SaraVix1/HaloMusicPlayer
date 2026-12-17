@@ -2,7 +2,8 @@ name: Release
 
 # - Push to main (a merged dev -> main or hotfix/* PR): the stable release
 #   v<version>, marked "Latest" — unless the commit title has [skip release].
-#   Afterwards bump-version.yml moves dev to the next version.
+#   Afterwards its previews (v<version>-preview.N) that it includes are deleted and
+#   bump-version.yml moves dev to the next version.
 # - Manual run from dev: a preview, v<version>-preview.<run number>.
 # - Manual run from any other branch: a branch build (see "Create draft release").
 # - A pushed v* tag releases that tag.
@@ -155,6 +156,12 @@ jobs:
       #   creates the semver pre-release tag v<version>-<branch>.<run number>
       #   (e.g. v0.1.3-iced-port.12) on this commit; always a pre-release,
       #   never marked "Latest".
+      # Notes: a stable release's body is its CHANGELOG.md section
+      # (scripts/release-notes.py; missing notes fail the release), which sums
+      # up the version against the previous stable release however many
+      # previews came between, then GitHub's generated list of PRs since the
+      # previous stable tag, folded in a <details>. A preview gets the section
+      # so far, if any, and the same list, open.
       - name: Create draft release
         id: create-release
         uses: actions/github-script@v8
@@ -214,6 +221,56 @@ jobs:
               return
             }
 
+            // Release notes: the version's CHANGELOG.md section (required for
+            // a stable release; a preview shows it if there is one so far),
+            // then GitHub's list of PRs merged since the previous stable tag.
+            // Branch builds keep their one-line body.
+            const version = tag.replace(/^v/, '').replace(/-.*$/, '')
+            const stable = !tag.includes('-')
+            if (stable || context.ref === 'refs/heads/dev') {
+              let notes = ''
+              try {
+                notes = require('child_process')
+                  .execFileSync('python3', ['scripts/release-notes.py', version], { encoding: 'utf8', stdio: 'pipe' })
+                  .trim()
+              } catch (e) {
+                if (stable) {
+                  core.setFailed(`${(e.stderr || e.message).trim()} Every stable release needs notes in CHANGELOG.md (CI checks them on PRs into main).`)
+                  return
+                }
+              }
+              const parse = (v) => v.split('.').map(Number)
+              const older = (a, b) => {
+                for (let i = 0; i < 3; i++) if (a[i] !== b[i]) return a[i] < b[i]
+                return false
+              }
+              const current = parse(version)
+              const previous = (await github.paginate(github.rest.repos.listTags, { owner, repo, per_page: 100 }))
+                .map((t) => t.name)
+                .filter((t) => /^v\d+\.\d+\.\d+$/.test(t) && older(parse(t.slice(1)), current))
+                .sort((a, b) => (older(parse(a.slice(1)), parse(b.slice(1))) ? 1 : -1))[0]
+              const { data: generated } = await github.rest.repos.generateReleaseNotes({
+                owner,
+                repo,
+                tag_name: tag,
+                target_commitish: context.sha,
+                ...(previous ? { previous_tag_name: previous } : {}),
+              })
+              const parts = []
+              if (body) parts.push(body)
+              if (notes) parts.push(stable ? notes : `## So far in ${version}\n\n${notes}`)
+              // A stable release leads with the consolidated notes; its PR list
+              // (every PR, reworks between previews included) is folded away.
+              if (stable) {
+                const prs = generated.body.replace(/^## What's Changed\s*/, '')
+                const since = previous ? ` since ${previous}` : ''
+                parts.push(`<details><summary>Pull requests merged${since}</summary>\n\n${prs}\n\n</details>`)
+              } else {
+                parts.push(generated.body)
+              }
+              body = parts.join('\n\n')
+            }
+
             const { data } = await github.rest.repos.createRelease({
               owner,
               repo,
@@ -249,6 +306,9 @@ jobs:
       # secrets; when unset the build simply has Last.fm switched off.
       HALO_LASTFM_API_KEY: ${{ secrets.HALO_LASTFM_API_KEY }}
       HALO_LASTFM_API_SECRET: ${{ secrets.HALO_LASTFM_API_SECRET }}
+      # Contact address lrc.red asks for in the User-Agent (lyrics.rs). Repo
+      # secret; when unset the build simply never contacts lrc.red.
+      HALO_LYRICS_CONTACT: ${{ secrets.HALO_LYRICS_CONTACT }}
       # Windows code signing (SignPath Foundation, see docs/process/windows-signing.md):
       # on only once the SignPath token secret exists, so releases keep working
       # (unsigned) until signing is set up.
@@ -508,6 +568,64 @@ jobs:
               release_id: ${{ needs.create-release.outputs.release_id }},
               draft: false,
             })
+
+  # Once a stable release vX.Y.Z is published, its previews are superseded:
+  # delete each vX.Y.Z-preview.N release (drafts too) and tag whose commit is
+  # part of the release. A preview of work the release doesn't have (dev's
+  # previews when a hotfix releases the same version) stays, and so do other
+  # versions' previews and branch builds. The commits stay on dev. A failure
+  # here doesn't hold up the version bump.
+  remove-previews:
+    name: Remove previews of this release
+    needs: [create-release, publish-release]
+    if: >-
+      github.ref == 'refs/heads/main' ||
+      (startsWith(github.ref, 'refs/tags/v') && !contains(github.ref, '-'))
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      REPO: ${{ github.repository }}
+      TAG: ${{ needs.create-release.outputs.tag }}
+      SHA: ${{ github.sha }}
+    steps:
+      - name: Delete the preview releases and tags
+        run: |
+          version="${TAG#v}"
+          pattern="^v${version//./\\.}-preview\.[0-9]+$"
+          # In the release: the commit is the release commit or one before it.
+          released() {
+            local status
+            status=$(gh api "repos/$REPO/compare/$1...$SHA" -q .status 2>/dev/null) || return 1
+            [ "$status" = ahead ] || [ "$status" = identical ]
+          }
+          removed=0
+
+          while IFS=$'\t' read -r id tag commit; do
+            [ -n "$id" ] || continue
+            if ! grep -qE "$pattern" <<< "$tag"; then continue; fi
+            if released "$commit"; then
+              echo "Deleting release $tag"
+              gh api -X DELETE "repos/$REPO/releases/$id"
+              removed=$((removed + 1))
+            else
+              echo "Keeping release $tag: ${commit:0:7} is not in $TAG"
+            fi
+          done < <(gh api "repos/$REPO/releases" --paginate -q '.[] | [.id, .tag_name, .target_commitish] | @tsv')
+
+          # Their tags, and tags left without a release.
+          while read -r tag; do
+            [ -n "$tag" ] || continue
+            if ! grep -qE "$pattern" <<< "$tag"; then continue; fi
+            if released "$tag"; then
+              echo "Deleting tag $tag"
+              gh api -X DELETE "repos/$REPO/git/refs/tags/$tag"
+              removed=$((removed + 1))
+            else
+              echo "Keeping tag $tag: not in $TAG"
+            fi
+          done < <(gh api "repos/$REPO/git/matching-refs/tags/v${version}-preview." -q '.[].ref | sub("^refs/tags/"; "")')
+
+          echo "Removed $removed preview releases / tags of $TAG."
 
   # A stable release (main, or a v* tag without a pre-release suffix) moves dev
   # to the next version; the bump is checked by CI before it lands on dev.

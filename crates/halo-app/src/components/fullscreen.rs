@@ -62,7 +62,7 @@ pub fn update(app: &mut Halo, m: Msg) -> Task<Message> {
             }
             app.fullscreen.open = true;
             app.apply_theme();
-            load_background(app)
+            Task::batch([load_background(app), lyrics::on_shown(app)])
         }
         Msg::Close => close(app),
         Msg::ToggleOsFullscreen => {
@@ -82,7 +82,7 @@ pub fn update(app: &mut Halo, m: Msg) -> Task<Message> {
         }
         Msg::FindLyrics => {
             let task = close(app);
-            Task::batch([task, lyrics::open(app)])
+            Task::batch([task, crate::components::side_panel::open_tab(app, crate::components::side_panel::Tab::Lyrics)])
         }
         Msg::Background(id, img) => {
             if app.fullscreen.open && id == current_id(app) {
@@ -265,7 +265,23 @@ fn main_area(app: &Halo, size: iced::Size) -> Element<'_, Message> {
     center(container(row![left, right].spacing(64).align_y(Alignment::Center)).max_width(1100)).into()
 }
 
+/// The excerpt, with lrc.red's credit under it when its lyrics are showing.
 fn lyrics_side(app: &Halo) -> Element<'_, Message> {
+    let excerpt = lyrics_excerpt(app);
+    if !lyrics::is_from_lrcred(app) {
+        return excerpt;
+    }
+    column![
+        container(excerpt).height(Length::Fill),
+        row![text("Lyrics from ").size(theme::SMALL).color(t().muted_fg), lyrics::lrcred_link()]
+            .align_y(Alignment::Center),
+    ]
+    .spacing(8)
+    .height(Length::Fill)
+    .into()
+}
+
+fn lyrics_excerpt(app: &Halo) -> Element<'_, Message> {
     let k = t();
     match lyrics::excerpt(app) {
         lyrics::Excerpt::Loading => text("Looking for lyrics…").size(theme::BODY).color(k.muted_fg).into(),

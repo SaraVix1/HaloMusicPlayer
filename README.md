@@ -89,8 +89,9 @@ Windows installers are signed with a free certificate from the SignPath Foundati
 
 Halo uses `major.minor.patch` versions starting at `0.1.0`. Development happens on `dev`, and `main` holds stable releases only:
 
-- **`dev`** (the default branch) carries the *upcoming* version. Changes reach it through pull requests, and CI must pass on each one. To publish a **preview**, open **Actions → Release → Run workflow** on `dev`. It is released as `v<version>-preview.<run number>` (for example `v0.1.8-preview.41`), a pre-release that never becomes "Latest".
+- **`dev`** (the default branch) carries the *upcoming* version. Changes reach it through pull requests, and CI must pass on each one. To publish a **preview**, open **Actions → Release → Run workflow** on `dev`. It is released as `v<version>-preview.<run number>` (for example `v0.1.8-preview.41`), a pre-release that never becomes "Latest". Once the stable release of that version is published, its previews (releases and tags) are deleted, except previews of work that release doesn't include.
 - **`main`** only takes pull requests from `dev` (or a `hotfix/*` branch), merged with a merge commit. Every merge publishes the **stable release** `v<version> (Beta)`, marked "Latest". To merge without releasing, put `[skip release]` in the merge commit's title. After a stable release, the Release workflow moves `dev` to the next patch version (`0.1.8` → `0.1.9`). The bump commit has to pass CI before it lands on `dev`.
+- **Release notes** live in [CHANGELOG.md](CHANGELOG.md), one section per version. Each release shows its section, followed by the pull requests merged since the previous release. Previews show the section as it stands at the time; the regular release shows the final, consolidated section, with the pull request list folded below it. A pull request into `main` can't merge while the section for its version is empty, and pull requests into `dev` that don't touch it get a reminder.
 - **Other branches** get no automatic CI; run **Actions → CI → Run workflow** on them when needed. To set a version by hand, run `python3 scripts/bump-version.py <version>` in a pull request into `dev`.
 
 To publish a test build from any other branch, pick that branch in **Run workflow**. It is released as `v<version>-<branch>.<run number>` (for example `v0.1.3-iced-port.12`), a pre-release that never becomes "Latest". Pushing a `v*` tag releases that tag.
@@ -111,14 +112,18 @@ To publish a test build from any other branch, pick that branch in **Run workflo
 cargo run -p halo
 ```
 
-Last.fm scrobbling is switched off in builds without Halo's Last.fm app key. To enable it in your own build, [register an API account](https://www.last.fm/api/account/create) and put the key and secret in a `lastfm.keys` file at the repository root (it is gitignored):
+Two online features need values compiled in at build time. Put them in a `build.env` file at the repository root (it is gitignored; the old name `lastfm.keys` still works):
 
 ```text
 HALO_LASTFM_API_KEY=your_key
 HALO_LASTFM_API_SECRET=your_secret
+HALO_LYRICS_CONTACT=your_contact_address
 ```
 
-Environment variables with the same names work too, and win over the file.
+- **Last.fm** scrobbling is switched off without the key and secret. To enable it in your own build, [register an API account](https://www.last.fm/api/account/create).
+- **lrc.red** lyrics are switched off without `HALO_LYRICS_CONTACT`, the contact email [lrc.red](https://lrc.red) asks apps to send in their User-Agent (use an alias, not a personal address). LRCLIB lyrics work either way.
+
+Environment variables with the same names work too, and win over the file. Each line is optional. After creating the file for the first time, run `touch crates/halo-backend/build.rs` so the next build picks it up.
 
 ### Build a production binary and installers
 

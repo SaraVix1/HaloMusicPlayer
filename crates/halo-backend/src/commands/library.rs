@@ -71,7 +71,7 @@ pub(crate) const TRACK_COLUMNS: &str = "t.id, t.title, t.album_name, t.duration_
         t.rating, t.play_count, t.skip_count, t.last_played_at,
         (SELECT GROUP_CONCAT(name, '||') FROM (
          SELECT a.name FROM track_artists ta JOIN artists a ON a.id = ta.artist_id
-         WHERE ta.track_id = t.id ORDER BY a.name COLLATE NOCASE)) AS artists_csv,
+         WHERE ta.track_id = t.id ORDER BY ta.rowid)) AS artists_csv,
         (SELECT GROUP_CONCAT(name, '||') FROM (
          SELECT g.name FROM track_genres tg JOIN genres g ON g.id = tg.genre_id
          WHERE tg.track_id = t.id ORDER BY g.name COLLATE NOCASE)) AS genres_csv";
@@ -214,7 +214,7 @@ pub fn get_recently_played(db: &Mutex<Connection>) -> Result<Vec<Track>, String>
                 t.rating, t.play_count, t.skip_count, t.last_played_at,
                 (SELECT GROUP_CONCAT(name, '||') FROM (
                  SELECT a.name FROM track_artists ta JOIN artists a ON a.id = ta.artist_id
-                 WHERE ta.track_id = t.id ORDER BY a.name COLLATE NOCASE)) AS artists_csv,
+                 WHERE ta.track_id = t.id ORDER BY ta.rowid)) AS artists_csv,
                 (SELECT GROUP_CONCAT(name, '||') FROM (
                  SELECT g.name FROM track_genres tg JOIN genres g ON g.id = tg.genre_id
                  WHERE tg.track_id = t.id ORDER BY g.name COLLATE NOCASE)) AS genres_csv
@@ -265,7 +265,7 @@ pub fn get_most_played(db: &Mutex<Connection>) -> Result<Vec<Track>, String> {
                 t.rating, t.play_count, t.skip_count, t.last_played_at,
                 (SELECT GROUP_CONCAT(name, '||') FROM (
                  SELECT a.name FROM track_artists ta JOIN artists a ON a.id = ta.artist_id
-                 WHERE ta.track_id = t.id ORDER BY a.name COLLATE NOCASE)) AS artists_csv,
+                 WHERE ta.track_id = t.id ORDER BY ta.rowid)) AS artists_csv,
                 (SELECT GROUP_CONCAT(name, '||') FROM (
                  SELECT g.name FROM track_genres tg JOIN genres g ON g.id = tg.genre_id
                  WHERE tg.track_id = t.id ORDER BY g.name COLLATE NOCASE)) AS genres_csv
@@ -922,8 +922,8 @@ mod dir_tests {
     use super::*;
     use rusqlite::params;
 
-    fn test_db() -> Mutex<Connection> {
-        let dir = std::env::temp_dir().join(format!("halo-test-dir-{}", std::process::id()));
+    fn test_db(name: &str) -> Mutex<Connection> {
+        let dir = std::env::temp_dir().join(format!("halo-test-dir-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let db = Mutex::new(crate::db::open(dir).unwrap());
@@ -949,7 +949,7 @@ mod dir_tests {
 
     #[test]
     fn direct_and_recursive_songs_of_a_folder() {
-        let db = test_db();
+        let db = test_db("folder");
         // Only its own songs, not "Ilaiyaraaja Live" next to it.
         assert_eq!(paths(&get_dir_tracks("/m/Ilaiyaraaja".into(), false, &db).unwrap()), ["/m/Ilaiyaraaja/01 a.mp3"]);
         assert_eq!(
@@ -958,6 +958,30 @@ mod dir_tests {
         );
         // LIKE wildcards in a folder name are literal.
         assert_eq!(paths(&get_dir_tracks("/m/50%_off".into(), true, &db).unwrap()), ["/m/50%_off/05 e.mp3"]);
+    }
+
+    #[test]
+    fn a_songs_artists_keep_tag_order() {
+        let db = test_db("order");
+        {
+            let conn = db.lock().unwrap();
+            // Artist ids in A→Z order, linked to the song in tag order (as the scanner does).
+            for name in ["Alpha", "Mid", "Zeta"] {
+                conn.execute("INSERT INTO artists (name) VALUES (?1)", [name]).unwrap();
+            }
+            let id: i64 = conn
+                .query_row("SELECT id FROM tracks WHERE file_path = '/m/Ilaiyaraaja/01 a.mp3'", [], |r| r.get(0))
+                .unwrap();
+            for name in ["Zeta", "Alpha", "Mid"] {
+                conn.execute(
+                    "INSERT INTO track_artists (track_id, artist_id) SELECT ?1, id FROM artists WHERE name = ?2",
+                    params![id, name],
+                )
+                .unwrap();
+            }
+        }
+        let tracks = get_dir_tracks("/m/Ilaiyaraaja".into(), false, &db).unwrap();
+        assert_eq!(tracks[0].artists, ["Zeta", "Alpha", "Mid"]);
     }
 }
 

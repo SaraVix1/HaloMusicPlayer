@@ -62,12 +62,23 @@ jobs:
 
       # Prints nothing when dev is already past the released version (e.g. it
       # was bumped by hand, or a hotfix released an older line).
+      # With CHANGELOG.md as released (from the tag), notes on dev that the
+      # release didn't have (a hotfix released this version, or a PR landed on
+      # dev while the release built) move under the new version.
       - name: Bump to the version after the release
         id: bump
         env:
           RELEASED: ${{ inputs.released }}
         run: |
-          version=$(python3 scripts/bump-version.py --after "${RELEASED#v}")
+          tag="v${RELEASED#v}"
+          extra=()
+          if git fetch --no-tags --depth 1 origin "refs/tags/$tag:refs/tags/$tag" &&
+             git show "$tag:CHANGELOG.md" > "$RUNNER_TEMP/released-changelog.md" 2>/dev/null; then
+            extra=(--released-changelog "$RUNNER_TEMP/released-changelog.md")
+          else
+            echo "No CHANGELOG.md at $tag: notes are not compared."
+          fi
+          version=$(python3 scripts/bump-version.py --after "${RELEASED#v}" "${extra[@]}")
           if [ -z "$version" ]; then
             echo "dev is already past $RELEASED: nothing to bump."
           else

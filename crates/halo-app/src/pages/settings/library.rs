@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use halo_backend::commands::{cover_optimizer as covers, folders, scan, ui as prefs};
 use halo_backend::scanner::{ScanProgress, ScanSummary};
+use halo_backend::Backend;
 use iced::widget::{button, column, container, hover, row, text, text_input, Space};
 use iced::{Alignment, Element, Length, Padding, Subscription, Task};
 
@@ -122,7 +123,7 @@ pub fn load(app: &mut Halo) -> Task<Message> {
 }
 
 /// Reload how many songs are hidden as missing.
-fn missing_count(app: &Halo) -> Task<Message> {
+pub(super) fn missing_count(app: &Halo) -> Task<Message> {
     bg(&app.backend, |b| scan::missing_count(b.db()).unwrap_or(0), |n| lm(Msg::MissingCount(n)))
 }
 
@@ -158,6 +159,36 @@ fn save_settings(app: &Halo) -> Task<Message> {
         extensions: st.extensions.clone(),
     };
     bg(&app.backend, move |b| scan::set_scan_settings(s, b.db()), done)
+}
+
+/// Run a scan off the UI thread and follow its progress (one at a time).
+pub(super) fn start_scan(
+    app: &mut Halo,
+    run: impl FnOnce(Backend) -> Result<ScanSummary, String> + Send + 'static,
+) -> Task<Message> {
+    if app.pages.settings.library.scanning {
+        return Task::none();
+    }
+    app.pages.settings.error = None;
+    // Whose page shows the progress: audiobooks sets this again for its own scans.
+    app.pages.audiobooks.scanned = false;
+    let st = &mut app.pages.settings.library;
+    st.summary = None;
+    st.progress = Some(ScanProgress {
+        current: 0,
+        total: 0,
+        current_file: String::new(),
+        inserted: 0,
+        updated: 0,
+        skipped: 0,
+        failed: 0,
+        done: false,
+        missing: 0,
+        restored: 0,
+        notes: vec![],
+    });
+    st.scanning = true;
+    bg(&app.backend, run, |r| lm(Msg::Scanned(r)))
 }
 
 pub fn update(app: &mut Halo, m: Msg) -> Task<Message> {
@@ -222,31 +253,8 @@ pub fn update(app: &mut Halo, m: Msg) -> Task<Message> {
             Err(e) => Task::done(err(e)),
         },
         Msg::Scan => {
-            if st.scanning {
-                return Task::none();
-            }
-            app.pages.settings.error = None;
-            st.summary = None;
-            st.progress = Some(ScanProgress {
-                current: 0,
-                total: 0,
-                current_file: String::new(),
-                inserted: 0,
-                updated: 0,
-                skipped: 0,
-                failed: 0,
-                done: false,
-                missing: 0,
-                restored: 0,
-                notes: vec![],
-            });
-            st.scanning = true;
             let ov = st.override_metadata;
-            bg(
-                &app.backend,
-                move |b| scan::scan_library(b, ov),
-                |r| lm(Msg::Scanned(r)),
-            )
+            start_scan(app, move |b| scan::scan_library(b, ov))
         }
         Msg::Scanned(r) => {
             st.scanning = false;
@@ -347,6 +355,78 @@ pub fn update(app: &mut Halo, m: Msg) -> Task<Message> {
     }
 }
 
+/// Progress bar and counts of the running (or last) scan.
+pub(super) fn scan_card(p: &ScanProgress) -> Element<'_, Message> {
+    let k = t();
+    let pct = if p.total > 0 {
+        (p.current as f32 / p.total as f32 * 100.0).round()
+    } else {
+        0.0
+    };
+    let bar = iced::widget::stack![
+        container(Space::new())
+            .width(Length::Fill)
+            .height(6)
+            .style(|_| iced::widget::container::Style {
+                background: Some(t().muted.into()),
+                border: theme::no_border(theme::R_XS),
+                ..Default::default()
+            }),
+        ui::progress(pct / 100.0, 6.0, t().primary, theme::R_XS),
+    ];
+    let mut card = column![
+        row![
+            text(if p.done { "Scan complete" } else { "Scanning…" })
+                .size(theme::BODY)
+                .font(theme::MEDIUM),
+            ui::fill(),
+            ui::muted(format!("{} / {} ({}%)", p.current, p.total, pct), theme::SMALL),
+        ]
+        .align_y(Alignment::Center),
+        bar,
+    ]
+    .spacing(8);
+    if !p.current_file.is_empty() && !p.done {
+        card = card.push(
+            line(p.current_file.as_str())
+                .size(theme::SMALL)
+                .color(k.muted_fg)
+                .width(Length::Fill),
+        );
+    }
+    card = card.push(ui::muted(
+        format!(
+            "Inserted {} · Updated {} · Skipped {} · Failed {}",
+            p.inserted, p.updated, p.skipped, p.failed
+        ),
+        theme::SMALL,
+    ));
+    if p.done && (p.missing > 0 || p.restored > 0) {
+        let mut parts = Vec::new();
+        if p.missing > 0 {
+            parts.push(format!("{} hidden (file missing)", crate::format::plural(p.missing as i64, "song", "songs")));
+        }
+        if p.restored > 0 {
+            parts.push(format!("{} restored", crate::format::plural(p.restored as i64, "song", "songs")));
+        }
+        card = card.push(ui::muted(parts.join(" · "), theme::SMALL));
+    }
+    if p.done {
+        for note in &p.notes {
+            card = card.push(text(note.as_str()).size(theme::SMALL).color(t().destructive));
+        }
+    }
+    container(card)
+        .width(Length::Fill)
+        .padding(12)
+        .style(|_| iced::widget::container::Style {
+            background: Some(a(t().muted, 0.4).into()),
+            border: theme::no_border(theme::R_MD),
+            ..Default::default()
+        })
+        .into()
+}
+
 pub fn view(app: &Halo) -> Element<'_, Message> {
     let k = t();
     let st = &app.pages.settings.library;
@@ -406,77 +486,10 @@ pub fn view(app: &Halo) -> Element<'_, Message> {
 
     let mut folders_col = column![label("Music folders"), buttons, list].spacing(12);
 
-    if let Some(p) = &st.progress {
-        let pct = if p.total > 0 {
-            (p.current as f32 / p.total as f32 * 100.0).round()
-        } else {
-            0.0
-        };
-        let bar = iced::widget::stack![
-            container(Space::new())
-                .width(Length::Fill)
-                .height(6)
-                .style(|_| iced::widget::container::Style {
-                    background: Some(t().muted.into()),
-                    border: theme::no_border(theme::R_XS),
-                    ..Default::default()
-                }),
-            ui::progress(pct / 100.0, 6.0, t().primary, theme::R_XS),
-        ];
-        let mut card = column![
-            row![
-                text(if p.done { "Scan complete" } else { "Scanning…" })
-                    .size(theme::BODY)
-                    .font(theme::MEDIUM),
-                ui::fill(),
-                ui::muted(format!("{} / {} ({}%)", p.current, p.total, pct), theme::SMALL),
-            ]
-            .align_y(Alignment::Center),
-            bar,
-        ]
-        .spacing(8);
-        if !p.current_file.is_empty() && !p.done {
-            card = card.push(
-                line(p.current_file.as_str())
-                    .size(theme::SMALL)
-                    .color(k.muted_fg)
-                    .width(Length::Fill),
-            );
-        }
-        card = card.push(ui::muted(
-            format!(
-                "Inserted {} · Updated {} · Skipped {} · Failed {}",
-                p.inserted, p.updated, p.skipped, p.failed
-            ),
-            theme::SMALL,
-        ));
-        if p.done && (p.missing > 0 || p.restored > 0) {
-            let mut parts = Vec::new();
-            if p.missing > 0 {
-                parts.push(format!("{} hidden (file missing)", crate::format::plural(p.missing as i64, "song", "songs")));
-            }
-            if p.restored > 0 {
-                parts.push(format!("{} restored", crate::format::plural(p.restored as i64, "song", "songs")));
-            }
-            card = card.push(ui::muted(parts.join(" · "), theme::SMALL));
-        }
-        if p.done {
-            for note in &p.notes {
-                card = card.push(text(note.as_str()).size(theme::SMALL).color(t().destructive));
-            }
-        }
-        folders_col = folders_col.push(
-            container(card)
-                .width(Length::Fill)
-                .padding(12)
-                .style(|_| iced::widget::container::Style {
-                    background: Some(a(t().muted, 0.4).into()),
-                    border: theme::no_border(theme::R_MD),
-                    ..Default::default()
-                }),
-        );
+    if let Some(p) = st.progress.as_ref().filter(|_| !app.pages.audiobooks.scanned) {
+        folders_col = folders_col.push(scan_card(p));
     }
-    if let (Some(s), Some(p)) = (&st.summary, &st.progress) {
+    if let (Some(s), Some(p), false) = (&st.summary, &st.progress, app.pages.audiobooks.scanned) {
         if p.done && s.total == 0 && p.notes.is_empty() {
             folders_col = folders_col.push(ui::muted(
                 "No audio files found in the managed folders.",

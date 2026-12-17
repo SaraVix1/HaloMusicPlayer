@@ -258,7 +258,7 @@ fn fetch_meta(conn: &Connection, track_id: i64) -> Option<TrackMeta> {
             "SELECT a.name FROM track_artists ta
              JOIN artists a ON a.id = ta.artist_id
              WHERE ta.track_id = ?1
-             ORDER BY a.name COLLATE NOCASE LIMIT 1",
+             ORDER BY ta.rowid LIMIT 1",
             [track_id],
             |r| r.get(0),
         )

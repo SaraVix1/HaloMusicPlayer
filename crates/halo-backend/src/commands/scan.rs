@@ -3,15 +3,17 @@ use rusqlite::Connection;
 use std::sync::Mutex;
 use crate::backend::{Backend, BackendEvent};
 
-/// Blocking — run it off the UI thread.
+/// Rescan the music folders (audiobook folders outside the library have their
+/// own Rescan in Settings → Audiobooks). Blocking — run it off the UI thread.
 pub fn scan_library(
     app: Backend,
     override_metadata: bool,
 ) -> Result<scanner::ScanSummary, String> {
-    let (delimiters, extensions) = {
+    let (delimiters, extensions, music) = {
         let state = app.state::<Mutex<Connection>>();
         let conn = state.lock().map_err(|e| e.to_string())?;
-        scanner::read_scan_options(&conn).map_err(|e| e.to_string())?
+        let (delimiters, extensions) = scanner::read_scan_options(&conn).map_err(|e| e.to_string())?;
+        (delimiters, extensions, music_folder_ids(&conn)?)
     };
 
     let options = scanner::ScanOptions {
@@ -20,7 +22,14 @@ pub fn scan_library(
         extensions,
     };
 
-    scanner::run_scan(app, options)
+    scanner::run_scan_folders(app, options, Some(&music))
+}
+
+/// The library's own folders (not the hidden audiobook-only ones).
+fn music_folder_ids(conn: &Connection) -> Result<Vec<i64>, String> {
+    let mut st = conn.prepare("SELECT id FROM folders WHERE audiobooks_only = 0").map_err(|e| e.to_string())?;
+    let rows = st.query_map([], |r| r.get(0)).map_err(|e| e.to_string())?;
+    rows.collect::<Result<_, _>>().map_err(|e| e.to_string())
 }
 
 pub fn clear_cache(app: Backend) -> Result<(), String> {
@@ -112,4 +121,20 @@ pub fn clean_up_missing(app: Backend) -> Result<usize, String> {
     };
     app.emit(BackendEvent::LibraryChanged);
     Ok(n)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_library_rescan_leaves_out_audiobook_folders() {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::db::migrations::run(&conn).unwrap();
+        conn.execute_batch(
+            "INSERT INTO folders (id, path, audiobooks_only) VALUES (1, '/m/Songs', 0), (2, '/m/Books', 1), (3, '/m/More', 0);",
+        )
+        .unwrap();
+        assert_eq!(music_folder_ids(&conn).unwrap(), [1, 3]);
+    }
 }

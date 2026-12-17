@@ -80,7 +80,7 @@ pub fn get_playlist(
                     t.album_art_path, t.file_path,
                     (SELECT GROUP_CONCAT(name, '||') FROM (
                      SELECT a.name FROM track_artists ta JOIN artists a ON a.id = ta.artist_id
-                     WHERE ta.track_id = t.id ORDER BY a.name COLLATE NOCASE)),
+                     WHERE ta.track_id = t.id ORDER BY ta.rowid)),
                     t.kind = 'missing'
              FROM playlist_tracks pt
              JOIN tracks t ON t.id = pt.track_id

@@ -18,7 +18,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ```bash
 cargo run -p halo                 # run the app (debug)
-# Last.fm is off unless lastfm.keys (gitignored) or HALO_LASTFM_API_KEY / _SECRET env vars exist at build time (HAZARDS)
+# Last.fm is off unless build.env (gitignored; formerly lastfm.keys) or HALO_LASTFM_API_KEY / _SECRET env vars exist at build time (HAZARDS); lrc.red likewise needs HALO_LYRICS_CONTACT
 cargo build --release -p halo     # release binary → target/release/halo
 cargo check --workspace           # check all crates
 cargo test --workspace            # all tests (halo-core, halo-backend, halo app)
@@ -37,11 +37,14 @@ python3 scripts/build-icons.py
 
 # Set the version by hand (root Cargo.toml [workspace.package] + Cargo.lock)
 python3 scripts/bump-version.py <version>
+
+# Release notes for the current version (or a given one) from CHANGELOG.md; --check only validates
+python3 scripts/release-notes.py [--check] [version]
 ```
 
 **Branches:** `dev` is the default branch and where development lands: PRs only, and CI must pass ([ci.yml](.github/workflows/ci.yml) runs on PRs into `dev` and `main`, never on plain pushes; other branches run it by hand). `main` is stable releases only: PRs from `dev` or `hotfix/*` (the `PR source` check), merged with a merge commit, never a squash. Both branches have rulesets: no deletion, no force-push, required checks. Open feature PRs against `dev` (HAZARDS).
 
-**Versioning:** Halo is in beta. `dev` carries the upcoming version. `release.yml` builds installers with cargo-packager (plus the `.rpm` with cargo-generate-rpm). It publishes a "(Beta)" release marked "Latest" for every push to `main` (skipped when the commit title contains `[skip release]`), for a manual run from `main`, or for a pushed `v*` tag — `v<current version>`, creating that tag. (Not a pre-release: the repo sidebar only shows the "Latest" release.) After a stable release, `bump-version.yml` moves `dev` to the next patch version: the bump commit goes to `bot/bump-<version>`, the full CI runs on it, and only then is `dev` fast-forwarded (pushed with the `DEV_BUMP_DEPLOY_KEY` deploy key, which may bypass `dev`'s ruleset). A manual run from `dev` publishes a preview tagged `v<version>-preview.<run number>` (pre-release, never "Latest"). A manual run from any other branch publishes a branch build tagged `v<version>-<branch>.<run number>` (pre-release, never "Latest"). Manual runs have one checkbox per package (`windows_nsis`, `windows_msi`, `linux_deb`, `linux_appimage`, `linux_rpm`, `linux_pacman`, `macos_dmg`); the "Plan packages" step turns them into the build matrix (jobs named like "Linux · DEB + AppImage + RPM"), so only OSes with a ticked package run. Tag pushes use the defaults (all but pacman).
+**Versioning:** Halo is in beta. `dev` carries the upcoming version. `release.yml` builds installers with cargo-packager (plus the `.rpm` with cargo-generate-rpm). It publishes a "(Beta)" release marked "Latest" for every push to `main` (skipped when the commit title contains `[skip release]`), for a manual run from `main`, or for a pushed `v*` tag — `v<current version>`, creating that tag. (Not a pre-release: the repo sidebar only shows the "Latest" release.) Release notes: each version's section of [CHANGELOG.md](CHANGELOG.md) (the top heading is the version `dev` carries; add a one-line bullet there with every user-visible change; when a PR reworks something added earlier in the same version, edit that bullet instead, so the regular release reads as one summary after any number of previews), followed by GitHub's generated PR list; `scripts/release-notes.py` extracts it, and PRs into `main` can't merge while it is empty (HAZARDS). After a stable release, `bump-version.yml` moves `dev` to the next patch version (and `bump-version.py` adds the next empty CHANGELOG heading, moving any notes the release didn't ship under it; PRs into `dev` without a CHANGELOG change get a warning): the bump commit goes to `bot/bump-<version>`, the full CI runs on it, and only then is `dev` fast-forwarded (pushed with the `DEV_BUMP_DEPLOY_KEY` deploy key, which may bypass `dev`'s ruleset). A manual run from `dev` publishes a preview tagged `v<version>-preview.<run number>` (pre-release, never "Latest"); once `v<version>` is published, the `remove-previews` job deletes that version's previews whose commit is in the release (releases, drafts and tags; branch builds, other versions' previews and previews of unreleased work stay). A manual run from any other branch publishes a branch build tagged `v<version>-<branch>.<run number>` (pre-release, never "Latest"). Manual runs have one checkbox per package (`windows_nsis`, `windows_msi`, `linux_deb`, `linux_appimage`, `linux_rpm`, `linux_pacman`, `macos_dmg`); the "Plan packages" step turns them into the build matrix (jobs named like "Linux · DEB + AppImage + RPM"), so only OSes with a ticked package run. Tag pushes use the defaults (all but pacman).
 
 ## Architecture
 
@@ -53,7 +56,7 @@ crates/
 ├── halo-core/                  # Pure domain logic — no I/O, no UI, no rodio (queue/shuffle/repeat, play &
 │                               # scrobble thresholds, NowPlayingController trait, RemoteCommand) + tests
 ├── halo-backend/               # Everything except the UI (lib crate)
-│   ├── migrations/*.sql        # 001–019, wired by hand in db/migrations.rs
+│   ├── migrations/*.sql        # 001–022, wired by hand in db/migrations.rs
 │   └── src/
 │       ├── backend.rs          # Backend service container (Arc<Inner>): DB, PlayerHandle, ShuffleState,
 │       │                       # SleepTimer, LastFmState, OpenFilesState, FolderWatcher, media controls,
@@ -73,7 +76,8 @@ crates/
 │       │                       # reconcile (missing songs on rescan), temporary (played-from-outside songs),
 │       │                       # suggestions ("add this folder?") — HAZARDS
 │       └── commands/           # Plain functions the UI calls (formerly Tauri commands):
-│                               # library, player, playlists, smart_playlists, search, eq, lyrics,
+│                               # library, player, playlists, smart_playlists, search, eq,
+│                               # lyrics (local synced-first; LRCLIB + lrc.red, each switchable, HAZARDS),
 │                               # metadata_editor, tag_editor, composer_images, cover_optimizer, lastfm, scan, folders, stats, sleep_timer, ui (prefs),
 │                               # mini (mini-player prefs)
 └── halo-app/                   # The iced application, package/binary `halo`
@@ -109,12 +113,15 @@ crates/
         ├── components/         # shell pieces: title_bar, sidebar (Home, Library, Playlists, Tag editor, Search,
         │                       # Queue; Settings), now_playing (+ sleep timer), fullscreen (full-screen
         │                       # now playing: blurred art, cover, synced lyrics excerpt, transport),
-        │                       # queue_panel (≡ "Up next": slide-in, real play order, drag / remove / clear),
+        │                       # side_panel (right-hand panel, tabs Up next | Lyrics; floats over the
+        │                       # page or, pinned, docks beside it; left edge resizes; `panel.*` prefs;
+        │                       # Up next = real play order, drag / remove / clear),
         │                       # context_menu (right-click on songs / albums / artists, at the cursor),
         │                       # drop (drag files / folders onto the window: Play now / queue / library),
         │                       # palette (Ctrl+K: multi-word ranked search, Top result, Enter =
         │                       # play now keeping the queue via `player::insert_next`, recent searches),
-        │                       # lyrics (panel), mini (mini-player window),
+        │                       # lyrics (the panel's Lyrics tab: synced / plain, edit, provider search;
+        │                       # online fetch only while shown), mini (mini-player window),
         │                       # tag_editor/ (the Tag editor page: browse | songs | edit form + cover,
         │                       # preview → chunked save → undo, name suggestions + merge
         │                       # (library + MusicBrainz); backend commands/tag_editor.rs)
@@ -125,7 +132,7 @@ crates/
             │                   # recently added, `get_home_shelves`)
             ├── tracks.rs       # shared track table (Songs / Recently Played / Most Played)
             ├── songs.rs  recently_played.rs  most_played.rs  albums.rs
-            ├── audiobooks.rs   # Audiobooks page, a book's page (chapters), the audiobook player view
+            ├── audiobooks.rs   # Audiobooks page; a book's page (player while it plays, chapters)
             ├── folders.rs      # folder cards + breadcrumb (Route::Folder(path)), a folder's songs as rows
             ├── library/        # mod.rs (tabs page: Songs | Albums | Artists | Genres | More ▾, Sort ▾;
             │                   # Songs, Albums, Folders keep their own routes) + sort.rs (per-tab sort,
@@ -133,7 +140,7 @@ crates/
             │                   # genres, years (each also backs its standalone route)
             ├── playlists.rs  playlist_detail.rs  smart_playlist.rs
             ├── settings/       # mod.rs (nav + row helpers) + general, appearance, audiobooks, playback,
-            │                   # equalizer, library, advanced, lastfm
+            │                   # equalizer, library, lyrics (source switches), advanced, lastfm
             ├── dialogs.rs      # add-to-playlist, confirm, song info (ⓘ, read-only)
             ├── composer_image.rs # "Change image" on a composer's page
 ```

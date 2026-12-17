@@ -54,6 +54,7 @@ pub enum SettingsTab {
     Equalizer,
     Library,
     Audiobooks,
+    Lyrics,
     Advanced,
 }
 
@@ -66,6 +67,7 @@ impl SettingsTab {
             SettingsTab::Equalizer => "Equalizer",
             SettingsTab::Library => "Library",
             SettingsTab::Audiobooks => "Audiobooks",
+            SettingsTab::Lyrics => "Lyrics",
             SettingsTab::Advanced => "Advanced",
         }
     }
@@ -104,10 +106,8 @@ pub enum Route {
     TagEditor,
     /// All audiobooks.
     Audiobooks,
-    /// One audiobook: details and chapters (its key).
+    /// One audiobook: details, the player while it plays, and its chapters (its key).
     Audiobook(String),
-    /// The audiobook player view (the book's key).
-    AudiobookPlayer(String),
 }
 
 /// The Library tab a song list belongs to: the kind of its filter (an
@@ -175,7 +175,7 @@ impl Route {
             }
             Route::Settings(_) => Section::Settings,
             Route::TagEditor => Section::TagEditor,
-            Route::Audiobooks | Route::Audiobook(_) | Route::AudiobookPlayer(_) => Section::Audiobooks,
+            Route::Audiobooks | Route::Audiobook(_) => Section::Audiobooks,
         }
     }
 
