@@ -489,3 +489,17 @@ Saves multiply by the same scale and clamp again; a window dropped outside the w
 
 **Fix.** Concrete remediation, with file links to the relevant code.
 ```
+
+---
+
+## Branches: `dev` → `main` merges must be merge commits; the version bump needs a deploy key
+
+**Symptom.** Every release PR (`dev` → `main`) shows old commits again or conflicts in files nobody touched. Or, after a stable release, `dev` stays on the released version and the next merge into `main` fails with "Tag v… already exists".
+
+**Cause.** A squash merge into `main` creates a new commit that `dev` never gets, so the two branches drift apart. The bump after a release is pushed to `dev` by [bump-version.yml](../.github/workflows/bump-version.yml), but `dev`'s ruleset requires PRs, and `GITHUB_TOKEN` can't bypass a ruleset. The workflow pushes with the `DEV_BUMP_DEPLOY_KEY` secret instead, a write deploy key listed as a bypass actor on the "dev" ruleset. Without that secret, or that bypass, the bump fails. The bump also fails, on purpose, when `dev` moved while CI checked the bump commit; it never force-pushes.
+
+**Fix / rule.**
+- Merge `dev` → `main` with **Create a merge commit**. `main`'s ruleset allows only that. Squash is fine for feature branches into `dev`.
+- A failed bump: run **Actions → Bump version → Run workflow** with `released` = the version just released, or bump by hand: `python3 scripts/bump-version.py <next>` in a PR into `dev`.
+- Hotfix for a release: branch `hotfix/<name>` off `main`, bump to the next patch in it, open a PR into `main` (it releases on merge), then merge `main` back into `dev` with a PR. The version line in `Cargo.toml` / `Cargo.lock` will conflict there; keep `dev`'s version if it is higher.
+- A merge into `main` that must not release (docs, CI): put `[skip release]` in the merge commit's **title**.

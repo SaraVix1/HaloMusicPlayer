@@ -1,52 +1,126 @@
 name: Bump version
 
-# Every push to main bumps the patch version (0.1.0 -> 0.1.1 -> 0.1.2 ...).
-# The bump commit is pushed with GITHUB_TOKEN, which does not trigger
-# workflows, so it does not bump itself again. Put "[skip bump]" in a commit
-# title (first line) to push without a bump (e.g. when setting a version by hand with
-# `python3 scripts/bump-version.py <version>`).
+# After a stable release vX, move dev to the next version (X + 1 patch), so dev
+# always carries the upcoming version: previews are v<version>-preview.N and the
+# next dev -> main merge releases v<version>.
+#
+# The bump commit goes to a temporary bot/bump-<version> branch, the full CI
+# runs on it, and only if CI passes is dev fast-forwarded to it. If dev moved
+# while CI ran, nothing lands: run this workflow again by hand (Run workflow,
+# released = the version just released).
+#
+# release.yml calls it after publishing a stable release. Pushes use the
+# DEV_BUMP_DEPLOY_KEY secret: a write deploy key that dev's ruleset lets bypass
+# "PR required" (GITHUB_TOKEN can't bypass a ruleset).
+#
+# To set a version by hand instead, run `python3 scripts/bump-version.py
+# <version>` in a PR into dev.
 
 on:
-  push:
-    branches: [main]
+  workflow_call:
+    inputs:
+      released:
+        description: 'The stable version just released, e.g. 0.1.8 or v0.1.8'
+        type: string
+        required: true
+  workflow_dispatch:
+    inputs:
+      released:
+        description: 'The stable version just released, e.g. 0.1.8'
+        type: string
+        required: true
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: bump-version
   cancel-in-progress: false
 
 jobs:
-  bump:
+  prepare:
+    name: Make the bump commit
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.bump.outputs.version }}
+      sha: ${{ steps.push.outputs.sha }}
+      branch: ${{ steps.push.outputs.branch }}
     steps:
-      # Only the title counts: a squash merge's body lists every squashed
-      # commit's message, which can mention "[skip bump]" in passing.
-      - name: Check for [skip bump] in the commit title
-        id: skip
+      - name: Check for the deploy key
         env:
-          MESSAGE: ${{ github.event.head_commit.message }}
+          KEY: ${{ secrets.DEV_BUMP_DEPLOY_KEY }}
         run: |
-          title="${MESSAGE%%$'\n'*}"
-          if [[ "$title" == *"[skip bump]"* ]]; then
-            echo "skip=true" >> "$GITHUB_OUTPUT"
+          if [ -z "$KEY" ]; then
+            echo "::error::The DEV_BUMP_DEPLOY_KEY secret is missing, so dev can't be bumped. Add it (docs/HAZARDS.md), or bump by hand in a PR into dev."
+            exit 1
           fi
 
-      - if: steps.skip.outputs.skip != 'true'
-        uses: actions/checkout@v5
+      - uses: actions/checkout@v5
         with:
-          ref: main
+          ref: dev
+          ssh-key: ${{ secrets.DEV_BUMP_DEPLOY_KEY }}
 
-      - name: Bump patch version
-        if: steps.skip.outputs.skip != 'true'
+      # Prints nothing when dev is already past the released version (e.g. it
+      # was bumped by hand, or a hotfix released an older line).
+      - name: Bump to the version after the release
         id: bump
-        run: echo "version=$(python3 scripts/bump-version.py)" >> "$GITHUB_OUTPUT"
+        env:
+          RELEASED: ${{ inputs.released }}
+        run: |
+          version=$(python3 scripts/bump-version.py --after "${RELEASED#v}")
+          if [ -z "$version" ]; then
+            echo "dev is already past $RELEASED: nothing to bump."
+          else
+            echo "dev: $RELEASED -> $version"
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
 
-      - name: Commit and push
-        if: steps.skip.outputs.skip != 'true'
+      - name: Commit and push to a temporary branch
+        id: push
+        if: steps.bump.outputs.version != ''
+        env:
+          VERSION: ${{ steps.bump.outputs.version }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git commit -am "Bump version to ${{ steps.bump.outputs.version }}"
-          git push origin HEAD:main
+          git commit -am "Bump version to $VERSION"
+          branch="bot/bump-$VERSION"
+          git push --force origin "HEAD:refs/heads/$branch"
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "branch=$branch" >> "$GITHUB_OUTPUT"
+
+  ci:
+    name: CI on the bump
+    needs: prepare
+    if: needs.prepare.outputs.sha != ''
+    uses: ./.github/workflows/ci.yml
+    with:
+      ref: ${{ needs.prepare.outputs.sha }}
+
+  land:
+    name: Push the bump to dev
+    needs: [prepare, ci]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          ssh-key: ${{ secrets.DEV_BUMP_DEPLOY_KEY }}
+
+      # A plain (non-force) push: the server only accepts it as a
+      # fast-forward, so a dev that moved during CI is never overwritten.
+      - name: Fast-forward dev to the checked bump
+        env:
+          SHA: ${{ needs.prepare.outputs.sha }}
+          BRANCH: ${{ needs.prepare.outputs.branch }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          RELEASED: ${{ inputs.released }}
+        run: |
+          if git push origin "$SHA:refs/heads/dev"; then
+            echo "dev is now at $VERSION"
+            git push origin --delete "$BRANCH"
+          else
+            git push origin --delete "$BRANCH" || true
+            echo "::error::dev moved while CI ran, so the bump to $VERSION was not pushed. Run Bump version again with released = $RELEASED."
+            exit 1
+          fi

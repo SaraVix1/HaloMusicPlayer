@@ -19,6 +19,12 @@ The one place for what's planned, in flight and next. Keep entries short; when a
 
 ---
 
+### 12. Branches: `dev` (preview) / `main` (stable)
+- **In flight (17 Dec):** `dev` becomes the default, PR-only development branch; CI runs on PRs into `dev` and `main` only; a manual Release run from `dev` publishes `v<version>-preview.N`; every merge `dev → main` publishes the stable release, then the bot moves `dev` to the next version once CI passes on the bump. Rollout after the PR: create `dev`, the deploy key (`DEV_BUMP_DEPLOY_KEY`), rulesets for `dev` and `main`, default branch → `dev`. Rules in [HAZARDS.md](HAZARDS.md).
+- Check at the first real `dev → main` merge: the stable release publishes and `dev` moves to the next version.
+
+---
+
 ## Open checks (from the iced port)
 
 - Windows 125 %: the mini player opens and remembers its position; tray actions.
