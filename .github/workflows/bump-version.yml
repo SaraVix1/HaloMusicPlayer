@@ -4,6 +4,8 @@ name: Bump version
 # always carries the upcoming version: previews are v<version>-preview.N and the
 # next dev -> main merge releases v<version>.
 #
+# First main is brought into dev (fast-forward, or a merge when dev moved), so
+# the release's merge commit is in dev and GitHub stops offering main -> dev.
 # The bump commit goes to a temporary bot/bump-<version> branch, the full CI
 # runs on it, and only if CI passes is dev fast-forwarded to it. If dev moved
 # while CI ran, nothing lands: run this workflow again by hand (Run workflow,
@@ -55,10 +57,43 @@ jobs:
             exit 1
           fi
 
+      # Full history: bringing main into dev needs the merge base.
       - uses: actions/checkout@v5
         with:
           ref: dev
           ssh-key: ${{ secrets.DEV_BUMP_DEPLOY_KEY }}
+          fetch-depth: 0
+
+      - name: Git identity
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      # Each dev -> main merge leaves a merge commit on main that dev lacks, so
+      # GitHub keeps offering a main -> dev PR. Bring main into dev first: a
+      # fast-forward when dev hasn't moved since the release, else a merge
+      # commit (clean: main's content came from dev). If it conflicts (after a
+      # hotfix) it is skipped with a warning; merge main back by hand (HAZARDS).
+      - name: Bring main into dev
+        id: sync
+        env:
+          RELEASED: ${{ inputs.released }}
+        run: |
+          before=$(git rev-parse HEAD)
+          git fetch --no-tags origin main
+          if git merge-base --is-ancestor origin/main HEAD; then
+            echo "dev already contains main."
+          elif git merge --ff-only origin/main 2>/dev/null; then
+            echo "dev fast-forwarded to main."
+          elif git merge --no-edit -m "Merge main into dev after ${RELEASED#v}" origin/main; then
+            echo "Merged main into dev."
+          else
+            git merge --abort
+            echo "::warning::main doesn't merge cleanly into dev (a hotfix?): skipped. Merge main into dev by hand with a PR (docs/HAZARDS.md)."
+          fi
+          if [ "$(git rev-parse HEAD)" != "$before" ]; then
+            echo "synced=true" >> "$GITHUB_OUTPUT"
+          fi
 
       # Prints nothing when dev is already past the released version (e.g. it
       # was bumped by hand, or a hotfix released an older line).
@@ -72,7 +107,7 @@ jobs:
         run: |
           tag="v${RELEASED#v}"
           extra=()
-          if git fetch --no-tags --depth 1 origin "refs/tags/$tag:refs/tags/$tag" &&
+          if git fetch --no-tags origin "+refs/tags/$tag:refs/tags/$tag" &&
              git show "$tag:CHANGELOG.md" > "$RUNNER_TEMP/released-changelog.md" 2>/dev/null; then
             extra=(--released-changelog "$RUNNER_TEMP/released-changelog.md")
           else
@@ -86,16 +121,21 @@ jobs:
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
+      # Also runs with only the main sync to land (dev already past the
+      # release).
       - name: Commit and push to a temporary branch
         id: push
-        if: steps.bump.outputs.version != ''
+        if: steps.bump.outputs.version != '' || steps.sync.outputs.synced == 'true'
         env:
           VERSION: ${{ steps.bump.outputs.version }}
+          RELEASED: ${{ inputs.released }}
         run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git commit -am "Bump version to $VERSION"
-          branch="bot/bump-$VERSION"
+          if [ -n "$VERSION" ]; then
+            git commit -am "Bump version to $VERSION"
+            branch="bot/bump-$VERSION"
+          else
+            branch="bot/sync-main-${RELEASED#v}"
+          fi
           git push --force origin "HEAD:refs/heads/$branch"
           echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           echo "branch=$branch" >> "$GITHUB_OUTPUT"
@@ -118,8 +158,11 @@ jobs:
           ref: ${{ needs.prepare.outputs.sha }}
           ssh-key: ${{ secrets.DEV_BUMP_DEPLOY_KEY }}
 
-      # A plain (non-force) push: the server only accepts it as a
-      # fast-forward, so a dev that moved during CI is never overwritten.
+      # A plain (non-force) push: it only goes through as a fast-forward, so a
+      # dev that moved during CI is never overwritten. git refuses even a
+      # fast-forward ("fetch first") when it doesn't have dev's current commit
+      # locally, and the checkout above has only the bump commit: fetch dev
+      # first (the v0.1.8 bump failed on this).
       - name: Fast-forward dev to the checked bump
         env:
           SHA: ${{ needs.prepare.outputs.sha }}
@@ -127,11 +170,13 @@ jobs:
           VERSION: ${{ needs.prepare.outputs.version }}
           RELEASED: ${{ inputs.released }}
         run: |
-          if git push origin "$SHA:refs/heads/dev"; then
-            echo "dev is now at $VERSION"
-            git push origin --delete "$BRANCH"
-          else
+          git fetch --no-tags --unshallow origin "+refs/heads/dev:refs/remotes/origin/dev" ||
+            git fetch --no-tags origin "+refs/heads/dev:refs/remotes/origin/dev"
+          if ! git merge-base --is-ancestor origin/dev "$SHA"; then
             git push origin --delete "$BRANCH" || true
-            echo "::error::dev moved while CI ran, so the bump to $VERSION was not pushed. Run Bump version again with released = $RELEASED."
+            echo "::error::dev moved while CI ran ($(git rev-parse --short origin/dev) is not in the bump), so the bump to $VERSION was not pushed. Run Bump version again with released = $RELEASED."
             exit 1
           fi
+          git push origin "$SHA:refs/heads/dev"
+          echo "dev is now at ${VERSION:-the same version, with main merged in}"
+          git push origin --delete "$BRANCH"
