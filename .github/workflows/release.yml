@@ -1,7 +1,14 @@
 name: Release
 
+# - Push to main (a merged dev -> main or hotfix/* PR): the stable release
+#   v<version>, marked "Latest" — unless the commit title has [skip release].
+#   Afterwards bump-version.yml moves dev to the next version.
+# - Manual run from dev: a preview, v<version>-preview.<run number>.
+# - Manual run from any other branch: a branch build (see "Create draft release").
+# - A pushed v* tag releases that tag.
 on:
   push:
+    branches: [main]
     tags:
       - 'v*'
   # Manual runs show one checkbox per package; tag pushes build the
@@ -41,8 +48,33 @@ permissions:
   contents: write
 
 jobs:
+  # A merge into main that should not publish anything (e.g. a docs-only fix)
+  # puts [skip release] in the merge commit's title. Only the title counts: a
+  # squash body lists every squashed commit and can mention it in passing.
+  gate:
+    name: Check for [skip release]
+    runs-on: ubuntu-latest
+    outputs:
+      release: ${{ steps.skip.outputs.release }}
+    steps:
+      - id: skip
+        env:
+          REF: ${{ github.ref }}
+          EVENT: ${{ github.event_name }}
+          MESSAGE: ${{ github.event.head_commit.message }}
+        run: |
+          title="${MESSAGE%%$'\n'*}"
+          if [[ "$EVENT" == push && "$REF" == refs/heads/main && "$title" == *"[skip release]"* ]]; then
+            echo "Commit title has [skip release]: no release."
+            echo "release=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "release=true" >> "$GITHUB_OUTPUT"
+          fi
+
   create-release:
     name: Prepare release
+    needs: gate
+    if: needs.gate.outputs.release == 'true'
     runs-on: ubuntu-latest
     outputs:
       release_id: ${{ steps.create-release.outputs.result && fromJSON(steps.create-release.outputs.result).id }}
@@ -109,11 +141,16 @@ jobs:
             return { matrix: { include }, deb: on('linux_deb') }
       # What gets released:
       # - a v* tag push releases that tag;
-      # - a manual run from main releases the current version: it creates the
-      #   tag v<[workspace.package] version> on this commit;
+      # - a push to main (or a manual run from it) releases the current
+      #   version: it creates the tag v<[workspace.package] version> on this
+      #   commit;
       # Both are full releases marked "Latest" (named "(Beta)") — GitHub's
       # repo sidebar only shows a release that is "Latest", never a
       # pre-release.
+      # - a manual run from dev releases a preview: it creates the tag
+      #   v<version>-preview.<run number> (e.g. v0.1.8-preview.41) on this
+      #   commit; a pre-release, never marked "Latest". dev carries the
+      #   upcoming version, so previews lead up to v<version>.
       # - a manual run from any other branch releases a branch build: it
       #   creates the semver pre-release tag v<version>-<branch>.<run number>
       #   (e.g. v0.1.3-iced-port.12) on this commit; always a pre-release,
@@ -139,7 +176,8 @@ jobs:
 
             let tag
             let name
-            let branchBuild = false
+            let preRelease = false
+            let body
             if (context.ref.startsWith('refs/tags/v')) {
               tag = context.ref.replace('refs/tags/', '')
               name = `${tag} (Beta)`
@@ -147,7 +185,16 @@ jobs:
               tag = `v${readVersion()}`
               name = `${tag} (Beta)`
               if (await tagExists(tag)) {
-                core.setFailed(`Tag ${tag} already exists. Push a new commit to main (it bumps the version) and run again.`)
+                core.setFailed(`Tag ${tag} already exists: ${tag} was already released. Move dev to a new version (scripts/bump-version.py, or the Bump version workflow) and merge it into main.`)
+                return
+              }
+            } else if (context.ref === 'refs/heads/dev') {
+              tag = `v${readVersion()}-preview.${context.runNumber}`
+              name = `${tag} (Preview)`
+              preRelease = true
+              body = `Preview of the next release, built from \`dev\` at ${context.sha.slice(0, 7)} — for testing; not a stable release.`
+              if (await tagExists(tag)) {
+                core.setFailed(`Tag ${tag} already exists.`)
                 return
               }
             } else if (context.ref.startsWith('refs/heads/')) {
@@ -156,7 +203,8 @@ jobs:
               const slug = branch.replace(/[^0-9A-Za-z-]+/g, '-').replace(/^-+|-+$/g, '') || 'branch'
               tag = `v${readVersion()}-${slug}.${context.runNumber}`
               name = `${tag} (Beta, ${branch} branch build)`
-              branchBuild = true
+              preRelease = true
+              body = `Branch build of \`${branch}\` at ${context.sha.slice(0, 7)} — for testing; not a regular release.`
               if (await tagExists(tag)) {
                 core.setFailed(`Tag ${tag} already exists.`)
                 return
@@ -172,15 +220,13 @@ jobs:
               tag_name: tag,
               target_commitish: context.sha,
               name,
-              body: branchBuild
-                ? `Branch build of \`${context.ref.replace('refs/heads/', '')}\` at ${context.sha.slice(0, 7)} — for testing; not a regular release.`
-                : undefined,
+              body,
               draft: true,
-              // Branch builds are test builds: pre-release, never "Latest".
-              // Regular releases are full releases so the repo sidebar shows
-              // them; "(Beta)" in the name marks the beta status instead.
-              prerelease: branchBuild,
-              make_latest: branchBuild ? 'false' : 'true',
+              // Previews and branch builds are test builds: pre-release, never
+              // "Latest". Regular releases are full releases so the repo
+              // sidebar shows them; "(Beta)" in the name marks the beta status.
+              prerelease: preRelease,
+              make_latest: preRelease ? 'false' : 'true',
             })
             return { id: data.id, tag }
 
@@ -465,3 +511,16 @@ jobs:
               release_id: ${{ needs.create-release.outputs.release_id }},
               draft: false,
             })
+
+  # A stable release (main, or a v* tag without a pre-release suffix) moves dev
+  # to the next version; the bump is checked by CI before it lands on dev.
+  bump-dev:
+    name: Bump dev
+    needs: [create-release, publish-release]
+    if: >-
+      github.ref == 'refs/heads/main' ||
+      (startsWith(github.ref, 'refs/tags/v') && !contains(github.ref, '-'))
+    uses: ./.github/workflows/bump-version.yml
+    with:
+      released: ${{ needs.create-release.outputs.tag }}
+    secrets: inherit

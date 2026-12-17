@@ -1,24 +1,48 @@
 name: CI
 
-# Checks every branch push (feature branches and main) and every PR into main.
-# Tag pushes are handled by release.yml, so they are excluded here.
+# Runs on every PR into dev or main (the branches' rulesets require it to
+# pass), by hand from any branch (Run workflow), and from bump-version.yml,
+# which checks the version-bump commit before it lands on dev (`ref` input).
+# Pushes do not start it: other branches run it by hand when needed.
 on:
-  push:
-    branches: ['**']
-    tags-ignore: ['**']
   pull_request:
-    branches: [main]
+    branches: [dev, main]
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      ref:
+        description: 'Branch, tag or SHA to check (default: the triggering ref)'
+        type: string
+        default: ''
 
-# A newer push to the same branch cancels the run in progress.
+# A newer push to the same PR / branch cancels the run in progress.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ inputs.ref || github.ref }}
   cancel-in-progress: true
 
 permissions:
   contents: read
 
 jobs:
+  # main only takes stable work: PRs from dev, or hotfix/* branches for an
+  # urgent fix to a release. Required by main's ruleset.
+  pr-source:
+    name: PR source
+    if: github.event_name == 'pull_request' && github.base_ref == 'main'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Only dev or hotfix/* may merge into main
+        env:
+          HEAD: ${{ github.head_ref }}
+          SAME_REPO: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
+        run: |
+          if [[ "$SAME_REPO" == true && ( "$HEAD" == dev || "$HEAD" == hotfix/* ) ]]; then
+            echo "$HEAD -> main: ok"
+          else
+            echo "::error::PRs into main must come from dev or a hotfix/* branch of this repo, not $HEAD. Open the PR against dev instead."
+            exit 1
+          fi
+
   # Linux support targets Debian: the current release and the one before.
   rust-linux:
     name: Rust (${{ matrix.label }} — ${{ matrix.clippy && 'check, clippy, test' || 'check, test' }})
@@ -48,6 +72,8 @@ jobs:
             libxdo-dev
 
       - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.ref }}
 
       # The .deb's Depends (crates/halo-app/Cargo.toml, one line) must be
       # installable on this release — catches renamed packages (t64 …).
@@ -86,6 +112,8 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.ref }}
 
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable

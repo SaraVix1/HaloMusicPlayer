@@ -87,11 +87,13 @@ Windows installers are signed with a free certificate from the SignPath Foundati
 
 ### Versioning
 
-Halo uses `major.minor.patch` versions starting at `0.1.0`. Every push to `main` bumps the patch number automatically (`0.1.0` → `0.1.1` → `0.1.2` …). To set a version by hand, run `python3 scripts/bump-version.py <version>` and include `[skip bump]` in the commit title.
+Halo uses `major.minor.patch` versions starting at `0.1.0`. Development happens on `dev`, and `main` holds stable releases only:
 
-To publish a release, open **Actions → Release → Run workflow** on `main`. It builds the current version and publishes it as `v<version> (Beta)`. Pushing a `v*` tag works too.
+- **`dev`** (the default branch) carries the *upcoming* version. Changes reach it through pull requests, and CI must pass on each one. To publish a **preview**, open **Actions → Release → Run workflow** on `dev`. It is released as `v<version>-preview.<run number>` (for example `v0.1.8-preview.41`), a pre-release that never becomes "Latest".
+- **`main`** only takes pull requests from `dev` (or a `hotfix/*` branch), merged with a merge commit. Every merge publishes the **stable release** `v<version> (Beta)`, marked "Latest". To merge without releasing, put `[skip release]` in the merge commit's title. After a stable release, the Release workflow moves `dev` to the next patch version (`0.1.8` → `0.1.9`). The bump commit has to pass CI before it lands on `dev`.
+- **Other branches** get no automatic CI; run **Actions → CI → Run workflow** on them when needed. To set a version by hand, run `python3 scripts/bump-version.py <version>` in a pull request into `dev`.
 
-To publish a test build from any other branch, pick that branch in **Run workflow**. It is released as `v<version>-<branch>.<run number>` (for example `v0.1.3-iced-port.12`), a pre-release that never becomes "Latest".
+To publish a test build from any other branch, pick that branch in **Run workflow**. It is released as `v<version>-<branch>.<run number>` (for example `v0.1.3-iced-port.12`), a pre-release that never becomes "Latest". Pushing a `v*` tag releases that tag.
 
 **Run workflow** also shows a checkbox per package — Windows setup `.exe` / `.msi`, Linux `.deb` / AppImage / `.rpm` / Arch package, macOS `.dmg` — so you can build only what you need. Only the operating systems with a ticked package are built. Pushing a `v*` tag builds everything except the Arch package.
 

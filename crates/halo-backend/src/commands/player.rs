@@ -254,7 +254,7 @@ fn fetch_current_track(conn: &Connection, track_id: i64) -> Option<CurrentTrack>
                 (SELECT GROUP_CONCAT(name, '||') FROM (
                  SELECT c.name FROM track_composers tc JOIN composers c ON c.id = tc.composer_id
                  WHERE tc.track_id = t.id ORDER BY tc.rowid)),
-                CASE WHEN t.kind = 'audiobook' THEN COALESCE(NULLIF(t.album_name, ''), t.title, '') END
+                CASE WHEN t.kind = 'audiobook' THEN t.book_key END
          FROM tracks t WHERE t.id = ?1",
         [track_id],
         |row| {

@@ -285,17 +285,21 @@ pub fn view(app: &Halo) -> Element<'_, Message> {
         )
     });
 
-    // Clicking the cover opens full-screen now playing.
+    // Clicking the cover opens full-screen now playing; for a book, its page.
+    let book_reveal = track
+        .and_then(|t| t.book_key.clone())
+        .map(|key| crate::pages::audiobooks::am(crate::pages::audiobooks::AMsg::Reveal(key)));
+    let cover_tip = if book_reveal.is_some() { "Show in Audiobooks" } else { "Full-screen player" };
     let cover = button(app.fades.cover(track.and_then(|t| t.album_art_path.as_deref()), 48.0, theme::R_SM))
         .padding(0)
         .style(theme::btn_bare)
-        .on_press_maybe(has_track.then(crate::components::fullscreen::open_message));
+        .on_press_maybe(book_reveal.or_else(|| has_track.then(crate::components::fullscreen::open_message)));
     // Right-click: the same menu as a song row, for the current song.
     // No tooltip while a right-click menu is open (it would cover the menu).
     let cover: Element<'_, Message> = if crate::components::context_menu::is_open(app) {
         cover.into()
     } else {
-        tip(cover, "Full-screen player", Position::Top)
+        tip(cover, cover_tip, Position::Top)
     };
     let cover: Element<'_, Message> = match track {
         Some(t) => iced::widget::mouse_area(cover)
@@ -309,9 +313,9 @@ pub fn view(app: &Halo) -> Element<'_, Message> {
         None => cover,
     };
     let texts: Element<'_, Message> = match track.and_then(|t| t.book_key.clone()) {
-        // An audiobook: the title opens its player view.
+        // An audiobook: the title opens its page at the playing chapter.
         Some(key) => iced::widget::mouse_area(column![line1, line2].spacing(2).width(Length::Fill))
-            .on_press(Message::Navigate(crate::route::Route::AudiobookPlayer(key)))
+            .on_press(crate::pages::audiobooks::am(crate::pages::audiobooks::AMsg::Reveal(key)))
             .interaction(iced::mouse::Interaction::Pointer)
             .into(),
         None => column![line1, line2].spacing(2).width(Length::Fill).into(),
@@ -379,7 +383,8 @@ pub fn view(app: &Halo) -> Element<'_, Message> {
         .on_press_maybe(play_enabled.then_some(Message::Player(PlayerCmd::TogglePlay)));
 
     // An audiobook: back / forward skip seconds instead of changing files.
-    let (back_btn, forward_btn): (Element<'_, Message>, Element<'_, Message>) = if track.is_some_and(|t| t.book_key.is_some()) {
+    let book_key = track.and_then(|t| t.book_key.clone());
+    let (back_btn, forward_btn): (Element<'_, Message>, Element<'_, Message>) = if book_key.is_some() {
         let ab = &app.pages.audiobooks;
         let step = |ic: Icon, secs: i64, forward: bool, label: String| {
             tip(
@@ -409,22 +414,33 @@ pub fn view(app: &Halo) -> Element<'_, Message> {
         RepeatMode::All => "Repeat all",
         RepeatMode::One => "Repeat one",
     };
+    // An audiobook: previous / next chapter instead of shuffle / repeat.
+    let (outer_left, outer_right): (Element<'_, Message>, Element<'_, Message>) = if book_key.is_some() {
+        use crate::pages::audiobooks::{am, AMsg};
+        let chapter = |ic: Icon, m: AMsg, label: &'static str| {
+            tip(button(icon(ic, 15.0)).padding(0).style(theme::btn_icon).on_press(am(m)), label, Position::Top)
+        };
+        (
+            chapter(Icon::SkipBack, AMsg::PrevChapter, "Previous chapter"),
+            chapter(Icon::SkipForward, AMsg::NextChapter, "Next chapter"),
+        )
+    } else {
+        (
+            mode_btn(Icon::Shuffle, p.shuffle, "Shuffle", Message::Player(PlayerCmd::SetShuffle(!p.shuffle))),
+            mode_btn(
+                if p.repeat == RepeatMode::One { Icon::Repeat1 } else { Icon::Repeat },
+                p.repeat != RepeatMode::Off,
+                repeat_label,
+                Message::Player(PlayerCmd::CycleRepeat),
+            ),
+        )
+    };
     let controls = row![
-        mode_btn(
-            Icon::Shuffle,
-            p.shuffle,
-            "Shuffle",
-            Message::Player(PlayerCmd::SetShuffle(!p.shuffle))
-        ),
+        outer_left,
         back_btn,
         tip(play, if is_playing { "Pause (Space)" } else { "Play (Space)" }, Position::Top),
         forward_btn,
-        mode_btn(
-            if p.repeat == RepeatMode::One { Icon::Repeat1 } else { Icon::Repeat },
-            p.repeat != RepeatMode::Off,
-            repeat_label,
-            Message::Player(PlayerCmd::CycleRepeat)
-        ),
+        outer_right,
     ]
     .spacing(8)
     .align_y(Alignment::Center);
@@ -463,19 +479,26 @@ pub fn view(app: &Halo) -> Element<'_, Message> {
 
     // ── Right controls (176px) ────────────────────────────────────────────────
     let mut right = row![].spacing(12).align_y(Alignment::Center);
-    right = right.push(tip(
-        button(icon(Icon::Mic2, 16.0))
-            .padding(0)
-            .style(if crate::components::side_panel::shows(app, crate::components::side_panel::Tab::Lyrics) {
-                Box::new(theme::btn_text(k.primary, a(k.primary, 0.8)))
-                    as Box<dyn Fn(&iced::Theme, button::Status) -> button::Style>
-            } else {
-                Box::new(theme::btn_icon)
-            })
-            .on_press(np(Msg::ToggleLyrics)),
-        "Lyrics (Ctrl+L)",
-        Position::Top,
-    ));
+    // An audiobook: its speed instead of lyrics.
+    if let Some(key) = book_key.clone() {
+        // The book's saved speed (the player only reports it once the file is loaded).
+        let speed = app.pages.audiobooks.detail.as_ref().filter(|d| d.key == key && !d.loading).map_or(p.player.speed, |d| d.speed);
+        right = right.push(book_speed(speed, key));
+    } else {
+        right = right.push(tip(
+            button(icon(Icon::Mic2, 16.0))
+                .padding(0)
+                .style(if crate::components::side_panel::shows(app, crate::components::side_panel::Tab::Lyrics) {
+                    Box::new(theme::btn_text(k.primary, a(k.primary, 0.8)))
+                        as Box<dyn Fn(&iced::Theme, button::Status) -> button::Style>
+                } else {
+                    Box::new(theme::btn_icon)
+                })
+                .on_press(np(Msg::ToggleLyrics)),
+            "Lyrics (Ctrl+L)",
+            Position::Top,
+        ));
+    }
     right = right.push(tip(
         button(icon(Icon::ListMusic, 16.0))
             .padding(0)
@@ -537,6 +560,38 @@ pub fn view(app: &Halo) -> Element<'_, Message> {
             s
         })
         .into()
+}
+
+/// − 1.25× + for the playing book (0.05 steps; click the value for 1×).
+fn book_speed<'a>(speed: f32, key: String) -> Element<'a, Message> {
+    use crate::pages::audiobooks::{am, speed_step, AMsg};
+    use halo_backend::audio::stretch::{MAX_SPEED, MIN_SPEED};
+    let set = move |v: f32| am(AMsg::SetSpeed(key.clone(), v));
+    let step = |ic: Icon, forward: bool, enabled: bool, label: &'static str| {
+        tip(
+            button(icon(ic, 13.0))
+                .padding(0)
+                .style(theme::btn_icon)
+                .on_press_maybe(enabled.then(|| set(speed_step(speed, forward)))),
+            label,
+            Position::Top,
+        )
+    };
+    row![
+        step(Icon::Minus, false, speed > MIN_SPEED, "Slower"),
+        tip(
+            button(text(format!("{speed:.2}×")).size(theme::SMALL).width(36).align_x(Alignment::Center))
+                .padding(0)
+                .style(theme::btn_icon)
+                .on_press(set(1.0)),
+            "Speed (click for 1×)",
+            Position::Top,
+        ),
+        step(Icon::Plus, true, speed < MAX_SPEED, "Faster"),
+    ]
+    .spacing(2)
+    .align_y(Alignment::Center)
+    .into()
 }
 
 fn sleep_timer(app: &Halo) -> Element<'_, Message> {

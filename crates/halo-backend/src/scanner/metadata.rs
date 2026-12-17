@@ -21,13 +21,20 @@ pub struct TrackMetadata {
     pub genres: Vec<String>,
     pub album_art: Option<Picture>,
     pub lyrics: Option<String>,
+    /// Audiobook fields (`book_tags`); narrators joined with "; ".
+    pub narrator: Option<String>,
+    pub series: Option<String>,
+    pub series_part: Option<String>,
+    pub description: Option<String>,
 }
 
 pub fn extract(path: &Path) -> Result<TrackMetadata, String> {
-    let tagged_file = Probe::open(path)
-        .map_err(|e| e.to_string())?
-        .read()
-        .map_err(|e| e.to_string())?;
+    let tagged_file = match Probe::open(path).map_err(|e| e.to_string())?.read() {
+        Ok(f) => f,
+        // A broken tag (e.g. an invalid date frame) fails the whole file: keep
+        // the audio with the file name as its title rather than skip it.
+        Err(e) => return extract_without_tags(path).map_err(|_| e.to_string()),
+    };
 
     let properties = tagged_file.properties();
     let file_type = tagged_file.file_type();
@@ -79,7 +86,31 @@ pub fn extract(path: &Path) -> Result<TrackMetadata, String> {
         }
 
         meta.lyrics = tag.get_string(&ItemKey::Lyrics).map(|s| s.to_string());
+
+        let book = super::book_tags::read(tag, path);
+        meta.narrator = Some(book.narrator.join("; ")).filter(|s| !s.is_empty());
+        meta.series = book.series;
+        meta.series_part = book.series_part;
+        meta.description = book.description;
     }
 
     Ok(meta)
+}
+
+/// The audio properties only, titled by the file name (tags unreadable).
+fn extract_without_tags(path: &Path) -> Result<TrackMetadata, String> {
+    let file = Probe::open(path)
+        .map_err(|e| e.to_string())?
+        .options(lofty::config::ParseOptions::new().read_tags(false))
+        .read()
+        .map_err(|e| e.to_string())?;
+    let properties = file.properties();
+    Ok(TrackMetadata {
+        title: path.file_stem().map(|s| s.to_string_lossy().trim().to_string()),
+        duration_ms: Some(properties.duration().as_millis() as i64),
+        bitrate: properties.audio_bitrate().map(|b| b as i64),
+        sample_rate: properties.sample_rate().map(|r| r as i64),
+        file_format: Some(format!("{:?}", file.file_type())),
+        ..Default::default()
+    })
 }
