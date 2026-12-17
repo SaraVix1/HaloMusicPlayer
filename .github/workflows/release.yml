@@ -249,6 +249,9 @@ jobs:
       # secrets; when unset the build simply has Last.fm switched off.
       HALO_LASTFM_API_KEY: ${{ secrets.HALO_LASTFM_API_KEY }}
       HALO_LASTFM_API_SECRET: ${{ secrets.HALO_LASTFM_API_SECRET }}
+      # Contact address lrc.red asks for in the User-Agent (lyrics.rs). Repo
+      # secret; when unset the build simply never contacts lrc.red.
+      HALO_LYRICS_CONTACT: ${{ secrets.HALO_LYRICS_CONTACT }}
       # Windows code signing (SignPath Foundation, see docs/process/windows-signing.md):
       # on only once the SignPath token secret exists, so releases keep working
       # (unsigned) until signing is set up.

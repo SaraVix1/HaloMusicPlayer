@@ -215,12 +215,12 @@ fn sort_col(field: &str) -> Option<&'static str> {
     match field {
         "title" => Some("t.title COLLATE NOCASE"),
         // Artist lives in a junction table, so sort by the track's
-        // alphabetically-first artist name via a correlated subquery.
+        // first artist (tag order) via a correlated subquery.
         "artist" => Some(
             "(SELECT a.name FROM track_artists ta \
               JOIN artists a ON a.id = ta.artist_id \
               WHERE ta.track_id = t.id \
-              ORDER BY a.name COLLATE NOCASE LIMIT 1) COLLATE NOCASE",
+              ORDER BY ta.rowid LIMIT 1) COLLATE NOCASE",
         ),
         "album" => Some("t.album_name COLLATE NOCASE"),
         "year" => Some("t.year"),
@@ -270,7 +270,7 @@ fn build_tracks_query(
                 t.album_art_path, t.file_path, t.rating, t.play_count,
                 (SELECT GROUP_CONCAT(name, '||') FROM (
                  SELECT a.name FROM track_artists ta JOIN artists a ON a.id = ta.artist_id
-                 WHERE ta.track_id = t.id ORDER BY a.name COLLATE NOCASE))
+                 WHERE ta.track_id = t.id ORDER BY ta.rowid))
          FROM tracks t
          {where_clause}
          {order_clause}

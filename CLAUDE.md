@@ -18,7 +18,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ```bash
 cargo run -p halo                 # run the app (debug)
-# Last.fm is off unless lastfm.keys (gitignored) or HALO_LASTFM_API_KEY / _SECRET env vars exist at build time (HAZARDS)
+# Last.fm is off unless build.env (gitignored; formerly lastfm.keys) or HALO_LASTFM_API_KEY / _SECRET env vars exist at build time (HAZARDS); lrc.red likewise needs HALO_LYRICS_CONTACT
 cargo build --release -p halo     # release binary → target/release/halo
 cargo check --workspace           # check all crates
 cargo test --workspace            # all tests (halo-core, halo-backend, halo app)
@@ -73,7 +73,8 @@ crates/
 │       │                       # reconcile (missing songs on rescan), temporary (played-from-outside songs),
 │       │                       # suggestions ("add this folder?") — HAZARDS
 │       └── commands/           # Plain functions the UI calls (formerly Tauri commands):
-│                               # library, player, playlists, smart_playlists, search, eq, lyrics,
+│                               # library, player, playlists, smart_playlists, search, eq,
+│                               # lyrics (local synced-first; LRCLIB + lrc.red, each switchable, HAZARDS),
 │                               # metadata_editor, tag_editor, composer_images, cover_optimizer, lastfm, scan, folders, stats, sleep_timer, ui (prefs),
 │                               # mini (mini-player prefs)
 └── halo-app/                   # The iced application, package/binary `halo`
@@ -109,12 +110,15 @@ crates/
         ├── components/         # shell pieces: title_bar, sidebar (Home, Library, Playlists, Tag editor, Search,
         │                       # Queue; Settings), now_playing (+ sleep timer), fullscreen (full-screen
         │                       # now playing: blurred art, cover, synced lyrics excerpt, transport),
-        │                       # queue_panel (≡ "Up next": slide-in, real play order, drag / remove / clear),
+        │                       # side_panel (right-hand panel, tabs Up next | Lyrics; floats over the
+        │                       # page or, pinned, docks beside it; left edge resizes; `panel.*` prefs;
+        │                       # Up next = real play order, drag / remove / clear),
         │                       # context_menu (right-click on songs / albums / artists, at the cursor),
         │                       # drop (drag files / folders onto the window: Play now / queue / library),
         │                       # palette (Ctrl+K: multi-word ranked search, Top result, Enter =
         │                       # play now keeping the queue via `player::insert_next`, recent searches),
-        │                       # lyrics (panel), mini (mini-player window),
+        │                       # lyrics (the panel's Lyrics tab: synced / plain, edit, provider search;
+        │                       # online fetch only while shown), mini (mini-player window),
         │                       # tag_editor/ (the Tag editor page: browse | songs | edit form + cover,
         │                       # preview → chunked save → undo, name suggestions + merge
         │                       # (library + MusicBrainz); backend commands/tag_editor.rs)
@@ -133,7 +137,7 @@ crates/
             │                   # genres, years (each also backs its standalone route)
             ├── playlists.rs  playlist_detail.rs  smart_playlist.rs
             ├── settings/       # mod.rs (nav + row helpers) + general, appearance, audiobooks, playback,
-            │                   # equalizer, library, advanced, lastfm
+            │                   # equalizer, library, lyrics (source switches), advanced, lastfm
             ├── dialogs.rs      # add-to-playlist, confirm, song info (ⓘ, read-only)
             ├── composer_image.rs # "Change image" on a composer's page
 ```

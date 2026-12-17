@@ -165,7 +165,7 @@ pub fn update(app: &mut Halo, msg: Msg) -> Task<Message> {
             Task::none()
         }
         Msg::OpenEq => app.update(Message::Navigate(Route::Settings(Some(SettingsTab::Equalizer)))),
-        Msg::ToggleLyrics => crate::components::lyrics::toggle(app),
+        Msg::ToggleLyrics => app.update(crate::components::side_panel::toggle_lyrics_message()),
         Msg::SleepToggle => {
             st.sleep_open = !st.sleep_open;
             Task::none()
@@ -488,7 +488,7 @@ pub fn view(app: &Halo) -> Element<'_, Message> {
         right = right.push(tip(
             button(icon(Icon::Mic2, 16.0))
                 .padding(0)
-                .style(if app.lyrics.open {
+                .style(if crate::components::side_panel::shows(app, crate::components::side_panel::Tab::Lyrics) {
                     Box::new(theme::btn_text(k.primary, a(k.primary, 0.8)))
                         as Box<dyn Fn(&iced::Theme, button::Status) -> button::Style>
                 } else {
@@ -502,13 +502,13 @@ pub fn view(app: &Halo) -> Element<'_, Message> {
     right = right.push(tip(
         button(icon(Icon::ListMusic, 16.0))
             .padding(0)
-            .style(if app.queue_panel.open {
+            .style(if crate::components::side_panel::shows(app, crate::components::side_panel::Tab::UpNext) {
                 Box::new(theme::btn_text(k.primary, a(k.primary, 0.8)))
                     as Box<dyn Fn(&iced::Theme, button::Status) -> button::Style>
             } else {
                 Box::new(theme::btn_icon)
             })
-            .on_press(crate::components::queue_panel::toggle_message()),
+            .on_press(crate::components::side_panel::toggle_message()),
         "Queue",
         Position::Top,
     ));

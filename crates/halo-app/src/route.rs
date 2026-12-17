@@ -54,6 +54,7 @@ pub enum SettingsTab {
     Equalizer,
     Library,
     Audiobooks,
+    Lyrics,
     Advanced,
 }
 
@@ -66,6 +67,7 @@ impl SettingsTab {
             SettingsTab::Equalizer => "Equalizer",
             SettingsTab::Library => "Library",
             SettingsTab::Audiobooks => "Audiobooks",
+            SettingsTab::Lyrics => "Lyrics",
             SettingsTab::Advanced => "Advanced",
         }
     }

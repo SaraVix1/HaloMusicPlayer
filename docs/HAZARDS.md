@@ -102,7 +102,7 @@ Each entry: **symptom → cause → fix**.
 
 **Cause.** Halo's Last.fm **app** credentials identify the app, not a person, and are compiled in by `option_env!("HALO_LASTFM_API_KEY")` / `option_env!("HALO_LASTFM_API_SECRET")` in [lastfm.rs](../crates/halo-backend/src/commands/lastfm.rs). Release builds get them from the repository secrets of the same names (`release.yml`, build job `env`). A build without them (CI, a contributor's checkout) has `lastfm::is_available() == false` and the panel is hidden — that's intended, not a bug.
 
-**Fix.** For a local build with Last.fm, put both values in `lastfm.keys` at the repo root (gitignored; read by [crates/halo-backend/build.rs](../crates/halo-backend/build.rs)) or export them as environment variables, which win over the file. Cargo rebuilds when either changes — except the moment the file is **first created**: `build.rs` watches it only while it exists (a missing watched path counts as "always changed" and would rebuild the backend on every build), so after creating it run `touch crates/halo-backend/build.rs`. Never write the key or secret into source or the DB.
+**Fix.** For a local build with Last.fm, put both values in `build.env` at the repo root (the old name `lastfm.keys` is still read) (gitignored; read by [crates/halo-backend/build.rs](../crates/halo-backend/build.rs)) or export them as environment variables, which win over the file. Cargo rebuilds when either changes — except the moment the file is **first created**: `build.rs` watches it only while it exists (a missing watched path counts as "always changed" and would rebuild the backend on every build), so after creating it run `touch crates/halo-backend/build.rs`. Never write the key or secret into source or the DB.
 
 The per-user **session** (`lastfm.session_key` / `lastfm.username` in `app_state`) is always saved on connect and restored by `LastFmState::load`; only **Log out** deletes it (or `invalidate_session`, when Last.fm answers error 9 because the user revoked Halo at last.fm/settings/applications — it only clears if the session is still the one that failed, so a racing re-auth isn't wiped; queued scrobbles are kept). `load` also removes the rows of the old settings (`lastfm.api_key`, `lastfm.api_secret`, `lastfm.stay_signed_in`) and drops a saved session that was made with a user-entered key, since a session only works with the key that created it.
 
@@ -471,6 +471,24 @@ A book is a folder: `reclassify` also sets `tracks.book_key` (the folder; folder
 
 ---
 
+## A song's artists are in tag order: order junction rows by `rowid`
+
+**Symptom.** "Sujatha M, S. P. Balasubrahmanyam" shows as "S. P. Balasubrahmanyam, Sujatha M" (artists sorted A→Z instead of as tagged).
+
+**Rule.** The scanner (`link_multi_values`) deletes and re-inserts a song's `track_artists` / `track_album_artists` / `track_composers` rows in tag order, so their `rowid` is the tag order. Per-song lists order by it (`ORDER BY ta.rowid`, `tc.rowid`), and "the song's first artist" (Last.fm, the smart-playlist artist sort, lyrics) is the lowest `rowid`, never `ORDER BY a.name`. Lists *of* artists / composers (the Artists page, album credits across songs) stay A→Z. Insert junction rows only in tag order (no `position` column, so no migration that would clash with other branches' numbers).
+
+---
+
+## Lyrics: composers stay out of queries, but count when checking a result
+
+**Symptom.** Lyrics lookups for film songs fail or find the wrong song: the providers credit the composer (music director) as the artist, while the tags list the singers.
+
+**Rule.** [commands/lyrics.rs](../crates/halo-backend/src/commands/lyrics.rs): queries send the title plus the song's artists minus its composers (`search_artists`, tag order; title only when nothing is left), and fall back to the title alone. A result is taken automatically only if `is_match`: same normalised title (brackets, " - Remastered"-style suffixes and "feat." dropped), duration within 3 s, and one of the song's artists **or composers** inside the provider's artist credit (letters and digits only, so "D.Imman" = "D. Imman"). The two sources (LRCLIB and lrc.red, both documented open APIs) are asked in parallel; the pick is synced before plain, then the closest length (services list radio edits and remixes beside the original), then LRCLIB before lrc.red. Version words (live, remix, acoustic, instrumental, karaoke, cover, unplugged, demo) must agree on both sides: lyrics of another recording are worse than none. NetEase and JioSaavn were dropped (unofficial APIs with no terms for apps). If none of them can be reached the fetch returns an error and nothing is remembered as "not found" (`''`). Live check: `cargo test -p halo-backend live_providers -- --ignored --nocapture` (set `HALO_LYRICS_CONTACT` or lrc.red is skipped). Locally, synced beats plain (library copy first, then the `.lrc` beside the song), and the online fetch runs only while the lyrics are shown (`lyrics::on_shown`).
+
+**lrc.red's terms** (lrc.red/api): send a `User-Agent` naming the app with a link **and a contact email** (`LRCRED_CONTACT`: a SimpleLogin alias that forwards to the maintainer, never a personal address; it is **not in the source** but compiled in from `HALO_LYRICS_CONTACT` — an env var or a line in the gitignored `build.env` (build.rs), a repo secret in `release.yml`. Empty = lrc.red is never contacted; after first creating the file, `touch crates/halo-backend/build.rs`), and **link back to lrc.red wherever its lyrics show** (the panel's status line and full screen use `lyrics::lrcred_link`). Its `.lrc` carries word tags (`<00:36.04>vaa`): `strip_word_tags` / `clean_lrc` remove them, or the timestamps show up in the text. A fetched text is stored as `[re:Halo; source=lrcred]` + LRC (`with_header` / `split_header`), which is how the credit survives a restart without a migration; a user's edit saves without the header. A source that answers 429 / 503 is left alone until its `Retry-After` (5–300 s) so track skipping doesn't hammer it. Per-source switches are the prefs `lyrics.source.lrclib` / `lyrics.source.lrcred` (on unless `false`); with none active the automatic fetch returns `source: "off"` and does **not** mark the song as searched.
+
+---
+
 ## Profiling: `HALO_PROFILE=1`
 
 `HALO_PROFILE=1` prints startup marks (`profile::mark`), every 5 s the number of messages per kind (`app::profile_count`; printed when the **next** message arrives, so a quiet stretch shows up late, not as zeros) and which player-state fields changed. [scripts/perf-measure.py](../scripts/perf-measure.py) measures startup / memory / CPU on a sandboxed copy of the library (volume 0, Last.fm signed out). The ticker sends `PlayerState` only when it changed; something that redraws 4×/s while paused is a regression.
@@ -487,6 +505,10 @@ A book is a folder: `reclassify` also sets `tracks.book_key` (the folder; folder
 - No sound card: create `~/.asoundrc` with `pcm.!default { type null }`. The null device consumes audio **much faster than real time**, so tracks end in a second or two — pause playback before testing anything that resets on track change (e.g. the lyrics editor).
 - Set `XDG_RUNTIME_DIR` to an existing 0700 directory.
 - **With a real window manager (KWin):** run a copy of `kwin_wayland` (the original has `cap_sys_nice`, which a sandbox won't execute) as `kwin_wayland --virtual --xwayland --no-lockscreen --exit-with-session script.sh` inside `unshare -r -n -m` + `dbus-run-session`. In the namespace, mount a tmpfs on `/tmp/.X11-unix` first (KWin refuses a socket dir it doesn't own). `-n` also keeps the abstract single-instance socket away from a running Halo. Keep `XDG_RUNTIME_DIR` short: the Wayland socket path must fit in 108 bytes. The script then sees `DISPLAY` and can use `xdotool`, `xprop` and `xwininfo` (e.g. `Map State`, `_NET_WM_STATE_ABOVE`).
+  - The copy must keep the file name `kwin_wayland` (otherwise Qt can't load the `wayland-org.kde.kwin.qpa` plugin), and unset the desktop's `WAYLAND_DISPLAY` / `DISPLAY` first.
+  - Screenshots: grabbing the root window (`x11grab`, `import -window root`) gives black under Xwayland; grab Halo's window: `xwd -id $(xdotool search --name '^Halo$') -silent > s.xwd && ffmpeg -i s.xwd s.png`.
+  - Without `-n` (to reach the network, e.g. for lyrics) `unshare -r` still keeps the single-instance socket apart (its name has the uid, 0 inside), but there is **no PID namespace**: stop the test Halo by its PID, never `pkill -f …halo`, which also hits a Halo running on the desktop.
+  - MPRIS works on the `dbus-run-session` bus: `dbus-send --session --dest=org.mpris.MediaPlayer2.halo /org/mpris/MediaPlayer2 org.mpris.MediaPlayer2.Player.Pause` (or `Seek int64:<µs>`) to pause right after launch and move to a lyric line.
 
 ---
 
