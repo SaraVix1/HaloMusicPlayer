@@ -65,20 +65,24 @@ jobs:
 
   # A reminder, never a failure: a PR into dev that doesn't touch CHANGELOG.md
   # gets a warning (docs / CI-only PRs can ignore it). The notes are enforced
-  # on the dev -> main PR.
+  # on the dev -> main PR. Compares the commits with git: no extra token
+  # permission, because a job here that asks for more than `contents: read`
+  # makes every workflow calling ci.yml (Release -> Bump version) fail to start.
   changelog-reminder:
     name: CHANGELOG reminder
     if: github.event_name == 'pull_request' && github.base_ref == 'dev'
     runs-on: ubuntu-latest
-    permissions:
-      pull-requests: read
     steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+
       - env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          REPO: ${{ github.repository }}
-          PR: ${{ github.event.pull_request.number }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
-          if gh api "repos/$REPO/pulls/$PR/files" --paginate -q '.[].filename' | grep -qx CHANGELOG.md; then
+          if git diff --name-only "$BASE...$HEAD" | grep -qx CHANGELOG.md; then
             echo "CHANGELOG.md is updated."
           else
             msg="CHANGELOG.md isn't touched. If users will notice this change, add (or edit) a one-line bullet under the top heading."
