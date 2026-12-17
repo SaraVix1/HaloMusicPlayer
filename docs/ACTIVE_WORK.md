@@ -2,7 +2,7 @@
 
 The one place for what's planned, in flight and next. Keep entries short; when an item ships, move it to **Done** as a single line (details live in the commits and in [HAZARDS.md](HAZARDS.md) where they matter).
 
-**Status (16 Dec 2026):** Halo is fully migrated to iced; roadmap items 1–7, 10 and 11 are done. Waiting: Windows signing (8), small UI tweaks (9). Latest release: **v0.1.7** (6 Dec).
+**Status (17 Dec 2026):** Halo is fully migrated to iced; roadmap items 1–7 and 10–12 are done. Waiting: Windows signing (8), small UI tweaks (9). Latest release: **v0.1.7** (6 Dec).
 
 ---
 
@@ -16,12 +16,6 @@ The one place for what's planned, in flight and next. Keep entries short; when a
 - To be added here as they come up while using the UI.
 - **Done (6 Dec):** main window options — Settings → Appearance → Window: square / rounded corners (next launch), button style (Automatic / Windows / macOS / Round / Soft / Coloured / Minimal), button side (Automatic = right, left on macOS; back / forward go opposite).
 - **Software renderer repaint glitch** (found 29 Nov): with Settings → Appearance → Renderer = Software, overlays with a text field (Ctrl+K search, tag editor dialogs) leave black / faded areas after typing — seen under the headless KWin test session; the GPU renderer is fine. Check on a real desktop; likely iced tiny-skia damage tracking with stacked layers + shadows.
-
----
-
-### 12. Branches: `dev` (preview) / `main` (stable)
-- **In flight (17 Dec):** `dev` becomes the default, PR-only development branch; CI runs on PRs into `dev` and `main` only; a manual Release run from `dev` publishes `v<version>-preview.N`; every merge `dev → main` publishes the stable release, then the bot moves `dev` to the next version once CI passes on the bump. Rollout after the PR: create `dev`, the deploy key (`DEV_BUMP_DEPLOY_KEY`), rulesets for `dev` and `main`, default branch → `dev`. Rules in [HAZARDS.md](HAZARDS.md).
-- Check at the first real `dev → main` merge: the stable release publishes and `dev` moves to the next version.
 
 ---
 
@@ -57,6 +51,7 @@ The one place for what's planned, in flight and next. Keep entries short; when a
 - **Architecture A–C** — `halo-core` extraction, event-driven audio (sample-clock position, `AudioEvent`s), unified OS media controls (SMTC / MPRIS / macOS).
 - **Features** — equalizer (presets, per-device profiles, stereo expander, dynamic EQ); lyrics (synced LRC + embedded); metadata editor (single track, album-art pipeline); ratings and play / skip stats; smart playlists; sleep timer; mini player; Last.fm scrobbling, now playing and love; command palette; queue panel; drag-and-drop; Home, Recently Played and Most Played views; accent colour from album art; resume on launch; folder watcher; follow the OS output device; persisted Fisher–Yates shuffle.
 - **7. Audiobook mode** (6 Dec) — a book is the audiobook tracks of one album, detected by genre (Audiobook / Spoken Word), `.m4b` or chosen folders, and shown only in the audiobook view; resume, speed 0.5x–3x with pitch kept, chapters (`.m4b` `chpl` marks or one per file), bookmarks, back / forward seconds in the now-playing bar and mini player; also fixed every MP4 / M4A / M4B crashing the decoder. Details in [HAZARDS.md](HAZARDS.md).
+- **12. Branches: `dev` (preview) / `main` (stable)** (17 Dec, [PR #13](https://github.com/SaraVix1/HaloMusicPlayer/pull/13)) — `dev` is the default, PR-only branch; CI runs on PRs into `dev` / `main` only; a manual Release run from `dev` publishes `v<version>-preview.N`; every `dev → main` merge (merge commit, `[skip release]` to opt out) publishes the stable release, then the bot moves `dev` to the next version once CI passes on the bump (`DEV_BUMP_DEPLOY_KEY`). Rulesets on both branches. Still to check at the first real `dev → main` merge: the bump's push to `dev`. Rules in [HAZARDS.md](HAZARDS.md).
 - **10. Mini player redesign** (29 Nov) — free drag-resize (280×30 … 480×600, size remembered); three layouts by height — Strip (the old bar), Card (cover, title, transport, seek) and Full (big cover, seek, shuffle / repeat), volume as the old 6 px left-edge bar (Strip, Card) or a speaker + slider (Full); still one window; tray left-click toggles main ⇄ mini.
 - **11. Library cleanup** (6 Dec, branch `feat/library-cleanup`) — (1) a rescan hides songs whose file is gone (`kind = 'missing'`, back with their stats if the file returns, deleted after 30 days or via Settings → Library → Clean up now, never from the queue / a playlist; nothing is hidden from an unreadable, partly unreadable or suddenly empty folder or the playing song); (2) files played from outside the library (Open with, drop → Play now / Add to queue) are temporary `temp` rows, deleted when unqueued and out of playlists, promoted in place when their folder is scanned or on "Add to library"; (3) the "Add this folder to your library?" note on Home after 3 plays from one outside folder (1 at the next launch): Add folder / Not now (7 days) / Never for this folder. Details in [HAZARDS.md](HAZARDS.md).
 - **6. Album art optimization** (29 Nov) — new covers ≤ 750 px under 500 KB; a slow background job shrinks existing covers over 500 KB in music files and Halo's cache (type / position kept, originals kept 30 days with Restore, skips the playing song, waits for scans / saves); an 800 px display copy for the full-screen player; setting + status in Settings → Library. Your library: 357 songs, ~230 MB to save.
