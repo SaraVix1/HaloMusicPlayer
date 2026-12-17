@@ -158,8 +158,11 @@ jobs:
           ref: ${{ needs.prepare.outputs.sha }}
           ssh-key: ${{ secrets.DEV_BUMP_DEPLOY_KEY }}
 
-      # A plain (non-force) push: the server only accepts it as a
-      # fast-forward, so a dev that moved during CI is never overwritten.
+      # A plain (non-force) push: it only goes through as a fast-forward, so a
+      # dev that moved during CI is never overwritten. git refuses even a
+      # fast-forward ("fetch first") when it doesn't have dev's current commit
+      # locally, and the checkout above has only the bump commit: fetch dev
+      # first (the v0.1.8 bump failed on this).
       - name: Fast-forward dev to the checked bump
         env:
           SHA: ${{ needs.prepare.outputs.sha }}
@@ -167,11 +170,13 @@ jobs:
           VERSION: ${{ needs.prepare.outputs.version }}
           RELEASED: ${{ inputs.released }}
         run: |
-          if git push origin "$SHA:refs/heads/dev"; then
-            echo "dev is now at ${VERSION:-the same version, with main merged in}"
-            git push origin --delete "$BRANCH"
-          else
+          git fetch --no-tags --unshallow origin "+refs/heads/dev:refs/remotes/origin/dev" ||
+            git fetch --no-tags origin "+refs/heads/dev:refs/remotes/origin/dev"
+          if ! git merge-base --is-ancestor origin/dev "$SHA"; then
             git push origin --delete "$BRANCH" || true
-            echo "::error::dev moved while CI ran, so the bump to $VERSION was not pushed. Run Bump version again with released = $RELEASED."
+            echo "::error::dev moved while CI ran ($(git rev-parse --short origin/dev) is not in the bump), so the bump to $VERSION was not pushed. Run Bump version again with released = $RELEASED."
             exit 1
           fi
+          git push origin "$SHA:refs/heads/dev"
+          echo "dev is now at ${VERSION:-the same version, with main merged in}"
+          git push origin --delete "$BRANCH"
