@@ -3,6 +3,9 @@
 
     python3 scripts/bump-version.py          # 0.1.0 -> 0.1.1 (patch)
     python3 scripts/bump-version.py 0.2.0    # set an explicit version
+    python3 scripts/bump-version.py --after 0.1.8
+        # the version after a release: 0.1.9, unless the current version is
+        # already past 0.1.8 (then it changes nothing and prints nothing)
 
 The version lives once in the root Cargo.toml (`[workspace.package]`); the
 workspace crates (`halo`, `halo-backend`) inherit it, and their entries in
@@ -33,8 +36,23 @@ def patch_bump(v: str) -> str:
     return f"{major}.{minor}.{int(patch) + 1}"
 
 
+def parse(v: str) -> tuple[int, ...]:
+    if not VERSION_RE.match(v):
+        sys.exit(f'"{v}" is not major.minor.patch')
+    return tuple(int(x) for x in v.split("."))
+
+
 def main() -> None:
-    nxt = sys.argv[1] if len(sys.argv) > 1 else patch_bump(current())
+    args = sys.argv[1:]
+    if args[:1] == ["--after"]:
+        if len(args) != 2:
+            sys.exit("usage: bump-version.py --after <released version>")
+        released = args[1]
+        if parse(current()) > parse(released):
+            return  # already past the release (bumped by hand, or a hotfix)
+        nxt = patch_bump(released)
+    else:
+        nxt = args[0] if args else patch_bump(current())
     if not VERSION_RE.match(nxt):
         sys.exit(f'"{nxt}" is not major.minor.patch')
 
