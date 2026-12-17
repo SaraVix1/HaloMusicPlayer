@@ -57,6 +57,8 @@ pub struct Detail {
     pub chapters: Vec<Chapter>,
     pub bookmarks: Vec<Bookmark>,
     pub speed: f32,
+    /// The description is shown in full.
+    pub desc_open: bool,
 }
 
 /// What a book's page needs, loaded in one go.
@@ -105,6 +107,8 @@ pub enum AMsg {
     DeleteBookmark(String, i64),
     /// Open the book's page at the playing chapter (the now-playing bar).
     Reveal(String),
+    /// Show the whole description / only its first line.
+    ToggleDescription,
     /// A bookmark was added / removed: reload the book's data.
     BookmarksChanged(String, Result<(), String>),
 }
@@ -140,6 +144,7 @@ pub fn load_detail(app: &mut Halo, key: &str) -> Task<Message> {
             chapters: vec![],
             bookmarks: vec![],
             speed: audiobooks::DEFAULT_SPEED,
+            desc_open: false,
         });
     }
     let k = key.to_string();
@@ -229,6 +234,12 @@ pub fn update(app: &mut Halo, m: AMsg) -> Task<Message> {
                 }
             }
             reveal_playing(app, &key)
+        }
+        AMsg::ToggleDescription => {
+            if let Some(d) = app.pages.audiobooks.detail.as_mut() {
+                d.desc_open = !d.desc_open;
+            }
+            Task::none()
         }
         AMsg::Reveal(key) => {
             app.pages.audiobooks.reveal = true;
@@ -587,9 +598,9 @@ pub fn book_view<'a>(app: &'a Halo, key: &'a str) -> Element<'a, Message> {
     let d = st.detail.as_ref().filter(|d| d.key == key);
     let playing = plays_book(app, d);
 
-    let mut meta = column![text(book.title.as_str()).size(theme::TITLE).font(theme::SEMIBOLD)].spacing(4);
-    if !book.author.is_empty() {
-        meta = meta.push(text(book.author.as_str()).size(theme::BODY).color(k.muted_fg));
+    let mut meta = column![line(book.title.clone()).size(theme::TITLE).font(theme::SEMIBOLD)].spacing(4);
+    if let Some(credits) = credits(book) {
+        meta = meta.push(line(credits).size(theme::BODY).color(k.muted_fg));
     }
     let chapter_count = d.filter(|d| !d.chapters.is_empty()).map(|d| d.chapters.len() as i64).unwrap_or(book.tracks);
     // While it plays: where you are (the controls are in the now-playing bar).
@@ -602,7 +613,11 @@ pub fn book_view<'a>(app: &'a Halo, key: &'a str) -> Element<'a, Message> {
         })
         .flatten();
     let summary = now.unwrap_or_else(|| format!("{} · {}", plural(chapter_count, "chapter", "chapters"), hm(book.duration_ms)));
-    meta = meta.push(muted(summary, theme::SMALL)).push(Space::new().height(Length::Fill));
+    let summary = match series(book) {
+        Some(s) => format!("{s} · {summary}"),
+        None => summary,
+    };
+    meta = meta.push(line(summary).size(theme::SMALL).color(k.muted_fg)).push(Space::new().height(Length::Fill));
     if book.listened_ms > 0 {
         meta = meta.push(
             row![
@@ -638,6 +653,10 @@ pub fn book_view<'a>(app: &'a Halo, key: &'a str) -> Element<'a, Message> {
     let head = row![book_cover(book, 168.0, theme::R_LG), meta.width(Length::Fill).height(168)]
         .spacing(24)
         .padding(Padding::from([24.0, 24.0]).bottom(12.0));
+    let head: Element<'_, Message> = match book.description.as_deref() {
+        Some(desc) => column![head, description(desc, d.is_some_and(|d| d.desc_open))].into(),
+        None => head.into(),
+    };
 
     let list: Element<'_, Message> = match d {
         None => container(common::note("Loading…")).padding([0, 24]).into(),
@@ -661,6 +680,57 @@ pub fn book_view<'a>(app: &'a Halo, key: &'a str) -> Element<'a, Message> {
         }
     };
     column![head, list].into()
+}
+
+/// "by Author · read by Narrator" (either may be missing).
+fn credits(book: &Book) -> Option<String> {
+    let by = Some(book.author.as_str()).filter(|s| !s.is_empty()).map(|a| format!("by {a}"));
+    let read = book.narrator.as_deref().map(|n| format!("read by {n}"));
+    match (by, read) {
+        (Some(a), Some(n)) => Some(format!("{a} · {n}")),
+        (a, n) => a.or(n),
+    }
+}
+
+/// "Series, Book 2" / "Series" / "Book 2".
+fn series(book: &Book) -> Option<String> {
+    let part = book.series_part.as_deref().map(|p| format!("Book {p}"));
+    match (book.series.as_deref(), part) {
+        (Some(s), Some(p)) => Some(format!("{s}, {p}")),
+        (Some(s), None) => Some(s.to_string()),
+        (None, p) => p,
+    }
+}
+
+/// The book's description: its first line with "More", or all of it.
+fn description(desc: &str, open: bool) -> Element<'_, Message> {
+    let k = t();
+    let toggle = button(text(if open { "Less" } else { "More" }).size(theme::SMALL).font(theme::MEDIUM))
+        .padding(0)
+        .style(theme::btn_text(k.muted_fg, k.foreground))
+        .on_press(am(AMsg::ToggleDescription));
+    let body: Element<'_, Message> = if open {
+        column![
+            container(
+                iced::widget::scrollable(
+                    container(text(desc).size(theme::BODY).color(k.muted_fg)).padding(Padding::ZERO.right(12.0))
+                )
+                .direction(theme::vscroll())
+                .style(theme::scroll)
+            )
+            .max_height(160),
+            toggle,
+        ]
+        .spacing(6)
+        .into()
+    } else {
+        let first = desc.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or_default();
+        row![line(first.to_string()).size(theme::BODY).color(k.muted_fg).width(Length::Fill), toggle]
+            .spacing(12)
+            .align_y(Alignment::Center)
+            .into()
+    };
+    container(body).padding(Padding::from([0.0, 24.0]).bottom(12.0)).into()
 }
 
 /// One chapter: the chapter marks inside an `.m4b`, or one row per file.
@@ -879,6 +949,10 @@ mod tests {
             finished_tracks: 0,
             last_listened_at: last.map(String::from),
             resume_track_id: None,
+            narrator: None,
+            series: None,
+            series_part: None,
+            description: None,
         }
     }
 

@@ -405,6 +405,20 @@ pub struct Book {
     pub last_listened_at: Option<String>,
     /// The file to continue in (`None`: never started).
     pub resume_track_id: Option<i64>,
+    /// Book tags (`scanner::book_tags`), each the value on most of its files.
+    pub narrator: Option<String>,
+    pub series: Option<String>,
+    pub series_part: Option<String>,
+    pub description: Option<String>,
+}
+
+/// SQL for the value of `column` on most of a book's files (empty ones left out).
+fn most_common(column: &str) -> String {
+    format!(
+        "(SELECT t5.{column} FROM tracks t5
+           WHERE t5.kind = 'audiobook' AND t5.book_key = {BOOK_KEY} AND TRIM(COALESCE(t5.{column}, '')) <> ''
+           GROUP BY t5.{column} ORDER BY COUNT(*) DESC, t5.{column} LIMIT 1)"
+    )
 }
 
 const BOOK_KEY: &str = "t.book_key";
@@ -447,11 +461,16 @@ pub fn get_books(db: &Mutex<Connection>) -> Result<Vec<Book>, String> {
                    JOIN artists a ON a.id = ta.artist_id
                    WHERE t4.kind = 'audiobook' AND t4.book_key = {BOOK_KEY}
                    GROUP BY a.id ORDER BY COUNT(*) DESC, a.name COLLATE NOCASE LIMIT 1),
-                (SELECT s.last_track_id FROM audiobook_state s WHERE s.book_key = {BOOK_KEY})
+                (SELECT s.last_track_id FROM audiobook_state s WHERE s.book_key = {BOOK_KEY}),
+                {narrator}, {series}, {series_part}, {description}
          FROM tracks t
          LEFT JOIN audiobook_progress p ON p.track_id = t.id
          WHERE t.kind = 'audiobook'
-         GROUP BY book"
+         GROUP BY book",
+        narrator = most_common("narrator"),
+        series = most_common("series"),
+        series_part = most_common("series_part"),
+        description = most_common("description"),
     );
     let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
     let rows = stmt
@@ -470,6 +489,10 @@ pub fn get_books(db: &Mutex<Connection>) -> Result<Vec<Book>, String> {
                 album_art_path: r.get(6)?,
                 author: most_common_author(album_artists, artists),
                 resume_track_id: r.get(9)?,
+                narrator: r.get(10)?,
+                series: r.get(11)?,
+                series_part: r.get(12)?,
+                description: r.get(13)?,
             })
         })
         .map_err(|e| e.to_string())?;
@@ -1401,6 +1424,19 @@ mod tests {
         reclassify(&conn).unwrap();
         let db = Mutex::new(conn);
         assert_eq!(get_books(&db).unwrap()[0].author, "Kalki", "the artist is on more files than the album artist");
+        {
+            let conn = db.lock().unwrap();
+            conn.execute_batch(
+                "UPDATE tracks SET narrator = 'Reader A', series = 'Saga', series_part = '2', description = 'Plot';
+                 UPDATE tracks SET narrator = 'Reader B', description = '' WHERE id = 3;",
+            )
+            .unwrap();
+        }
+        let b = get_books(&db).unwrap().remove(0);
+        assert_eq!(
+            (b.narrator.as_deref(), b.series.as_deref(), b.series_part.as_deref(), b.description.as_deref()),
+            (Some("Reader A"), Some("Saga"), Some("2"), Some("Plot"))
+        );
         assert_eq!(most_common_author(Some("3\u{1f}Narrator".into()), Some("3\u{1f}X".into())), "Narrator");
     }
 

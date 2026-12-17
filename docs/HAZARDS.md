@@ -427,6 +427,16 @@ A book is a folder: `reclassify` also sets `tracks.book_key` (the folder; folder
 
 ---
 
+## Audiobook tags (narrator, series, description): lofty has no generic slot for some
+
+**Symptom.** A narrator or description written through lofty's generic `Tag` is silently dropped (`Tag::push` returns `false`), or lands in an MP3 as a `TXXX` frame with no name.
+
+**Cause.** lofty 0.21 only accepts the `ItemKey`s it maps for a format, and its generic `Tag` doesn't carry ID3v2 user text frames (`TXXX:NARRATOR`, `TXXX:DESCRIPTION`) at all.
+
+**Fix.** `scanner/book_tags.rs` owns these fields: series / series number use `ItemKey::Movement` / `MovementNumber` (`MVNM`/`MVIN`, `©mvn`/`©mvi`, `MOVEMENTNAME`/`MOVEMENT`); MP4 narrator (`©nrt`) and Vorbis / APE `NARRATOR` / `DESCRIPTION` go in with `push_unchecked`; MP3 narrator / description are read and written on the file's own `Id3v2Tag` (`MpegFile::read_from`, `insert_user_text`) after the generic save — a later generic save keeps those frames. Other ID3 hosts (AIFF, WAV) can't store them: the editor reports an error. Migration 022 adds the columns and re-reads audiobooks on their next scan (it backdates `modified_at`).
+
+---
+
 ## MP4 / M4A / M4B: rodio 0.20 panics, so `audio/mp4.rs` decodes them
 
 **Symptom.** Playing an `.m4a` / `.m4b` (or computing its waveform) panics with "Seek errors should not occur during initialization"; after the audio thread's panic nothing plays any more until restart.

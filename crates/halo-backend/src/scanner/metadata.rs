@@ -21,6 +21,11 @@ pub struct TrackMetadata {
     pub genres: Vec<String>,
     pub album_art: Option<Picture>,
     pub lyrics: Option<String>,
+    /// Audiobook fields (`book_tags`); narrators joined with "; ".
+    pub narrator: Option<String>,
+    pub series: Option<String>,
+    pub series_part: Option<String>,
+    pub description: Option<String>,
 }
 
 pub fn extract(path: &Path) -> Result<TrackMetadata, String> {
@@ -81,6 +86,12 @@ pub fn extract(path: &Path) -> Result<TrackMetadata, String> {
         }
 
         meta.lyrics = tag.get_string(&ItemKey::Lyrics).map(|s| s.to_string());
+
+        let book = super::book_tags::read(tag, path);
+        meta.narrator = Some(book.narrator.join("; ")).filter(|s| !s.is_empty());
+        meta.series = book.series;
+        meta.series_part = book.series_part;
+        meta.description = book.description;
     }
 
     Ok(meta)

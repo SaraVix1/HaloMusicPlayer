@@ -1,4 +1,5 @@
 pub mod art;
+pub mod book_tags;
 pub mod metadata;
 pub mod reconcile;
 pub mod suggestions;
@@ -426,6 +427,7 @@ fn upsert_track(
                 folder_id = ?13, modified_at = datetime(?14, 'unixepoch'),
                 scanned_at = CURRENT_TIMESTAMP,
                 lyrics = COALESCE(?15, lyrics),
+                narrator = ?16, series = ?17, series_part = ?18, description = ?19,
                 kind = CASE WHEN kind IN ('missing', 'temp') THEN 'music' ELSE kind END,
                 missing_since = NULL
             WHERE file_path = ?1",
@@ -445,6 +447,10 @@ fn upsert_track(
                 folder_id,
                 modified_at,
                 meta.lyrics,
+                meta.narrator,
+                meta.series,
+                meta.series_part,
+                meta.description,
             ],
         )
         .map_err(|e| e.to_string())?;
@@ -453,9 +459,10 @@ fn upsert_track(
             "INSERT INTO tracks (
                 file_path, title, album_name, track_number, disc_number,
                 duration_ms, year, bitrate, sample_rate, file_format,
-                file_size, album_art_path, folder_id, modified_at, lyrics, added_at
+                file_size, album_art_path, folder_id, modified_at, lyrics,
+                narrator, series, series_part, description, added_at
             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, datetime(?14, 'unixepoch'), ?15,
-                      CURRENT_TIMESTAMP)",
+                      ?16, ?17, ?18, ?19, CURRENT_TIMESTAMP)",
             params![
                 path,
                 meta.title,
@@ -472,6 +479,10 @@ fn upsert_track(
                 folder_id,
                 modified_at,
                 meta.lyrics,
+                meta.narrator,
+                meta.series,
+                meta.series_part,
+                meta.description,
             ],
         )
         .map_err(|e| e.to_string())?;
