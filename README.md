@@ -109,7 +109,7 @@ To publish a test build from any other branch, pick that branch in **Run workflo
 cargo run -p halo
 ```
 
-Last.fm scrobbling is switched off in builds without Halo's Last.fm app key. To enable it in your own build, [register an API account](https://www.last.fm/api/account/create) and put the key and secret in a `lastfm.keys` file at the repository root (it is gitignored):
+Last.fm scrobbling is switched off in builds without Halo's Last.fm app key. To enable it in your own build, [register an API account](https://www.last.fm/api/account/create) and put the key and secret in a `build.env` file at the repository root (it is gitignored; the old name `lastfm.keys` still works):
 
 ```text
 HALO_LASTFM_API_KEY=your_key
@@ -117,6 +117,8 @@ HALO_LASTFM_API_SECRET=your_secret
 ```
 
 Environment variables with the same names work too, and win over the file.
+
+The same file can hold `HALO_LYRICS_CONTACT=<address>`, the contact address [lrc.red](https://lrc.red) asks apps to send; without it lrc.red is not used (LRCLIB still is).
 
 ### Build a production binary and installers
 

@@ -10,7 +10,7 @@ use iced::keyboard::{self, key, Key, Modifiers};
 use iced::widget::{column, container, mouse_area, row, stack};
 use iced::{event, mouse, window, Element, Length, Point, Size, Subscription, Task, Theme};
 
-use crate::components::{context_menu, drop, fullscreen, lyrics, mini, now_playing, palette, sidebar, tag_editor, title_bar, queue_panel};
+use crate::components::{context_menu, drop, fullscreen, lyrics, mini, now_playing, palette, sidebar, tag_editor, title_bar, side_panel};
 use crate::pages;
 use crate::route::{History, Route};
 use crate::theme;
@@ -92,7 +92,7 @@ pub enum Message {
 
     NowPlaying(now_playing::Msg),
     Fullscreen(fullscreen::Msg),
-    QueuePanel(queue_panel::Msg),
+    SidePanel(side_panel::Msg),
     Context(context_menu::Msg),
     Drop(drop::Msg),
     Mini(mini::Msg),
@@ -144,7 +144,7 @@ pub struct Halo {
     pub mini: mini::State,
     pub lyrics: lyrics::State,
     pub fullscreen: fullscreen::State,
-    pub queue_panel: queue_panel::State,
+    pub side_panel: side_panel::State,
     pub context: context_menu::State,
     pub drop: drop::State,
     pub palette: palette::State,
@@ -233,7 +233,7 @@ impl Halo {
             mini: mini::State::default(),
             lyrics: lyrics::State::default(),
             fullscreen: fullscreen::State::default(),
-            queue_panel: queue_panel::State::default(),
+            side_panel: side_panel::State::from_prefs(&backend),
             context: context_menu::State::default(),
             drop: drop::State::default(),
             palette: palette::State::default(),
@@ -252,6 +252,7 @@ impl Halo {
         app.apply_theme();
         let track_task = app.on_track_changed();
         let page_task = Task::batch([pages::on_enter(&mut app), pages::load_library_count(&app)]);
+        let panel_task = side_panel::on_player_changed(&app);
         (
             app,
             Task::batch([
@@ -265,6 +266,7 @@ impl Halo {
                 }),
                 track_task,
                 page_task,
+                panel_task,
             ]),
         )
     }
@@ -401,7 +403,6 @@ impl Halo {
 
             Message::Navigate(route) => {
                 let prev = self.route().clone();
-                self.lyrics.open = false;
                 // e.g. a Ctrl+K result picked over full-screen now playing.
                 let leave = fullscreen::update(self, fullscreen::Msg::Close);
                 context_menu::close(self);
@@ -416,7 +417,6 @@ impl Halo {
             Message::Back => {
                 let prev = self.route().clone();
                 if self.history.back() {
-                    self.lyrics.open = false;
                     pages::on_navigate(self, prev)
                 } else {
                     Task::none()
@@ -425,7 +425,6 @@ impl Halo {
             Message::Forward => {
                 let prev = self.route().clone();
                 if self.history.forward() {
-                    self.lyrics.open = false;
                     pages::on_navigate(self, prev)
                 } else {
                     Task::none()
@@ -512,7 +511,7 @@ impl Halo {
             Message::Player(cmd) => self.player_cmd(cmd),
             Message::NowPlaying(m) => now_playing::update(self, m),
             Message::Fullscreen(m) => fullscreen::update(self, m),
-            Message::QueuePanel(m) => queue_panel::update(self, m),
+            Message::SidePanel(m) => side_panel::update(self, m),
             Message::Context(m) => context_menu::update(self, m),
             Message::Drop(m) => drop::update(self, m),
             Message::Mini(m) => mini::update(self, m),
@@ -536,7 +535,7 @@ impl Halo {
                     || self.player.queue_length != prev_len
                     || self.player.shuffle != prev_shuffle
                 {
-                    tasks.push(queue_panel::on_player_changed(self));
+                    tasks.push(side_panel::on_player_changed(self));
                 }
                 if self.player.current_track.as_ref().map(|t| t.track_id) != prev_track {
                     tasks.push(self.on_track_changed());
@@ -671,10 +670,10 @@ impl Halo {
             Key::Named(key::Named::F11) if self.fullscreen.open => {
                 self.update(Message::Fullscreen(fullscreen::Msg::ToggleOsFullscreen))
             }
-            Key::Named(key::Named::Escape) if self.queue_panel.open && !pages::has_dialog(self) => {
-                self.update(Message::QueuePanel(queue_panel::Msg::Close))
-            }
-            Key::Named(key::Named::Escape) => pages::on_escape(self),
+            Key::Named(key::Named::Escape) => match (!pages::has_dialog(self)).then(|| side_panel::on_escape(self)).flatten() {
+                Some(task) => task,
+                None => pages::on_escape(self),
+            },
             Key::Named(key::Named::ArrowUp) if self.palette.open => {
                 self.update(Message::Palette(palette::Msg::Move(-1)))
             }
@@ -704,7 +703,7 @@ impl Halo {
                 let to = seek_target(p.position_ms, p.duration_ms, delta);
                 self.update(Message::Player(PlayerCmd::Seek(to)))
             }
-            Shortcut::Lyrics => lyrics::toggle(self),
+            Shortcut::Lyrics => self.update(side_panel::toggle_lyrics_message()),
             _ => Task::none(),
         }
     }
@@ -714,7 +713,7 @@ impl Halo {
             window::Event::Resized(size) if Some(id) == self.main_id => {
                 self.main_size = size;
                 // A maximised window is square: no corners to round.
-                window::is_maximized(id).map(Message::MainMaximized)
+                Task::batch([window::is_maximized(id).map(Message::MainMaximized), lyrics::recentre(self)])
             }
             window::Event::Moved(pos) if Some(id) == self.mini_id => mini::on_moved(self, pos),
             window::Event::Resized(size) if Some(id) == self.mini_id => mini::on_resized(self, size),
@@ -816,22 +815,20 @@ impl Halo {
             }
             return layers.push(context_menu::probe()).push(resize_handles(main_id)).into();
         }
-        let content: Element<'_, Message> = if self.lyrics.open {
-            lyrics::view(self)
-        } else {
-            pages::view(self)
-        };
-        let page = container(content)
+        let page = container(pages::view(self))
             .width(Length::Fill)
             .height(Length::Fill)
             .style(theme::page);
-        // The queue panel slides in over the page, right edge.
-        let page: Element<'_, Message> = if queue_panel::visible(self) {
-            stack![page, queue_panel::view(self)].width(Length::Fill).height(Length::Fill).into()
-        } else {
-            page.into()
+        // The side panel slides in over the page at its right edge, or,
+        // pinned, sits beside it.
+        let page: Element<'_, Message> = match side_panel::floating(self) {
+            Some(panel) => stack![page, panel].width(Length::Fill).height(Length::Fill).into(),
+            None => page.into(),
         };
-        let body = row![sidebar::view(self), page].height(Length::Fill);
+        let mut body = row![sidebar::view(self), page].height(Length::Fill);
+        if let Some(panel) = side_panel::docked(self) {
+            body = body.push(panel);
+        }
 
         let shell = column![title_bar::view(self, main_id), body, now_playing::view(self)]
             .width(Length::Fill)
@@ -889,7 +886,7 @@ impl Halo {
         if let Some(s) = mini::subscription(self) {
             subs.push(s);
         }
-        if let Some(s) = queue_panel::subscription(self) {
+        if let Some(s) = side_panel::subscription(self) {
             subs.push(s);
         }
         if let Some(s) = palette::subscription(self) {

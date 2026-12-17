@@ -250,10 +250,10 @@ fn fetch_current_track(conn: &Connection, track_id: i64) -> Option<CurrentTrack>
         "SELECT t.id, t.title, t.album_name, t.album_art_path, t.file_path, t.rating,
                 (SELECT GROUP_CONCAT(name, '||') FROM (
                  SELECT a.name FROM track_artists ta JOIN artists a ON a.id = ta.artist_id
-                 WHERE ta.track_id = t.id ORDER BY a.name COLLATE NOCASE)),
+                 WHERE ta.track_id = t.id ORDER BY ta.rowid)),
                 (SELECT GROUP_CONCAT(name, '||') FROM (
                  SELECT c.name FROM track_composers tc JOIN composers c ON c.id = tc.composer_id
-                 WHERE tc.track_id = t.id ORDER BY c.name COLLATE NOCASE)),
+                 WHERE tc.track_id = t.id ORDER BY tc.rowid)),
                 CASE WHEN t.kind = 'audiobook' THEN COALESCE(NULLIF(t.album_name, ''), t.title, '') END
          FROM tracks t WHERE t.id = ?1",
         [track_id],
@@ -697,7 +697,7 @@ fn query_queue(conn: &Connection) -> Result<Vec<QueueTrack>, String> {
                     t.album_art_path, t.file_path,
                     (SELECT GROUP_CONCAT(name, '||') FROM (
                      SELECT a.name FROM track_artists ta JOIN artists a ON a.id = ta.artist_id
-                     WHERE ta.track_id = t.id ORDER BY a.name COLLATE NOCASE))
+                     WHERE ta.track_id = t.id ORDER BY ta.rowid))
              FROM queue q
              JOIN tracks t ON t.id = q.track_id
              ORDER BY q.position ASC",

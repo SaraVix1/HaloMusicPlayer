@@ -15,5 +15,6 @@ logs
 # Claude Code local session/settings state
 .claude/
 
-# Last.fm app credentials (crates/halo-backend/build.rs) — never commit
+# Build-time values: Last.fm app credentials, lrc.red contact (crates/halo-backend/build.rs) — never commit
+build.env
 lastfm.keys

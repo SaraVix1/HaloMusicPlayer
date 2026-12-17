@@ -8,6 +8,13 @@ The one place for what's planned, in flight and next. Keep entries short; when a
 
 ## Pending
 
+### 12. Lyrics in the side panel (built 16 Dec, branch `feat/lyrics-side-panel`, not merged yet)
+- The separate lyrics view goes away: the right-hand panel gets two tabs, **Up next** and **Lyrics**; it can be pinned (docked beside the page) or float over it, and its width is resizable; open / tab / pin / width are remembered.
+- Lyrics button and Ctrl+L open the panel on Lyrics; full screen's "Find lyrics" too.
+- Fetching: synced before plain (library, then `.lrc`); online only while lyrics are shown; two open services (LRCLIB, lrc.red; both documented public APIs, NetEase / JioSaavn were dropped as unofficial) asked together, each switchable in Settings → Lyrics (a source that is off is never contacted); a result is used only when title, version (live / remix / acoustic…), duration (±3 s) and an artist / composer match, the closest length first; composer names are never sent in the query. A fetched text keeps its source in a `[re:Halo; source=…]` first line, so the panel (and full screen) can show the required "lrc.red" link after a restart. lrc.red's terms need a contact address in the User-Agent: a SimpleLogin alias (forwards to the maintainer) is compiled in from `HALO_LYRICS_CONTACT` (env var or gitignored `build.env`; repo secret `HALO_LYRICS_CONTACT` for releases — **to add on GitHub before the release**); without it lrc.red is never contacted.
+- Each song's artists keep their tag order everywhere (they were sorted A→Z).
+- Follow-up seen while testing: the Home "Add this folder to your library?" card squeezes its text into a narrow column when the page is ~480 px wide (900 px window + docked panel).
+
 ### 8. Windows digital signature
 - **Built (29 Nov), waiting on you:** the Release workflow signs the Windows installers through SignPath Foundation's free open-source certificate, but stays off until the `SIGNPATH_API_TOKEN` secret exists. Left to do, by hand: apply at signpath.org, set up the project, add the secret / variables, run a Release from `main`, then update the status line in [CODE_SIGNING_POLICY.md](../CODE_SIGNING_POLICY.md) — steps in [process/windows-signing.md](process/windows-signing.md).
 - macOS signing is skipped for now (the Apple Developer Program is paid).

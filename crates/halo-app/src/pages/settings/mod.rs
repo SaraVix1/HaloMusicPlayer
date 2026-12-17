@@ -9,6 +9,7 @@
 //! | Equalizer | `equalizer.rs` |
 //! | Library | `library.rs` |
 //! | Audiobooks | `audiobooks.rs` |
+//! | Lyrics | `lyrics.rs` |
 //! | Advanced | `advanced.rs` (+ Last.fm panel in `lastfm.rs`) |
 //!
 //! Shared layout helpers (`section_header`, `setting_row`) live here.
@@ -20,6 +21,7 @@ pub mod equalizer;
 pub mod general;
 pub mod lastfm;
 pub mod library;
+pub mod lyrics;
 pub mod playback;
 
 use halo_backend::commands::eq::EqConfig;
@@ -44,6 +46,7 @@ pub struct SettingsState {
     pub eq: equalizer::State,
     pub library: library::State,
     pub lastfm: lastfm::State,
+    pub lyrics: lyrics::State,
 }
 
 #[derive(Debug, Clone)]
@@ -57,6 +60,7 @@ pub enum Msg {
     Library(library::Msg),
     Advanced(advanced::Msg),
     LastFm(lastfm::Msg),
+    Lyrics(lyrics::Msg),
 }
 
 pub fn msg(m: Msg) -> Message {
@@ -89,6 +93,7 @@ pub fn update(app: &mut Halo, m: Msg) -> Task<Message> {
         Msg::Library(m) => library::update(app, m),
         Msg::Advanced(m) => advanced::update(app, m),
         Msg::LastFm(m) => lastfm::update(app, m),
+        Msg::Lyrics(m) => lyrics::update(app, m),
     }
 }
 
@@ -102,6 +107,7 @@ pub fn on_enter(app: &mut Halo, _tab: SettingsTab) -> Task<Message> {
         library::load(app),
         lastfm::load(app),
         audiobooks::load(app),
+        lyrics::load(app),
     ])
 }
 
@@ -201,13 +207,14 @@ pub fn sm_btn<'a>(
         .into()
 }
 
-const CATEGORIES: [(SettingsTab, Icon); 7] = [
+const CATEGORIES: [(SettingsTab, Icon); 8] = [
     (SettingsTab::General, Icon::Settings2),
     (SettingsTab::Appearance, Icon::Palette),
     (SettingsTab::Playback, Icon::Play),
     (SettingsTab::Equalizer, Icon::SlidersHorizontal),
     (SettingsTab::Library, Icon::LibraryBig),
     (SettingsTab::Audiobooks, Icon::BookHeadphones),
+    (SettingsTab::Lyrics, Icon::Mic2),
     (SettingsTab::Advanced, Icon::Wrench),
 ];
 
@@ -256,6 +263,7 @@ pub fn view(app: &Halo, tab: SettingsTab) -> Element<'_, Message> {
         SettingsTab::Equalizer => equalizer::view(app),
         SettingsTab::Library => library::view(app),
         SettingsTab::Audiobooks => audiobooks::view(app),
+        SettingsTab::Lyrics => lyrics::view(app),
         SettingsTab::Advanced => advanced::view(app),
     };
     let mut body = column![].spacing(0);
