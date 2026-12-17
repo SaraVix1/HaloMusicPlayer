@@ -21,6 +21,7 @@ use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 
 use crate::backend::{Backend, BackendEvent};
+use crate::scanner::book_tags::{self, BookField};
 use crate::scanner::{read_scan_options, split_multi};
 
 // ── Fields and values ─────────────────────────────────────────────────────────
@@ -123,6 +124,12 @@ pub enum Field {
     SortArtist,
     SortAlbumArtist,
     SortAlbum,
+    /// Audiobooks (`scanner::book_tags`): narrator(s), series name and number,
+    /// description.
+    Narrator,
+    Series,
+    SeriesPart,
+    Description,
     /// The file's path (rename). Not a tag and not in `ALL`; its value is the
     /// full path.
     FileName,
@@ -143,7 +150,7 @@ pub enum Kind {
 }
 
 impl Field {
-    pub const ALL: [Field; 25] = [
+    pub const ALL: [Field; 29] = [
         Field::Title,
         Field::Artists,
         Field::Album,
@@ -169,6 +176,10 @@ impl Field {
         Field::SortArtist,
         Field::SortAlbumArtist,
         Field::SortAlbum,
+        Field::Narrator,
+        Field::Series,
+        Field::SeriesPart,
+        Field::Description,
     ];
 
     pub fn label(self) -> &'static str {
@@ -198,6 +209,10 @@ impl Field {
             Field::SortArtist => "Sort artist",
             Field::SortAlbumArtist => "Sort album artist",
             Field::SortAlbum => "Sort album",
+            Field::Narrator => "Narrator",
+            Field::Series => "Series",
+            Field::SeriesPart => "Series number",
+            Field::Description => "Description",
             Field::FileName => "File name",
             Field::Cover => "Cover",
             Field::ArtPath => "Cover in Halo",
@@ -206,7 +221,9 @@ impl Field {
 
     pub fn kind(self) -> Kind {
         match self {
-            Field::Artists | Field::AlbumArtists | Field::Composers | Field::Genres | Field::Lyricist => Kind::List,
+            Field::Artists | Field::AlbumArtists | Field::Composers | Field::Genres | Field::Lyricist | Field::Narrator => {
+                Kind::List
+            }
             Field::Year | Field::Track | Field::TrackTotal | Field::Disc | Field::DiscTotal | Field::Bpm => Kind::Number,
             _ => Kind::Text,
         }
@@ -270,8 +287,14 @@ pub struct TrackTags {
     pub sort_artist: Option<String>,
     pub sort_album_artist: Option<String>,
     pub sort_album: Option<String>,
+    pub narrator: Vec<String>,
+    pub series: Option<String>,
+    pub series_part: Option<String>,
+    pub description: Option<String>,
     /// The cover Halo shows for this song (from the database).
     pub art_path: Option<String>,
+    /// An audiobook in Halo's library (the editor then shows book fields).
+    pub audiobook: bool,
 }
 
 impl TrackTags {
@@ -302,6 +325,10 @@ impl TrackTags {
             Field::SortArtist => Value::Text(self.sort_artist.clone()),
             Field::SortAlbumArtist => Value::Text(self.sort_album_artist.clone()),
             Field::SortAlbum => Value::Text(self.sort_album.clone()),
+            Field::Narrator => Value::List(self.narrator.clone()),
+            Field::Series => Value::Text(self.series.clone()),
+            Field::SeriesPart => Value::Text(self.series_part.clone()),
+            Field::Description => Value::Text(self.description.clone()),
             Field::FileName => Value::Text(Some(self.file_path.clone())),
             // The embedded cover isn't read with the tags (see `cover_changes`).
             Field::Cover => Value::Pictures(Vec::new()),
@@ -348,6 +375,10 @@ impl TrackTags {
             Field::SortArtist => self.sort_artist = text(v),
             Field::SortAlbumArtist => self.sort_album_artist = text(v),
             Field::SortAlbum => self.sort_album = text(v),
+            Field::Narrator => self.narrator = list(v),
+            Field::Series => self.series = text(v),
+            Field::SeriesPart => self.series_part = text(v),
+            Field::Description => self.description = text(v),
             Field::FileName => self.file_path = text(v).unwrap_or_default(),
             Field::Cover => {}
             Field::ArtPath => self.art_path = text(v),
@@ -1325,25 +1356,33 @@ fn read_file_inner(id: i64, file_path: &str) -> TrackTags {
     t.sort_artist = one(ItemKey::TrackArtistSortOrder);
     t.sort_album_artist = one(ItemKey::AlbumArtistSortOrder);
     t.sort_album = one(ItemKey::AlbumTitleSortOrder);
+    let book = book_tags::read(tag, Path::new(file_path));
+    t.narrator = book.narrator;
+    t.series = book.series;
+    t.series_part = book.series_part;
+    t.description = book.description;
     t
 }
 
 /// Read the tags of `ids` from their files (in the given order).
 pub fn load_tracks(db: &Mutex<Connection>, ids: &[i64]) -> Result<Vec<TrackTags>, String> {
-    let paths: Vec<(i64, String, Option<String>)> = {
+    let paths: Vec<(i64, String, Option<String>, bool)> = {
         let conn = db.lock().map_err(|e| e.to_string())?;
         let mut stmt = conn
-            .prepare("SELECT file_path, album_art_path FROM tracks WHERE id = ?1")
+            .prepare("SELECT file_path, album_art_path, kind = 'audiobook' FROM tracks WHERE id = ?1")
             .map_err(|e| e.to_string())?;
         ids.iter()
             .filter_map(|id| {
-                stmt.query_row([id], |r| Ok((*id, r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))).ok()
+                stmt.query_row([id], |r| {
+                    Ok((*id, r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, bool>(2)?))
+                })
+                .ok()
             })
             .collect()
     };
     Ok(paths
         .into_iter()
-        .map(|(id, p, art)| TrackTags { art_path: art, ..read_file(id, &p) })
+        .map(|(id, p, art, audiobook)| TrackTags { art_path: art, audiobook, ..read_file(id, &p) })
         .collect())
 }
 
@@ -1392,8 +1431,17 @@ fn write_fields_inner(path: &str, fields: &[(Field, Value)]) -> Result<(), Strin
     }
     .ok_or("No tag found in file")?;
 
+    let mut id3_pending = Vec::new();
     for (f, v) in fields {
         match (f, v) {
+            (Field::Narrator, Value::List(l)) => id3_pending.extend(book_tags::set(tag, BookField::Narrator, l)?),
+            (Field::Series, Value::Text(t)) => id3_pending.extend(book_tags::set(tag, BookField::Series, t.as_slice())?),
+            (Field::SeriesPart, Value::Text(t)) => {
+                id3_pending.extend(book_tags::set(tag, BookField::SeriesPart, t.as_slice())?)
+            }
+            (Field::Description, Value::Text(t)) => {
+                id3_pending.extend(book_tags::set(tag, BookField::Description, t.as_slice())?)
+            }
             (Field::Title, Value::Text(t)) => match t {
                 Some(t) => tag.set_title(t.clone()),
                 None => tag.remove_title(),
@@ -1456,7 +1504,8 @@ fn write_fields_inner(path: &str, fields: &[(Field, Value)]) -> Result<(), Strin
     }
     tagged
         .save_to_path(path, WriteOptions::default())
-        .map_err(|e| format!("Failed to save tags: {e}"))
+        .map_err(|e| format!("Failed to save tags: {e}"))?;
+    book_tags::write_id3(path, &id3_pending)
 }
 
 /// Everything the read-only song info view shows: the file's tags plus what
@@ -1528,8 +1577,16 @@ pub fn update_db(conn: &Connection, track_id: i64, fields: &[(Field, Value)], de
             Field::Year => Some("year"),
             Field::Track => Some("track_number"),
             Field::Disc => Some("disc_number"),
+            Field::Series => Some("series"),
+            Field::SeriesPart => Some("series_part"),
+            Field::Description => Some("description"),
             _ => None,
         };
+        if let (Field::Narrator, Value::List(items)) = (f, v) {
+            let joined = Some(split_multi(items, delims).join("; ")).filter(|s| !s.is_empty());
+            conn.execute("UPDATE tracks SET narrator = ?2 WHERE id = ?1", params![track_id, joined]).map_err(err)?;
+            continue;
+        }
         if let Some(col) = column {
             let sql = format!("UPDATE tracks SET {col} = ?2 WHERE id = ?1");
             match v {

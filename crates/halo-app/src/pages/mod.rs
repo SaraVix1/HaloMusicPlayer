@@ -301,7 +301,7 @@ pub fn on_enter(app: &mut Halo) -> Task<Message> {
         Route::SmartPlaylist(id) => smart_playlist::load(app, *id),
         Route::Settings(tab) => settings::on_enter(app, tab.unwrap_or_default()),
         Route::TagEditor => crate::components::tag_editor::on_enter(app),
-        Route::Audiobooks | Route::Audiobook(_) | Route::AudiobookPlayer(_) => audiobooks::on_enter(app),
+        Route::Audiobooks | Route::Audiobook(_) => audiobooks::on_enter(app),
     };
     Task::batch([load, restore])
 }
@@ -463,6 +463,5 @@ pub fn view(app: &Halo) -> Element<'_, Message> {
         Route::TagEditor => crate::components::tag_editor::view::page(app),
         Route::Audiobooks => audiobooks::books_view(app),
         Route::Audiobook(k) => audiobooks::book_view(app, k),
-        Route::AudiobookPlayer(k) => audiobooks::player_view(app, k),
     }
 }
