@@ -155,7 +155,7 @@ pub fn search_cover_art(artist: String, album: String) -> Result<Vec<CoverSugges
 
 // ── Image processing ─────────────────────────────────────────────────────────
 
-/// Crop, resize to fit within 750×750 (aspect ratio preserved), and compress to ≤ 350 KB JPEG.
+/// Crop, resize to fit within 750×750 (aspect ratio preserved), and compress to a JPEG under 500 KB.
 /// Pass crop_w = 0 / crop_h = 0 to skip cropping (only resize + compress).
 pub fn process_art(
     source_path: String,
