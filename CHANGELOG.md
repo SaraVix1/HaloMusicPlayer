@@ -8,6 +8,9 @@ A section describes the version as it ships, compared with the previous regular 
 
 ## 0.1.9
 
+### Fixed
+- Smoother scrolling in long lists, most of all with the software renderer: rows are rebuilt only when the rows on screen change, and a square (or maximised) window no longer paints its background three times per frame.
+
 ## 0.1.8
 
 ### New

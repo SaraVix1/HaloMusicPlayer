@@ -679,7 +679,7 @@ pub fn view(app: &Halo) -> Element<'_, Message> {
     }
 
     common::scroll_page(
-        app.route().scroll_key(),
+        app.route().scroll_key(), &app.pages.scroll,
         container(container(col).max_width(768)).padding(24),
     )
 }
