@@ -428,7 +428,13 @@ fn upsert_track(
                 lyrics = COALESCE(?15, lyrics),
                 narrator = ?16, series = ?17, series_part = ?18, description = ?19,
                 kind = CASE WHEN kind IN ('missing', 'temp') THEN 'music' ELSE kind END,
-                missing_since = NULL
+                missing_since = NULL,
+                cover_bytes = CASE WHEN ?20 = 0 AND COALESCE(?12, album_art_path) IS NOT NULL THEN NULL ELSE ?20 END,
+                -- A cover that grew past the optimiser's limit is checked again
+                -- (unless its original was restored: left alone).
+                cover_state = CASE WHEN cover_state = 3 THEN 3
+                                   WHEN ?20 > ?21 AND ?20 IS NOT cover_bytes THEN NULL
+                                   ELSE cover_state END
             WHERE file_path = ?1",
             params![
                 path,
@@ -450,6 +456,8 @@ fn upsert_track(
                 meta.series,
                 meta.series_part,
                 meta.description,
+                meta.cover_bytes,
+                crate::commands::cover_optimizer::LIMIT as i64,
             ],
         )
         .map_err(|e| e.to_string())?;
@@ -459,9 +467,9 @@ fn upsert_track(
                 file_path, title, album_name, track_number, disc_number,
                 duration_ms, year, bitrate, sample_rate, file_format,
                 file_size, album_art_path, folder_id, modified_at, lyrics,
-                narrator, series, series_part, description, added_at
+                narrator, series, series_part, description, added_at, cover_bytes
             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, datetime(?14, 'unixepoch'), ?15,
-                      ?16, ?17, ?18, ?19, CURRENT_TIMESTAMP)",
+                      ?16, ?17, ?18, ?19, CURRENT_TIMESTAMP, CASE WHEN ?20 = 0 AND ?12 IS NOT NULL THEN NULL ELSE ?20 END)",
             params![
                 path,
                 meta.title,
@@ -482,6 +490,7 @@ fn upsert_track(
                 meta.series,
                 meta.series_part,
                 meta.description,
+                meta.cover_bytes,
             ],
         )
         .map_err(|e| e.to_string())?;
@@ -606,6 +615,42 @@ pub fn clear_cache(cache_dir: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `tracks.cover_bytes` from the scanner: the biggest picture's size; NULL
+    /// when the file has none but the song shows a cover from elsewhere; a
+    /// cover that grew past the limit is checked again unless restored.
+    #[test]
+    fn cover_size_marker() {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::db::migrations::run(&conn).unwrap();
+        let bytes = |p: &str| -> Option<i64> {
+            conn.query_row("SELECT cover_bytes FROM tracks WHERE file_path = ?1", [p], |r| r.get(0)).unwrap()
+        };
+        let state = |p: &str| -> Option<i64> {
+            conn.query_row("SELECT cover_state FROM tracks WHERE file_path = ?1", [p], |r| r.get(0)).unwrap()
+        };
+        let meta = |n: i64| metadata::TrackMetadata { cover_bytes: Some(n), ..Default::default() };
+
+        upsert_track(&conn, "/a", None, &meta(300_000), Some("/art/a.jpg"), None, None, false).unwrap();
+        assert_eq!(bytes("/a"), Some(300_000));
+        upsert_track(&conn, "/b", None, &meta(0), None, None, None, false).unwrap();
+        assert_eq!(bytes("/b"), Some(0));
+        upsert_track(&conn, "/c", None, &meta(0), Some("/art/c.jpg"), None, None, false).unwrap();
+        assert_eq!(bytes("/c"), None);
+
+        // Checked, then the file gets a 2 MB cover: checked again.
+        conn.execute("UPDATE tracks SET cover_state = 1", []).unwrap();
+        upsert_track(&conn, "/a", None, &meta(2_000_000), Some("/art/a2.jpg"), None, None, true).unwrap();
+        assert_eq!((bytes("/a"), state("/a")), (Some(2_000_000), None));
+        // Rescanned unchanged: stays checked.
+        conn.execute("UPDATE tracks SET cover_state = 1", []).unwrap();
+        upsert_track(&conn, "/a", None, &meta(2_000_000), Some("/art/a2.jpg"), None, None, true).unwrap();
+        assert_eq!(state("/a"), Some(1));
+        // Restored originals are left alone.
+        conn.execute("UPDATE tracks SET cover_state = 3 WHERE file_path = '/b'", []).unwrap();
+        upsert_track(&conn, "/b", None, &meta(3_000_000), Some("/art/b.jpg"), None, None, true).unwrap();
+        assert_eq!(state("/b"), Some(3));
+    }
 
     #[test]
     fn split_multi_dedupes_and_trims() {
