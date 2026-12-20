@@ -815,10 +815,16 @@ impl Halo {
             }
             return layers.push(context_menu::probe()).push(resize_handles(main_id)).into();
         }
+        // A square window is cleared with the theme background every frame
+        // (`main.rs` style), so the page and shell need no background of
+        // their own: in software rendering each full-size fill costs a few ms
+        // per frame (scrolling). A rounded window is cleared transparent, so
+        // the page paints its own.
+        let rounded = self.corner_radius() > 0.0;
         let page = container(pages::view(self))
             .width(Length::Fill)
             .height(Length::Fill)
-            .style(theme::page);
+            .style(if rounded { theme::page } else { theme::clear });
         // The side panel slides in over the page at its right edge, or,
         // pinned, sits beside it.
         let page: Element<'_, Message> = match side_panel::floating(self) {
@@ -834,8 +840,7 @@ impl Halo {
             .width(Length::Fill)
             .height(Length::Fill);
 
-        let shell_style = if self.corner_radius() > 0.0 { theme::clear } else { theme::page };
-        let mut layers = stack![container(shell).style(shell_style)]
+        let mut layers = stack![container(shell).style(theme::clear)]
             .width(Length::Fill)
             .height(Length::Fill);
         if let Some(overlay) = pages::overlay(self) {
