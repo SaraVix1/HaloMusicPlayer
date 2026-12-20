@@ -15,9 +15,17 @@ The one place for what's planned, in flight and next. Keep entries short; when a
 - Each song's artists keep their tag order everywhere (they were sorted A→Z).
 - Follow-up seen while testing: the Home "Add this folder to your library?" card squeezes its text into a narrow column when the page is ~480 px wide (900 px window + docked panel).
 
+### 13. Compact tag editor (built 20 Dec, branch `feat/compact-tag-editor`, local, not merged yet)
+- The Tag editor page (sidebar) and every bulk tool are gone. "Edit tags…" on a song (right-click, song info), an album (right-click) or a book (its page) opens a small dialog: title, artist, album, album artist, year, track #, genre, composer, cover swap; an album shows the fields its songs share plus each song's # and title; books show the book fields. Save writes the files and the library; the last save can be undone.
+- Reading / writing tags moved to the new `crates/halo-tags` (lofty only), to share with Halo Tagsmith later.
+
 ### 8. Windows digital signature
 - **Built (29 Nov), waiting on you:** the Release workflow signs the Windows installers through SignPath Foundation's free open-source certificate, but stays off until the `SIGNPATH_API_TOKEN` secret exists. Left to do, by hand: apply at signpath.org, set up the project, add the secret / variables, run a Release from `main`, then update the status line in [CODE_SIGNING_POLICY.md](../CODE_SIGNING_POLICY.md) — steps in [process/windows-signing.md](process/windows-signing.md).
 - macOS signing is skipped for now (the Apple Developer Program is paid).
+
+### 14. Later (noted 20 Dec, not started)
+- **Cross-promotion:** a small card in Halo about Halo Tagsmith and one in Tagsmith about Halo, plus "Open in Halo Tagsmith" on a song's / album's right-click menu (when Tagsmith is installed).
+- **Windows signing for Halo:** see item 8 (the SignPath setup waits on the account and secret).
 
 ### 9. Small UI tweaks
 - To be added here as they come up while using the UI.
@@ -65,7 +73,7 @@ The one place for what's planned, in flight and next. Keep entries short; when a
 - **6. Album art optimization** (29 Nov) — new covers ≤ 750 px under 500 KB; a slow background job shrinks existing covers over 500 KB in music files and Halo's cache (type / position kept, originals kept 30 days with Restore, skips the playing song, waits for scans / saves); an 800 px display copy for the full-screen player; setting + status in Settings → Library. Your library: 357 songs, ~230 MB to save.
 - **5. Composer images** (29 Nov) — photos fetched in the background when a composer is shown (MusicBrainz → Wikidata → Deezer, ≤ 1 MusicBrainz request/s, cached), on composer cards, composer pages and album pages; Change image (suggestions / file / remove); setting in Settings → Library.
 - **4. Album detail page** (29 Nov) — the album header shows its composers (prominent, clickable) and album artists (small, muted; hidden when none or the same as the composers).
-- **3. Full metadata editor** (29 Nov) — a Tag editor page (sidebar, or Edit Tags… on songs / albums / artists; replaces the single-song dialog) with cover art for one song or one album, a read-only song info view (ⓘ on rows, right-click, now-playing cover): browse by any field, multi-select, bulk edit with preview and undo, name suggestions (library + MusicBrainz) and merging, extra fields (lyricist, BPM, mood, ISRC, sort names, …), find & replace, tags ⇄ file names. Branch `feat/metadata-window`.
+- **3. Full metadata editor** (29 Nov; replaced by the compact editor, item 13) — a Tag editor page (sidebar, or Edit Tags… on songs / albums / artists; replaces the single-song dialog) with cover art for one song or one album, a read-only song info view (ⓘ on rows, right-click, now-playing cover): browse by any field, multi-select, bulk edit with preview and undo, name suggestions (library + MusicBrainz) and merging, extra fields (lyricist, BPM, mood, ISRC, sort names, …), find & replace, tags ⇄ file names. Branch `feat/metadata-window`.
 - **2. Last.fm rework** (29 Nov) — browser-only sign-in with Halo's own app key (compiled in from repo secrets), login saved until Log out.
 - **1. Repo housekeeping** (29 Nov) — one roadmap (this file; the old `docs/plan/` specs removed), README screenshots, open-source credits with licenses.
 - **Recent** — app icon, single instance + "Open with Halo", UI redesign, startup / memory optimization, renderer choice (GPU / Software).
