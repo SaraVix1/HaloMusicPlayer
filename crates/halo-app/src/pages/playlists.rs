@@ -356,7 +356,7 @@ pub fn view(app: &Halo) -> Element<'_, Message> {
         col = col.push(card_grid(app));
     }
     let _ = k;
-    common::scroll_page("playlists".into(), container(col).padding(24))
+    common::scroll_page("playlists".into(), &app.pages.scroll, container(col).padding(24))
 }
 
 /// Builds the card grid with a fixed column count derived from the window
