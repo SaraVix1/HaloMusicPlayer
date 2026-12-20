@@ -1,6 +1,6 @@
 //! Cover-art helpers for the tag editor: extract a song's embedded cover,
 //! load one from a URL, search MusicBrainz / Cover Art Archive, and crop +
-//! resize + compress (`process_art`). Writing tags lives in `tag_editor`.
+//! resize + compress (`process_art`). Writing tags lives in `halo_tags` (via `tag_editor`).
 
 use lofty::file::TaggedFileExt;
 use lofty::picture::{MimeType, Picture, PictureType};
@@ -155,7 +155,7 @@ pub fn search_cover_art(artist: String, album: String) -> Result<Vec<CoverSugges
 
 // ── Image processing ─────────────────────────────────────────────────────────
 
-/// Crop, resize to fit within 750×750 (aspect ratio preserved), and compress to ≤ 350 KB JPEG.
+/// Crop, resize to fit within 750×750 (aspect ratio preserved), and compress to a JPEG under 500 KB.
 /// Pass crop_w = 0 / crop_h = 0 to skip cropping (only resize + compress).
 pub fn process_art(
     source_path: String,

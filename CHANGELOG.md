@@ -10,6 +10,10 @@ A section describes the version as it ships, compared with the previous regular 
 
 ### Fixed
 - Smoother scrolling in long lists, most of all with the software renderer: rows are rebuilt only when the rows on screen change, and a square (or maximised) window no longer paints its background three times per frame.
+- With the Software renderer, dialogs (Edit tags…) no longer turn darker and darker while you type: shadows are not drawn there.
+
+### Changed
+- **Edit tags…** is now a small dialog for one song, one album or one book (right-click a song or album, the song info view, or a book's page): title, artist, album, album artist, year, track #, genre, composer and the cover; an album also lists each song's number and title, and books show their book fields. Changes go into the files and the library, and the last save can be undone. The Tag editor page and its bulk tools (browse by field, merge, find & replace, file names) are gone.
 
 ### Changed
 - Shrinking oversized covers works more lazily in the background: it starts five minutes after launch, pauses between songs, and only opens songs whose cover the library scan found to be over 500 KB.

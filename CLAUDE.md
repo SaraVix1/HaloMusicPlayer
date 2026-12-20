@@ -78,8 +78,12 @@ crates/
 │       └── commands/           # Plain functions the UI calls (formerly Tauri commands):
 │                               # library, player, playlists, smart_playlists, search, eq,
 │                               # lyrics (local synced-first; LRCLIB + lrc.red, each switchable, HAZARDS),
-│                               # metadata_editor, tag_editor, composer_images, cover_optimizer, lastfm, scan, folders, stats, sleep_timer, ui (prefs),
+│                               # metadata_editor, tag_editor (one song / album: load, save, undo; tags via halo-tags),
+│                               # musicbrainz (rate limit, User-Agent, name_key), composer_images, cover_optimizer, lastfm, scan, folders, stats, sleep_timer, ui (prefs),
 │                               # mini (mini-player prefs)
+├── halo-tags/                  # Reading / writing music + audiobook tags (lofty only: no DB, no UI):
+│                               # Field / Value / Tags, read, write, set_items (multi-value forms), covers,
+│                               # book (narrator, series, description); shared with Halo Tagsmith later
 └── halo-app/                   # The iced application, package/binary `halo`
     ├── Cargo.toml              # deps + [package.metadata.packager] (installers, file associations)
     │                           # + [package.metadata.generate-rpm] (.rpm)
@@ -110,7 +114,7 @@ crates/
         │                       # argv/cwd to the running instance (HAZARDS)
         ├── widgets/            # custom widgets: textline (ellipsis/marquee), surface (hover/click
         │                       # container), popover (anchored overlay), waveform (seek bar)
-        ├── components/         # shell pieces: title_bar, sidebar (Home, Library, Playlists, Tag editor, Search,
+        ├── components/         # shell pieces: title_bar, sidebar (Home, Library, Playlists, Search,
         │                       # Queue; Settings), now_playing (+ sleep timer), fullscreen (full-screen
         │                       # now playing: blurred art, cover, synced lyrics excerpt, transport),
         │                       # side_panel (right-hand panel, tabs Up next | Lyrics; floats over the
@@ -122,9 +126,9 @@ crates/
         │                       # play now keeping the queue via `player::insert_next`, recent searches),
         │                       # lyrics (the panel's Lyrics tab: synced / plain, edit, provider search;
         │                       # online fetch only while shown), mini (mini-player window),
-        │                       # tag_editor/ (the Tag editor page: browse | songs | edit form + cover,
-        │                       # preview → chunked save → undo, name suggestions + merge
-        │                       # (library + MusicBrainz); backend commands/tag_editor.rs)
+        │                       # tag_editor/ ("Edit tags…" dialog for one song, one album or one book:
+        │                       # shared fields + each song's # / title, cover swap, save → undo;
+        │                       # backend commands/tag_editor.rs, files via halo-tags)
         └── pages/              # ONE FILE PER PAGE / TAB
             ├── mod.rs          # Pages state, page Msg, route dispatch, load-on-enter, refresh hooks
             ├── common.rs       # virtual list/grid, scroll memory, page header helpers

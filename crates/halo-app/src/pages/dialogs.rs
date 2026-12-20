@@ -295,9 +295,10 @@ fn confirm(c: &Confirm) -> Element<'_, Message> {
 
 /// The ⓘ view: every tag the file has, then the file itself.
 pub fn info_view(info: &halo_backend::commands::tag_editor::SongInfo) -> Element<'_, Message> {
-    use halo_backend::commands::tag_editor::Field;
+    use halo_backend::commands::tag_editor::{display, Field};
     let k = t();
-    let tags = &info.tags;
+    let file = &info.tags;
+    let tags = &file.tags;
     let delims = ",;|:&";
     let row_of = |label: &str, value: String| -> Element<'_, Message> {
         row![
@@ -309,12 +310,12 @@ pub fn info_view(info: &halo_backend::commands::tag_editor::SongInfo) -> Element
     };
     let mut tag_rows = column![].spacing(6);
     for f in Field::ALL {
-        let v = tags.get(f).display(delims);
+        let v = display(&tags.get(f), delims);
         if !v.is_empty() {
             tag_rows = tag_rows.push(row_of(f.label(), v));
         }
     }
-    if let Some(e) = &tags.error {
+    if let Some(e) = &file.error {
         tag_rows = tag_rows.push(text(format!("Couldn't read the tags: {e}")).size(theme::SMALL).color(theme::RED_400));
     }
     let mut file_rows = column![].spacing(6);
@@ -334,7 +335,7 @@ pub fn info_view(info: &halo_backend::commands::tag_editor::SongInfo) -> Element
         file_rows = file_rows.push(row_of("Size", format!("{:.1} MB", sz as f64 / 1_048_576.0)));
     }
     file_rows = file_rows.push(row_of("Plays", info.play_count.to_string()));
-    let path = tags.file_path.clone();
+    let path = file.file_path.clone();
     file_rows = file_rows.push(
         row![
             text("Path").size(theme::SMALL).color(k.muted_fg).width(120),
@@ -345,8 +346,8 @@ pub fn info_view(info: &halo_backend::commands::tag_editor::SongInfo) -> Element
         .align_y(Alignment::Start),
     );
 
-    let title = tags.title.clone().filter(|s| !s.is_empty()).unwrap_or_else(|| tags.file_name().to_string());
-    let artists = tags.get(Field::Artists).display(delims);
+    let title = tags.title.clone().filter(|s| !s.is_empty()).unwrap_or_else(|| file.file_name().to_string());
+    let artists = display(&tags.get(Field::Artists), delims);
     let head = row![
         ui::art(info.album_art_path.as_deref(), 64.0, theme::R_MD),
         column![
@@ -374,7 +375,7 @@ pub fn info_view(info: &halo_backend::commands::tag_editor::SongInfo) -> Element
     let footer = row![
         iced::widget::space().width(Length::Fill),
         small_button("Close", false, Some(dm(DMsg::Close))),
-        small_button("Edit tags", true, Some(Message::Page(Msg::InfoEditTags(tags.id, tags.album.clone())))),
+        small_button("Edit tags", true, Some(Message::Page(Msg::InfoEditTags(file.id)))),
     ]
     .spacing(8);
     modal("Song info", body, Some(footer.into()), 560.0, dm(DMsg::Close))

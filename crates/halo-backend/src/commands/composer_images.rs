@@ -11,7 +11,7 @@
 //! each result: found → never fetched again; nothing found → retried after
 //! 30 days; a network failure → nothing stored, retried next time. A photo the
 //! user picks or removes is `manual` and never replaced. MusicBrainz requests
-//! share `tag_editor::mb_rate_limit` (≤ 1/s).
+//! share `musicbrainz::mb_rate_limit` (≤ 1/s).
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -21,7 +21,7 @@ use std::time::Duration;
 use rusqlite::{params, Connection};
 use serde::Deserialize;
 
-use super::tag_editor::{mb_rate_limit, name_key, similarity, user_agent};
+use super::musicbrainz::{mb_rate_limit, name_key, similarity, user_agent};
 use crate::backend::{Backend, BackendEvent};
 
 /// Settings → Library → "Download composer images" (on unless "false").
@@ -144,7 +144,7 @@ pub struct DeezerArtist {
 
 /// Deezer's search also returns other, popular artists: only names this
 /// alike are offered as suggestions (folded spelling, see
-/// `tag_editor::similarity`); the automatic pick needs the exact name.
+/// `musicbrainz::similarity`); the automatic pick needs the exact name.
 const DEEZER_ALIKE: f32 = 0.8;
 
 /// Deezer search results with photos whose name matches (see

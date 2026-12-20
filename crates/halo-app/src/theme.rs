@@ -357,7 +357,18 @@ pub fn no_border(r: f32) -> Border {
     border(Color::TRANSPARENT, 0.0, r)
 }
 
+/// The software renderer (tiny-skia) draws a quad's shadow without the
+/// damage clip, so every small repaint (a blinking text cursor) paints the
+/// whole shadow again over the card: dialogs go darker and darker (HAZARDS).
+/// No shadows there.
+fn shadows() -> bool {
+    crate::renderer::at_launch() != crate::renderer::Renderer::Software
+}
+
 pub fn shadow_lg() -> Shadow {
+    if !shadows() {
+        return Shadow::default();
+    }
     Shadow {
         color: a(BLACK, if is_dark() { 0.5 } else { 0.12 }),
         offset: Vector::new(0.0, 8.0),
@@ -366,6 +377,9 @@ pub fn shadow_lg() -> Shadow {
 }
 
 pub fn shadow_sm() -> Shadow {
+    if !shadows() {
+        return Shadow::default();
+    }
     Shadow {
         color: a(BLACK, 0.12),
         offset: Vector::new(0.0, 1.0),

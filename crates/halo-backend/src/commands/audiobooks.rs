@@ -405,7 +405,7 @@ pub struct Book {
     pub last_listened_at: Option<String>,
     /// The file to continue in (`None`: never started).
     pub resume_track_id: Option<i64>,
-    /// Book tags (`scanner::book_tags`), each the value on most of its files.
+    /// Book tags (`halo_tags::book`), each the value on most of its files.
     pub narrator: Option<String>,
     pub series: Option<String>,
     pub series_part: Option<String>,

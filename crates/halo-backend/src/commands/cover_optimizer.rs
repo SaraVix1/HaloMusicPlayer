@@ -8,7 +8,7 @@
 //! (`tracks.cover_bytes` over 500 KB, or not known yet): files with small
 //! covers are never opened. A replaced cover is backed up for 30 days (`cover_backups`,
 //! files in `<cache>/cover-backups/`) so "Restore original covers" can put it
-//! back exactly (same picture types and positions, via `tag_editor`'s cover
+//! back exactly (same picture types and positions, via `halo_tags`'s cover
 //! writer). The job waits while a scan or tag-editor save runs
 //! (`crate::busy`), skips the playing song, and pauses between songs.
 
@@ -19,7 +19,7 @@ use std::time::Duration;
 use lofty::picture::{MimeType, Picture, PictureType};
 use rusqlite::{params, Connection, OptionalExtension};
 
-use super::tag_editor::{read_cover, write_fields, Field, Value};
+use halo_tags::{read_cover, write as write_fields, Field, Value};
 use crate::backend::{Backend, BackendEvent};
 
 /// Covers over this are shrunk.
