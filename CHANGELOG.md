@@ -8,6 +8,9 @@ A section describes the version as it ships, compared with the previous regular 
 
 ## 0.1.9
 
+### Changed
+- Shrinking oversized covers works more lazily in the background: it starts five minutes after launch, pauses between songs, and only opens songs whose cover the library scan found to be over 500 KB.
+
 ## 0.1.8
 
 ### New
