@@ -332,7 +332,7 @@ pub fn view(app: &Halo) -> Element<'_, Message> {
             ]
             .wrap(),
         );
-        return common::scroll_page(app.route().scroll_key(), container(col).padding(24));
+        return common::scroll_page(app.route().scroll_key(), &app.pages.scroll, container(col).padding(24));
     }
     let current = app.player.current_track.as_ref().map(|t| t.track_id);
     let playing = app.is_playing();
@@ -440,5 +440,5 @@ pub fn view(app: &Halo) -> Element<'_, Message> {
             ..Default::default()
         });
     col = col.push(list);
-    common::scroll_page(app.route().scroll_key(), container(col).padding(24))
+    common::scroll_page(app.route().scroll_key(), &app.pages.scroll, container(col).padding(24))
 }

@@ -9,6 +9,7 @@ A section describes the version as it ships, compared with the previous regular 
 ## 0.1.9
 
 ### Fixed
+- Smoother scrolling in long lists, most of all with the software renderer: rows are rebuilt only when the rows on screen change, and a square (or maximised) window no longer paints its background three times per frame.
 - With the Software renderer, dialogs (Edit tags…) no longer turn darker and darker while you type: shadows are not drawn there.
 
 ### Changed

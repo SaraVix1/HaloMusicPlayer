@@ -249,7 +249,7 @@ pub fn view(app: &Halo) -> Element<'_, Message> {
             },
             None => {
                 let roots: Vec<&FolderNode> = st.roots.iter().collect();
-                common::scroll_page(app.route().scroll_key(), container(cards(roots)).padding(Padding::from([16.0, 24.0])))
+                common::scroll_page(app.route().scroll_key(), &app.pages.scroll, container(cards(roots)).padding(Padding::from([16.0, 24.0])))
             }
         }
     };
@@ -317,7 +317,7 @@ fn folder_page<'a>(app: &'a Halo, chain: Vec<&'a FolderNode>) -> Element<'a, Mes
                 tracks::rows(songs, Variant::Songs, current)
             });
         }
-        common::scroll_page(app.route().scroll_key(), col)
+        common::scroll_page(app.route().scroll_key(), &app.pages.scroll, col)
     };
     let _ = k;
     column![container(header).padding(Padding::from([16.0, 24.0]).bottom(12.0)), container(body).padding(Padding::from([0.0, 24.0]))]

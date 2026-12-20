@@ -276,11 +276,12 @@ pub fn view(app: &Halo, tab: SettingsTab) -> Element<'_, Message> {
     body = body.push(section);
     let content = common::scroll_page(
         format!("settings:{tab:?}"),
+        &app.pages.scroll,
         container(container(body).max_width(672)).padding(24),
     );
 
     row![
-        container(common::scroll_page("settings:nav".into(), nav)).width(192),
+        container(common::scroll_page("settings:nav".into(), &app.pages.scroll, nav)).width(192),
         vline(),
         container(content).width(Length::Fill).height(Length::Fill),
     ]

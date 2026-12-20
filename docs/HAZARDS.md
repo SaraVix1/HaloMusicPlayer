@@ -365,6 +365,16 @@ Saves multiply by the same scale and clamp again; a window dropped outside the w
 
 ---
 
+## iced: every message rebuilds the whole UI — scroll events go through `scroll_gate`
+
+**Symptom.** Scrolling a long list lags, worst with the software renderer (Settings → Appearance → Renderer → Software, `ICED_BACKEND=tiny-skia`) on a large window.
+
+**Cause.** iced 0.14 rebuilds every window's `view` after any message, and `scrollable::on_scroll` sends one per wheel event (two per wheel click under X11). Remembering the scroll position that way rebuilt every row each event. Separately, tiny-skia repaints every quad that touches the scrolled area each frame, anti-aliased and through a clip mask when the quad is bigger than that area: a full-page background quad costs about half a frame at 2560×1440.
+
+**Fix.** [pages/common.rs](../crates/halo-app/src/pages/common.rs): `ScrollMemory` stores each list's offset in a shared map from inside the `on_scroll` closure (no rebuild), and [widgets/scroll_gate.rs](../crates/halo-app/src/widgets/scroll_gate.rs) drops the `Scrolled` message unless the rows to show change. `vlist` / `vgrid` show rows in blocks (8 rows / 4 grid rows) so that happens once a block, not once a wheel step (60 px steps against 56 px rows defeat a per-row check); `scroll_page` never forwards it. New scrollables: use these, not a bare `on_scroll` that sends a message. In [app.rs](../crates/halo-app/src/app.rs) a square window paints no page / shell background: the window clear (`main.rs` style) already is the theme background. A rounded window can't skip it (transparent clear). Measured in the headless KWin sandbox, 20k songs, 150 wheel clicks: rebuilds 300 → 55; frames drawn at 2560×1440 square ≈ 40 → ≈ 115; rounded ≈ 55 (the masked page fill remains).
+
+---
+
 ## Software renderer: a quad's shadow ignores the damage clip, so dialogs get darker
 
 **Symptom.** With the Software renderer, a dialog (Edit tags…, any with a text field) turns dark and dim, a little more each time something inside it repaints (the text cursor blinks, a button is hovered); the dark area also reaches past the card.
@@ -421,7 +431,7 @@ Saves multiply by the same scale and clamp again; a window dropped outside the w
 
 **Cause.** iced can't clip children to a rounded rectangle, and a transparent wgpu surface can leave a Windows window blank (same reason as the mini player). A rounded window must also be created transparent, so the choice (`ui.window.corners`) is read from the DB at the start of `main` (`chrome::apply_saved`) and only applies from the next launch.
 
-**Fix.** [crates/halo-app/src/chrome.rs](../crates/halo-app/src/chrome.rs): on Linux / macOS the window is `transparent`, the daemon style drops the theme background, the outer shell container is `theme::clear`, and only the two bars that touch the corners (title bar, now-playing bar) draw rounded corners (`Halo::corner_radius`, 12 px). It is 0 while maximised (`window::is_maximized` after every `Resized`) and in full-screen now playing. On Windows the window stays opaque and DWM rounds it (`platform::set_corner_rounding`, `DWMWA_WINDOW_CORNER_PREFERENCE`; Windows 11 only). Known: dialog scrims dim the transparent corners a little. The Windows and macOS paths are untested (no hardware).
+**Fix.** [crates/halo-app/src/chrome.rs](../crates/halo-app/src/chrome.rs): on Linux / macOS the window is `transparent`, the daemon style drops the theme background, the outer shell container is `theme::clear` (and the page container paints the background itself; a square window leaves both to the window clear), and only the two bars that touch the corners (title bar, now-playing bar) draw rounded corners (`Halo::corner_radius`, 12 px). It is 0 while maximised (`window::is_maximized` after every `Resized`) and in full-screen now playing. On Windows the window stays opaque and DWM rounds it (`platform::set_corner_rounding`, `DWMWA_WINDOW_CORNER_PREFERENCE`; Windows 11 only). Known: dialog scrims dim the transparent corners a little. The Windows and macOS paths are untested (no hardware).
 
 ---
 
