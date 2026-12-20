@@ -273,7 +273,7 @@ impl Halo {
 
     /// The saved photo of a composer, if any.
     pub fn composer_image(&self, name: &str) -> Option<&str> {
-        self.composer_images.get(&commands::tag_editor::name_key(name)).and_then(|p| p.as_deref())
+        self.composer_images.get(&commands::musicbrainz::name_key(name)).and_then(|p| p.as_deref())
     }
 
     /// Fetch photos for these composers in the background (skips known ones
@@ -281,7 +281,7 @@ impl Halo {
     pub fn want_composer_images(&self, names: Vec<String>) -> Task<Message> {
         let missing: Vec<String> = names
             .into_iter()
-            .filter(|n| !self.composer_images.contains_key(&commands::tag_editor::name_key(n)))
+            .filter(|n| !self.composer_images.contains_key(&commands::musicbrainz::name_key(n)))
             .collect();
         if missing.is_empty() {
             return Task::none();
@@ -571,7 +571,7 @@ impl Halo {
                 _ => Task::none(),
             },
             BackendEvent::ComposerImage { name, path } => {
-                self.composer_images.insert(commands::tag_editor::name_key(&name), path);
+                self.composer_images.insert(commands::musicbrainz::name_key(&name), path);
                 Task::none()
             }
             BackendEvent::RatingChanged { track_id, rating } => {

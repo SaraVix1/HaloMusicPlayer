@@ -8,6 +8,7 @@ license.workspace = true
 
 [dependencies]
 halo-core = { path = "../halo-core" }
+halo-tags = { path = "../halo-tags" }
 rusqlite = { version = "0.32", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

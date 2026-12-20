@@ -649,6 +649,12 @@ pub fn book_view<'a>(app: &'a Halo, key: &'a str) -> Element<'a, Message> {
                 .on_press(am(AMsg::Unplayed(book.key.clone()))),
         );
     }
+    buttons = buttons.push(
+        button(label(Icon::Pencil, "Edit tags"))
+            .padding(Padding::from([8.0, 16.0]))
+            .style(theme::btn_outline)
+            .on_press(Message::TagEditor(crate::components::tag_editor::Msg::OpenBook(book.key.clone()))),
+    );
     meta = meta.push(Space::new().height(12)).push(buttons);
     let head = row![book_cover(book, 168.0, theme::R_LG), meta.width(Length::Fill).height(168)]
         .spacing(24)

@@ -28,7 +28,6 @@ pub fn view(app: &Halo) -> Element<'_, Message> {
         // Library(None) opens the last visited tab.
         (Icon::Library, "Library", Some((Section::Library, Route::Library(None)))),
         (Icon::ListMusic, "Playlists", Some((Section::Playlists, Route::Playlists))),
-        (Icon::Pencil, "Tag editor", Some((Section::TagEditor, Route::TagEditor))),
         (Icon::Search, "Search (Ctrl+K)", None),
     ];
     if app.pages.audiobooks.enabled() {

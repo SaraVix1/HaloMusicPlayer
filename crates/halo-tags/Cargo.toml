@@ -1,0 +1,11 @@
+[package]
+name = "halo-tags"
+description = "Read and write music and audiobook tags (lofty): shared by Halo and Halo Tagsmith"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+lofty = "0.21"
+serde = { version = "1", features = ["derive"] }

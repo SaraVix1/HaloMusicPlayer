@@ -1,5 +1,4 @@
 pub mod art;
-pub mod book_tags;
 pub mod metadata;
 pub mod reconcile;
 pub mod suggestions;

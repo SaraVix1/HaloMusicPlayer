@@ -8,6 +8,9 @@ A section describes the version as it ships, compared with the previous regular 
 
 ## 0.1.9
 
+### Changed
+- **Edit tags…** is now a small dialog for one song, one album or one book (right-click a song or album, the song info view, or a book's page): title, artist, album, album artist, year, track #, genre, composer and the cover; an album also lists each song's number and title, and books show their book fields. Changes go into the files and the library, and the last save can be undone. The Tag editor page and its bulk tools (browse by field, merge, find & replace, file names) are gone.
+
 ## 0.1.8
 
 ### New

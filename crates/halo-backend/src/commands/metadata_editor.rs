@@ -1,6 +1,6 @@
 //! Cover-art helpers for the tag editor: extract a song's embedded cover,
 //! load one from a URL, search MusicBrainz / Cover Art Archive, and crop +
-//! resize + compress (`process_art`). Writing tags lives in `tag_editor`.
+//! resize + compress (`process_art`). Writing tags lives in `halo_tags` (via `tag_editor`).
 
 use lofty::file::TaggedFileExt;
 use lofty::picture::{MimeType, Picture, PictureType};

@@ -228,7 +228,7 @@ mod tests {
             };
             write_all(&path, &b);
             let got = read_back(&path);
-            let names: Vec<String> = crate::scanner::split_multi(&got.narrator, ";");
+            let names: Vec<String> = got.narrator.iter().flat_map(|n| n.split(';')).map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
             assert_eq!(names, b.narrator, "{ext}");
             assert_eq!((got.series.as_deref(), got.series_part.as_deref()), (Some("The Wheel of Time"), Some("2")), "{ext}");
             assert_eq!(got.description, b.description, "{ext}");

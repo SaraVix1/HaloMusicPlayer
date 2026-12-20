@@ -14,7 +14,7 @@
         # `## 0.1.8` becomes the released text
 
 The version lives once in the root Cargo.toml (`[workspace.package]`); the
-workspace crates (`halo`, `halo-backend`) inherit it, and their entries in
+workspace crates (`halo`, `halo-backend`, `halo-tags`) inherit it, and their entries in
 Cargo.lock are updated to match. CHANGELOG.md gets an empty `## <version>`
 heading on top for the new version's notes, unless it has one. Edits are plain
 text replacements so each file keeps its formatting. Prints the new version on
@@ -150,7 +150,7 @@ def main() -> None:
 
     lock = ROOT / "Cargo.lock"
     text = lock.read_text(encoding="utf-8")
-    for name in ("halo", "halo-backend"):
+    for name in ("halo", "halo-backend", "halo-tags"):
         pat = re.compile(r'(\[\[package\]\]\r?\nname = "' + re.escape(name) + r'"\r?\nversion = ")[^"]+(")')
         if not pat.search(text):
             sys.exit(f"{name} not found in Cargo.lock")
