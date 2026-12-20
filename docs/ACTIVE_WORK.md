@@ -30,7 +30,7 @@ The one place for what's planned, in flight and next. Keep entries short; when a
 ### 9. Small UI tweaks
 - To be added here as they come up while using the UI.
 - **Done (6 Dec):** main window options — Settings → Appearance → Window: square / rounded corners (next launch), button style (Automatic / Windows / macOS / Round / Soft / Coloured / Minimal), button side (Automatic = right, left on macOS; back / forward go opposite).
-- **Software renderer repaint glitch** (found 29 Nov): with Settings → Appearance → Renderer = Software, overlays with a text field (Ctrl+K search, tag editor dialogs) leave black / faded areas after typing — seen under the headless KWin test session; the GPU renderer is fine. Check on a real desktop; likely iced tiny-skia damage tracking with stacked layers + shadows.
+- **Software renderer repaint glitch** (found 29 Nov, fixed 20 Dec): overlays with a text field (Ctrl+K search, Edit tags…) went dark after typing. Cause: iced tiny-skia draws shadows without the damage clip; Halo now draws no shadows in Software mode (HAZARDS). Left: GPU mode that falls back to software still has them.
 
 ---
 

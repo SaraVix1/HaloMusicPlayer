@@ -365,6 +365,16 @@ Saves multiply by the same scale and clamp again; a window dropped outside the w
 
 ---
 
+## Software renderer: a quad's shadow ignores the damage clip, so dialogs get darker
+
+**Symptom.** With the Software renderer, a dialog (Edit tags…, any with a text field) turns dark and dim, a little more each time something inside it repaints (the text cursor blinks, a button is hovered); the dark area also reaches past the card.
+
+**Cause.** `iced_tiny_skia` repaints only damaged rectangles, but draws a quad's shadow with `draw_pixmap(…, None)`, no clip: every small repaint paints the card's shadow (50 % black, full strength under the card) over the whole shadow area again, and the card itself is only redrawn inside the damage rectangle.
+
+**Fix.** [theme.rs](../crates/halo-app/src/theme.rs) `shadow_lg` / `shadow_sm` return no shadow when the launch renderer is Software (`renderer::at_launch`). Any new `Shadow` must come from them. Known gap: GPU mode that falls back to software for lack of a GPU still reports GPU, so it keeps the shadows (and the bug). Upstream: fix the clip in `engine.rs` `draw_quad`.
+
+---
+
 ## Windows: "VCRUNTIME140.dll was not found"
 
 **Symptom.** On a Windows PC without the Visual C++ Redistributable, `halo.exe` doesn't start: *The code execution cannot proceed because VCRUNTIME140.dll was not found* (v0.1.4 shipped like this).
