@@ -259,7 +259,7 @@ impl Halo {
                 open.map(Message::WindowOpened),
                 iced::system::theme().map(Message::SystemTheme),
                 bg(&backend, |b| commands::composer_images::all(b.db()).unwrap_or_default(), Message::ComposerImages),
-                // The cover optimiser starts itself a minute later, slowly.
+                // The cover optimiser starts itself five minutes later, slowly.
                 fire(&backend, |b| {
                     commands::cover_optimizer::start(&b);
                     Ok(())

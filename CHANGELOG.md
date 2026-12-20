@@ -11,6 +11,9 @@ A section describes the version as it ships, compared with the previous regular 
 ### Fixed
 - Smoother scrolling in long lists, most of all with the software renderer: rows are rebuilt only when the rows on screen change, and a square (or maximised) window no longer paints its background three times per frame.
 
+### Changed
+- Shrinking oversized covers works more lazily in the background: it starts five minutes after launch, pauses between songs, and only opens songs whose cover the library scan found to be over 500 KB.
+
 ## 0.1.8
 
 ### New
