@@ -6,6 +6,8 @@ Add a line under the top heading (the version `dev` carries) with every change a
 
 A section describes the version as it ships, compared with the previous regular release, not the steps on the way. Previews show the section as it stands, so when a later pull request reworks something an earlier one added, **edit that bullet instead of adding another**. Something added and then removed before the release isn't mentioned at all.
 
+## 0.1.10
+
 ## 0.1.9
 
 ### Fixed

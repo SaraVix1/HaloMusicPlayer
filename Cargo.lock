@@ -2045,7 +2045,7 @@ dependencies = [
 
 [[package]]
 name = "halo"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "dbus",
  "gtk",
@@ -2070,7 +2070,7 @@ dependencies = [
 
 [[package]]
 name = "halo-backend"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "cpal",
  "dirs",
@@ -2110,7 +2110,7 @@ dependencies = [
 
 [[package]]
 name = "halo-tags"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "lofty",
  "serde",
