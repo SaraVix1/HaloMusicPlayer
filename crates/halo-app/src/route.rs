@@ -102,8 +102,6 @@ pub enum Route {
     MostPlayed,
     /// `/settings?tab=` (`None` = last visited tab)
     Settings(Option<SettingsTab>),
-    /// Bulk tag editor.
-    TagEditor,
     /// All audiobooks.
     Audiobooks,
     /// One audiobook: details, the player while it plays, and its chapters (its key).
@@ -174,7 +172,6 @@ impl Route {
                 Section::Playlists
             }
             Route::Settings(_) => Section::Settings,
-            Route::TagEditor => Section::TagEditor,
             Route::Audiobooks | Route::Audiobook(_) => Section::Audiobooks,
         }
     }
@@ -201,7 +198,6 @@ pub enum Section {
     Home,
     Library,
     Playlists,
-    TagEditor,
     Audiobooks,
     Settings,
 }

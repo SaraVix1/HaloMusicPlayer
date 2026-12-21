@@ -4,9 +4,11 @@
 //! touched.
 //!
 //! Each song is checked once (`tracks.cover_state`; new songs start
-//! unchecked). A replaced cover is backed up for 30 days (`cover_backups`,
+//! unchecked), and only if the scanner marked its cover as too big
+//! (`tracks.cover_bytes` over 500 KB, or not known yet): files with small
+//! covers are never opened. A replaced cover is backed up for 30 days (`cover_backups`,
 //! files in `<cache>/cover-backups/`) so "Restore original covers" can put it
-//! back exactly (same picture types and positions, via `tag_editor`'s cover
+//! back exactly (same picture types and positions, via `halo_tags`'s cover
 //! writer). The job waits while a scan or tag-editor save runs
 //! (`crate::busy`), skips the playing song, and pauses between songs.
 
@@ -17,11 +19,12 @@ use std::time::Duration;
 use lofty::picture::{MimeType, Picture, PictureType};
 use rusqlite::{params, Connection, OptionalExtension};
 
-use super::tag_editor::{read_cover, write_fields, Field, Value};
+use halo_tags::{read_cover, write as write_fields, Field, Value};
 use crate::backend::{Backend, BackendEvent};
 
 /// Covers over this are shrunk.
 pub const LIMIT: usize = 500 * 1024;
+const _: () = assert!(LIMIT == 512000, "update OVERSIZED with LIMIT");
 /// … to at most this many pixels per side.
 pub const MAX_SIDE: u32 = 750;
 /// Settings → Library → "Shrink oversized covers" (on unless "false").
@@ -30,9 +33,10 @@ pub const PREF: &str = "covers.shrink";
 const KEEP_SECS: i64 = 30 * 24 * 3600;
 /// A failed song is tried again after this long.
 const RETRY_SECS: i64 = 7 * 24 * 3600;
-/// Pause between songs, and before the first one after launch.
-const BETWEEN: Duration = Duration::from_millis(1500);
-const START_DELAY: Duration = Duration::from_secs(60);
+/// Pause between songs, and before the first one after launch: a slow,
+/// lazy job that leaves the machine to the app.
+const BETWEEN: Duration = Duration::from_secs(5);
+const START_DELAY: Duration = Duration::from_secs(5 * 60);
 
 const DONE: i64 = 1;
 const FAILED: i64 = 2;
@@ -122,7 +126,7 @@ fn process(conn_db: &Mutex<Connection>, d: &Dirs, track_id: i64) -> Result<Outco
         // album-art cache), shrink the big ones, write them in place.
         let mut old = Vec::new();
         let mut new = Vec::new();
-        let (mut before, mut after) = (0usize, 0usize);
+        let (mut before, mut after, mut biggest) = (0usize, 0usize, 0usize);
         for p in &pics {
             let kind = p.pic_type().as_u8();
             let backup = crate::scanner::art::cache_picture(p, &d.backups)?;
@@ -131,7 +135,9 @@ fn process(conn_db: &Mutex<Connection>, d: &Dirs, track_id: i64) -> Result<Outco
                 Some(small) => crate::scanner::art::cache_picture(&jpeg_picture(small, p.pic_type()), &d.art)?,
                 None => crate::scanner::art::cache_picture(p, &d.art)?,
             };
-            after += file_size(&written);
+            let n = file_size(&written);
+            after += n;
+            biggest = biggest.max(n);
             old.push((backup, kind));
             new.push((written, kind));
         }
@@ -161,8 +167,11 @@ fn process(conn_db: &Mutex<Connection>, d: &Dirs, track_id: i64) -> Result<Outco
             ],
         )
         .map_err(|e| e.to_string())?;
-        conn.execute("UPDATE tracks SET album_art_path = ?2 WHERE id = ?1", params![track_id, new_art])
-            .map_err(|e| e.to_string())?;
+        conn.execute(
+            "UPDATE tracks SET album_art_path = ?2, cover_bytes = ?3 WHERE id = ?1",
+            params![track_id, new_art, biggest as i64],
+        )
+        .map_err(|e| e.to_string())?;
         return Ok(Outcome::Shrunk(before, after));
     }
 
@@ -189,12 +198,20 @@ fn mark(conn: &Connection, track_id: i64, state: i64) {
     );
 }
 
-/// The next song to check: never checked, or failed a week ago; not `skip`.
+/// Songs the job still has to look at (`cover_state` NULL) whose cover the
+/// scanner found too big, or couldn't size.
+const OVERSIZED: &str = "(cover_bytes IS NULL OR cover_bytes > 512000)";
+
+/// The next song to check: marked oversized and never checked, or failed a
+/// week ago; not `skip`.
 fn next_track(conn: &Connection, skip: Option<i64>) -> Option<i64> {
     conn.query_row(
-        "SELECT id FROM tracks
-         WHERE (cover_state IS NULL OR (cover_state = ?1 AND cover_checked_at < ?2)) AND id != ?3
-         ORDER BY id LIMIT 1",
+        &format!(
+            "SELECT id FROM tracks
+             WHERE (cover_state IS NULL OR (cover_state = ?1 AND cover_checked_at < ?2)) AND id != ?3
+               AND {OVERSIZED}
+             ORDER BY id LIMIT 1"
+        ),
         params![FAILED, now() - RETRY_SECS, skip.unwrap_or(-1)],
         |r| r.get(0),
     )
@@ -284,7 +301,7 @@ pub struct Status {
 pub fn status(db: &Mutex<Connection>) -> Result<Status, String> {
     let conn = db.lock().map_err(|e| e.to_string())?;
     let pending = conn
-        .query_row("SELECT COUNT(*) FROM tracks WHERE cover_state IS NULL", [], |r| r.get(0))
+        .query_row(&format!("SELECT COUNT(*) FROM tracks WHERE cover_state IS NULL AND {OVERSIZED}"), [], |r| r.get(0))
         .map_err(|e| e.to_string())?;
     let (shrunk, saved, restorable) = conn
         .query_row(
@@ -373,9 +390,9 @@ pub fn enabled(db: &Mutex<Connection>) -> bool {
         != Some("false")
 }
 
-/// Start the job (once per run). It sleeps a minute first, then checks one
-/// song at a time with a pause between, waiting while the library is busy or
-/// the setting is off.
+/// Start the job (once per run). It sleeps five minutes first, then checks
+/// one oversized song at a time with a pause between, waiting while the
+/// library is busy or the setting is off.
 pub fn start(app: &Backend) {
     static STARTED: OnceLock<()> = OnceLock::new();
     if STARTED.set(()).is_err() {
@@ -572,6 +589,28 @@ mod tests {
         assert!(folder_art.exists()); // the cache sweep removes it later, once unused
         assert_eq!(process(&db, &d, 1).unwrap(), Outcome::Fine);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Only songs the scanner marked as oversized (or couldn't size) are
+    /// opened; small covers count neither as work nor as pending.
+    #[test]
+    fn only_marked_covers_are_checked() {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::db::migrations::run(&conn).unwrap();
+        conn.execute_batch(
+            "INSERT INTO tracks (id, file_path, cover_bytes) VALUES
+                 (1, '/a', 0), (2, '/b', 400000), (3, '/c', 600000), (4, '/d', NULL), (5, '/e', 512000);",
+        )
+        .unwrap();
+        assert_eq!(next_track(&conn, None), Some(3));
+        mark(&conn, 3, DONE);
+        assert_eq!(next_track(&conn, None), Some(4));
+        mark(&conn, 4, DONE);
+        assert_eq!(next_track(&conn, None), None);
+        let db = Mutex::new(conn);
+        assert_eq!(status(&db).unwrap().pending, 0);
+        db.lock().unwrap().execute("UPDATE tracks SET cover_state = NULL WHERE id = 3", []).unwrap();
+        assert_eq!(status(&db).unwrap().pending, 1);
     }
 
     #[test]

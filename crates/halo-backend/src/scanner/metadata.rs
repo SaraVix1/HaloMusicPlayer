@@ -20,8 +20,11 @@ pub struct TrackMetadata {
     pub composers: Vec<String>,
     pub genres: Vec<String>,
     pub album_art: Option<Picture>,
+    /// Size of the biggest picture in the tag (0 = none): marks oversized
+    /// covers for the cover optimiser (`tracks.cover_bytes`).
+    pub cover_bytes: Option<i64>,
     pub lyrics: Option<String>,
-    /// Audiobook fields (`book_tags`); narrators joined with "; ".
+    /// Audiobook fields (`halo_tags::book`); narrators joined with "; ".
     pub narrator: Option<String>,
     pub series: Option<String>,
     pub series_part: Option<String>,
@@ -51,6 +54,8 @@ pub fn extract(path: &Path) -> Result<TrackMetadata, String> {
         .primary_tag()
         .or_else(|| tagged_file.first_tag());
 
+    // No tag at all: no pictures either.
+    meta.cover_bytes = Some(0);
     if let Some(tag) = tag {
         meta.title = tag.title().map(|s| s.to_string());
         meta.album_name = tag.album().map(|s| s.to_string());
@@ -84,10 +89,11 @@ pub fn extract(path: &Path) -> Result<TrackMetadata, String> {
         if let Some(picture) = tag.pictures().first() {
             meta.album_art = Some(picture.clone());
         }
+        meta.cover_bytes = Some(tag.pictures().iter().map(|p| p.data().len() as i64).max().unwrap_or(0));
 
         meta.lyrics = tag.get_string(&ItemKey::Lyrics).map(|s| s.to_string());
 
-        let book = super::book_tags::read(tag, path);
+        let book = halo_tags::book::read(tag, path);
         meta.narrator = Some(book.narrator.join("; ")).filter(|s| !s.is_empty());
         meta.series = book.series;
         meta.series_part = book.series_part;

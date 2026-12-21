@@ -259,7 +259,7 @@ impl Halo {
                 open.map(Message::WindowOpened),
                 iced::system::theme().map(Message::SystemTheme),
                 bg(&backend, |b| commands::composer_images::all(b.db()).unwrap_or_default(), Message::ComposerImages),
-                // The cover optimiser starts itself a minute later, slowly.
+                // The cover optimiser starts itself five minutes later, slowly.
                 fire(&backend, |b| {
                     commands::cover_optimizer::start(&b);
                     Ok(())
@@ -273,7 +273,7 @@ impl Halo {
 
     /// The saved photo of a composer, if any.
     pub fn composer_image(&self, name: &str) -> Option<&str> {
-        self.composer_images.get(&commands::tag_editor::name_key(name)).and_then(|p| p.as_deref())
+        self.composer_images.get(&commands::musicbrainz::name_key(name)).and_then(|p| p.as_deref())
     }
 
     /// Fetch photos for these composers in the background (skips known ones
@@ -281,7 +281,7 @@ impl Halo {
     pub fn want_composer_images(&self, names: Vec<String>) -> Task<Message> {
         let missing: Vec<String> = names
             .into_iter()
-            .filter(|n| !self.composer_images.contains_key(&commands::tag_editor::name_key(n)))
+            .filter(|n| !self.composer_images.contains_key(&commands::musicbrainz::name_key(n)))
             .collect();
         if missing.is_empty() {
             return Task::none();
@@ -571,7 +571,7 @@ impl Halo {
                 _ => Task::none(),
             },
             BackendEvent::ComposerImage { name, path } => {
-                self.composer_images.insert(commands::tag_editor::name_key(&name), path);
+                self.composer_images.insert(commands::musicbrainz::name_key(&name), path);
                 Task::none()
             }
             BackendEvent::RatingChanged { track_id, rating } => {
@@ -815,10 +815,16 @@ impl Halo {
             }
             return layers.push(context_menu::probe()).push(resize_handles(main_id)).into();
         }
+        // A square window is cleared with the theme background every frame
+        // (`main.rs` style), so the page and shell need no background of
+        // their own: in software rendering each full-size fill costs a few ms
+        // per frame (scrolling). A rounded window is cleared transparent, so
+        // the page paints its own.
+        let rounded = self.corner_radius() > 0.0;
         let page = container(pages::view(self))
             .width(Length::Fill)
             .height(Length::Fill)
-            .style(theme::page);
+            .style(if rounded { theme::page } else { theme::clear });
         // The side panel slides in over the page at its right edge, or,
         // pinned, sits beside it.
         let page: Element<'_, Message> = match side_panel::floating(self) {
@@ -834,8 +840,7 @@ impl Halo {
             .width(Length::Fill)
             .height(Length::Fill);
 
-        let shell_style = if self.corner_radius() > 0.0 { theme::clear } else { theme::page };
-        let mut layers = stack![container(shell).style(shell_style)]
+        let mut layers = stack![container(shell).style(theme::clear)]
             .width(Length::Fill)
             .height(Length::Fill);
         if let Some(overlay) = pages::overlay(self) {

@@ -89,7 +89,7 @@ pub enum Msg {
     ShowInfo(i64),
     InfoLoaded(Result<Box<halo_backend::commands::tag_editor::SongInfo>, String>),
     /// "Edit tags" in the info view: the tag editor on that song (id, album).
-    InfoEditTags(i64, Option<String>),
+    InfoEditTags(i64),
     CopyText(String),
     ComposerImage(composer_image::Msg),
 
@@ -195,9 +195,9 @@ pub fn update(app: &mut Halo, msg: Msg) -> Task<Message> {
             }
             Task::none()
         }
-        Msg::InfoEditTags(id, album) => {
+        Msg::InfoEditTags(id) => {
             app.pages.dialog = None;
-            crate::components::tag_editor::open_song(app, id, album)
+            crate::components::tag_editor::open_song(app, id)
         }
         Msg::CopyText(s) => iced::clipboard::write(s),
         Msg::ComposerImage(m) => composer_image::update(app, m),
@@ -300,7 +300,6 @@ pub fn on_enter(app: &mut Halo) -> Task<Message> {
         Route::Playlist(id) => playlist_detail::load(app, *id),
         Route::SmartPlaylist(id) => smart_playlist::load(app, *id),
         Route::Settings(tab) => settings::on_enter(app, tab.unwrap_or_default()),
-        Route::TagEditor => crate::components::tag_editor::on_enter(app),
         Route::Audiobooks | Route::Audiobook(_) => audiobooks::on_enter(app),
     };
     Task::batch([load, restore])
@@ -432,10 +431,7 @@ pub fn overlay(app: &Halo) -> Option<Element<'_, Message>> {
     if let Some(st) = app.pages.composer_image.as_ref() {
         return Some(composer_image::view(app, st));
     }
-    dialogs::view(app).or_else(|| match app.route() {
-        Route::TagEditor => crate::components::tag_editor::view::overlay(app),
-        _ => None,
-    })
+    crate::components::tag_editor::view::overlay(app).or_else(|| dialogs::view(app))
 }
 
 pub fn view(app: &Halo) -> Element<'_, Message> {
@@ -460,7 +456,6 @@ pub fn view(app: &Halo) -> Element<'_, Message> {
         Route::Playlist(_) => playlist_detail::view(app),
         Route::SmartPlaylist(_) => smart_playlist::view(app),
         Route::Settings(tab) => settings::view(app, tab.unwrap_or_default()),
-        Route::TagEditor => crate::components::tag_editor::view::page(app),
         Route::Audiobooks => audiobooks::books_view(app),
         Route::Audiobook(k) => audiobooks::book_view(app, k),
     }

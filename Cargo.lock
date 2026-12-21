@@ -2045,7 +2045,7 @@ dependencies = [
 
 [[package]]
 name = "halo"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "dbus",
  "gtk",
@@ -2070,12 +2070,13 @@ dependencies = [
 
 [[package]]
 name = "halo-backend"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "cpal",
  "dirs",
  "fastrand",
  "halo-core",
+ "halo-tags",
  "hex",
  "image",
  "libc",
@@ -2105,6 +2106,14 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 1.0.69",
+]
+
+[[package]]
+name = "halo-tags"
+version = "0.1.9"
+dependencies = [
+ "lofty",
+ "serde",
 ]
 
 [[package]]

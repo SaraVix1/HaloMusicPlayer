@@ -1,8 +1,7 @@
-//! Tag editor — cover art for one song, or for songs that are all from one
-//! album. The tools (choose an image, take the embedded one, load from a URL,
+//! Tag editor — cover art for the song or album being edited. The tools (choose an image, take the embedded one, load from a URL,
 //! search MusicBrainz / Cover Art Archive) each end in the crop view
-//! (`crop.rs`); the result is a pending new cover that "Preview changes"
-//! writes into the selected songs, with undo (`tag_editor::cover_changes`).
+//! (`crop.rs`); the result is a pending new cover that Save writes into the
+//! song / album's files, with undo (`tag_editor::cover_changes`).
 
 use halo_backend::commands::metadata_editor::{self as me, CoverSuggestion};
 use iced::widget::{button, center, column, container, image, row, stack, text, text_input, tooltip::Position};
@@ -26,7 +25,7 @@ pub enum Mode {
 
 #[derive(Default)]
 pub struct Cover {
-    /// The cropped / compressed new cover waiting for "Preview changes".
+    /// The cropped / compressed new cover waiting for Save.
     pub new_path: Option<String>,
     /// The selection it was made for (see `cover_scope`); a different
     /// selection drops it.
@@ -176,9 +175,9 @@ pub fn update(app: &mut Halo, m: Msg) -> Task<Message> {
             st.cover.suggestions_loading = true;
             // Prefer the album artist, fall back to the artist.
             let first = selection(st).first().map(|t| {
-                let artist = t.album_artists.first().or(t.artists.first()).cloned().unwrap_or_default();
+                let artist = t.tags.album_artists.first().or(t.tags.artists.first()).cloned().unwrap_or_default();
                 let artist = artist.split([',', ';', '&']).next().unwrap_or("").trim().to_string();
-                (artist, t.album.clone().unwrap_or_default())
+                (artist, t.tags.album.clone().unwrap_or_default())
             });
             let (artist, album) = first.unwrap_or_default();
             bg(&backend, move |_| me::search_cover_art(artist, album), |r| cm(Msg::Suggestions(r)))

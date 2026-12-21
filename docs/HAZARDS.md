@@ -116,7 +116,7 @@ The per-user **session** (`lastfm.session_key` / `lastfm.username` in `app_state
 
 **Cause.** `Tag::push` with the same `ItemKey` several times looks right in memory, but when lofty converts the generic tag to ID3v2 on save each item becomes the same text frame, and the last one wins.
 
-**Fix.** Write multi-value fields through `tag_editor::set_items`, which picks the format's own form: one NUL-separated value for ID3v2 / APE (lofty reads it back as separate values), repeated fields for Vorbis comments, one `"; "`-joined value elsewhere (the scanner splits it again). `write_read_and_undo_a_real_file` in `tag_editor.rs` covers it with a generated WAV.
+**Fix.** Write multi-value fields through `halo_tags::set_items`, which picks the format's own form: one NUL-separated value for ID3v2 / APE (lofty reads it back as separate values), repeated fields for Vorbis comments, one `"; "`-joined value elsewhere (the scanner splits it again). `write_read_and_undo_a_real_file` in `tag_editor.rs` covers it with a generated WAV.
 
 ---
 
@@ -126,17 +126,17 @@ The per-user **session** (`lastfm.session_key` / `lastfm.username` in `app_state
 
 **Cause.** lofty 0.21 panics on some inputs instead of returning an error (e.g. writing a FLAC whose last metadata block isn't PADDING indexes out of bounds), and `app::bg` treats a panicking background task as fatal.
 
-**Fix.** `tag_editor::read_file` / `write_fields` run lofty inside `guarded` (`catch_unwind`), so a panic becomes that file's error and the batch goes on (`a_lofty_panic_becomes_an_error`). The scanner doesn't do this yet. Also: BPM lives under `ItemKey::IntegerBpm` for ID3v2 (TBPM) and MP4 (tmpo) but `ItemKey::Bpm` for Vorbis / APE — `write_fields` picks by tag type.
+**Fix.** `halo_tags::read` / `write` / `read_cover` run lofty inside `guarded` (`catch_unwind`), so a panic becomes that file's error and the save goes on (`a_lofty_panic_becomes_an_error`). The scanner doesn't do this yet. Also: BPM lives under `ItemKey::IntegerBpm` for ID3v2 (TBPM) and MP4 (tmpo) but `ItemKey::Bpm` for Vorbis / APE — `write_fields` picks by tag type.
 
 ---
 
-## Tag editor renames: tags first, then the file; undo goes the other way
+## Undoing an old rename: tags first, then the file
 
-**Symptom.** After renaming files in the tag editor, lyrics go missing, or undo can't find the file.
+**Symptom.** Undoing a rename made by the old Tag editor page leaves the lyrics behind, or can't find the file. (The compact editor no longer renames; older `tag_edit_history` can still hold renames.)
 
-**Cause.** A rename is stored as a `Field::FileName` change (old / new full path) in `tag_edit_history`. Lyrics files are found by the song's name with `.lrc` (`lyrics.rs`), so they must move with it; and undo must start from the *new* path.
+**Cause.** A rename is stored as a `FileName` change (`HaloField::FileName`) (old / new full path) in `tag_edit_history`. Lyrics files are found by the song's name with `.lrc` (`lyrics.rs`), so they must move with it; and undo must start from the *new* path.
 
-**Fix.** `change_file` writes tag fields to the current path, then `rename_song` renames the song and its `.lrc` (if the target name is free), then `update_db` sets `tracks.file_path`. Undo takes the current path from the change's `new` value. `rename_plan` never overwrites: names that exist, empty names and two songs mapping to one name are skipped with a reason; a letter-case-only rename of the same file is allowed. Files stay in their folder (no "/" in rename patterns).
+**Fix.** `change_file` writes tag fields to the current path, then `rename_song` renames the song and its `.lrc` (if the target name is free), then `update_db` sets `tracks.file_path`. Undo takes the current path from the change's `new` value. History is stored by field name (`"Title"`, `"ArtPath"`, `"FileName"`…): `EditField` is `#[serde(untagged)]` over `halo_tags::Field` and `HaloField`, so those names must not change (`older_history_still_reads`).
 
 ---
 
@@ -146,7 +146,7 @@ The per-user **session** (`lastfm.session_key` / `lastfm.username` in `app_state
 
 **Cause.** Many downloaded files store the cover as picture type 6 ("media") or 0 ("other"), not 3 ("front cover"), and Halo's scanner simply shows the **first** picture. Adding a front cover next to the old picture leaves the old one first.
 
-**Fix.** `tag_editor::set_cover` replaces the cover slot (`cover_slots`: every front-cover picture, else the first picture) in place, so the new cover is first and other pictures (back cover…) keep their order. The old pictures are cached with their types (`Value::Pictures`) so undo restores them exactly; `Field::ArtPath` restores `tracks.album_art_path` alongside. Covers change only for one song or songs from one album (`cover_scope`). Note when checking MP3s by hand: ID3v2.4 frame sizes are syncsafe integers.
+**Fix.** `halo_tags::write` with `Field::Cover` (`set_cover`) replaces the cover slot (`cover_slots`: every front-cover picture, else the first picture) in place, so the new cover is first and other pictures (back cover…) keep their order. The old pictures are cached with their types (`Value::Pictures`) so undo restores them exactly; `Field::ArtPath` restores `tracks.album_art_path` alongside. Covers change only for one song or songs from one album (`cover_scope`). Note when checking MP3s by hand: ID3v2.4 frame sizes are syncsafe integers.
 
 ---
 
@@ -166,7 +166,7 @@ The per-user **session** (`lastfm.session_key` / `lastfm.username` in `app_state
 
 **Cause.** `cover_optimizer` (Settings → Library → "Shrink oversized covers", on by default) shrinks covers over 500 KB (`LIMIT`) inside the music files to ≤ 750 px JPEGs, one song at a time, starting a minute after launch.
 
-**Fix / rules.** It only touches covers over 500 KB; keeps each picture's type and position (`tag_editor::set_cover`); backs the originals up in `<cache>/cover-backups` + `cover_backups` for 30 days ("Restore original covers" puts them back byte for byte and marks the songs `cover_state = 3`, never shrunk again); waits while `busy::is_busy()` (scans and tag-editor saves hold a `busy::Guard` — new writers to music files should too); skips the playing song; registers its writes with `watcher::ignore_own_write` so they don't trigger rescans. Halo-only copies (folder images) are shrunk in the cache only. Unreferenced album-art cache files (not in tracks, tag-editor undo history or backups) older than a day are swept at start. `tracks.cover_state`: NULL unchecked, 1 done, 2 failed (retried after a week), 3 restored.
+**Fix / rules.** It only touches covers over 500 KB; keeps each picture's type and position (`halo_tags` cover writer); backs the originals up in `<cache>/cover-backups` + `cover_backups` for 30 days ("Restore original covers" puts them back byte for byte and marks the songs `cover_state = 3`, never shrunk again); waits while `busy::is_busy()` (scans and tag-editor saves hold a `busy::Guard` — new writers to music files should too); skips the playing song; registers its writes with `watcher::ignore_own_write` so they don't trigger rescans. Halo-only copies (folder images) are shrunk in the cache only. Unreferenced album-art cache files (not in tracks, tag-editor undo history or backups) older than a day are swept at start. `tracks.cover_state`: NULL unchecked, 1 done, 2 failed (retried after a week), 3 restored. The scanner records the biggest picture's size in `tracks.cover_bytes` (migration 023); the job only opens songs whose `cover_bytes` is over 500 KB or NULL (not known: scanned before 023, or no picture in the file but a cover from elsewhere), so new code that writes covers should keep it right (the optimiser sets it after shrinking; a rescan that finds a cover grown past the limit resets `cover_state`, unless it is 3). It starts 5 minutes after launch and pauses 5 s between songs.
 
 ---
 
@@ -176,7 +176,7 @@ The per-user **session** (`lastfm.session_key` / `lastfm.username` in `app_state
 
 **Cause.** MusicBrainz allows about one request per second per client and wants a User-Agent that names the app and a contact URL.
 
-**Fix.** Go through `tag_editor::lookup_artist` (or reuse `mb_rate_limit` + `user_agent` there for new calls, e.g. composer images): it spaces requests ≥ 1.1 s apart process-wide, sends `HaloMusicPlayer/<version> ( <repo URL> )`, and caches answers in `name_lookups` (migration 013) for 30 days, keyed by the folded name. Failures are not cached. `cargo test -p halo-backend -- --ignored musicbrainz_live` makes one real request.
+**Fix.** Call `commands::musicbrainz::mb_rate_limit()` before every request and send `musicbrainz::user_agent()` (composer images do): requests stay ≥ 1.1 s apart process-wide, with `HaloMusicPlayer/<version> ( <repo URL> )`. (The `name_lookups` table from migration 013 is no longer used: the name lookup left with the old Tag editor page.)
 
 ---
 
@@ -365,6 +365,26 @@ Saves multiply by the same scale and clamp again; a window dropped outside the w
 
 ---
 
+## iced: every message rebuilds the whole UI — scroll events go through `scroll_gate`
+
+**Symptom.** Scrolling a long list lags, worst with the software renderer (Settings → Appearance → Renderer → Software, `ICED_BACKEND=tiny-skia`) on a large window.
+
+**Cause.** iced 0.14 rebuilds every window's `view` after any message, and `scrollable::on_scroll` sends one per wheel event (two per wheel click under X11). Remembering the scroll position that way rebuilt every row each event. Separately, tiny-skia repaints every quad that touches the scrolled area each frame, anti-aliased and through a clip mask when the quad is bigger than that area: a full-page background quad costs about half a frame at 2560×1440.
+
+**Fix.** [pages/common.rs](../crates/halo-app/src/pages/common.rs): `ScrollMemory` stores each list's offset in a shared map from inside the `on_scroll` closure (no rebuild), and [widgets/scroll_gate.rs](../crates/halo-app/src/widgets/scroll_gate.rs) drops the `Scrolled` message unless the rows to show change. `vlist` / `vgrid` show rows in blocks (8 rows / 4 grid rows) so that happens once a block, not once a wheel step (60 px steps against 56 px rows defeat a per-row check); `scroll_page` never forwards it. New scrollables: use these, not a bare `on_scroll` that sends a message. In [app.rs](../crates/halo-app/src/app.rs) a square window paints no page / shell background: the window clear (`main.rs` style) already is the theme background. A rounded window can't skip it (transparent clear). Measured in the headless KWin sandbox, 20k songs, 150 wheel clicks: rebuilds 300 → 55; frames drawn at 2560×1440 square ≈ 40 → ≈ 115; rounded ≈ 55 (the masked page fill remains).
+
+---
+
+## Software renderer: a quad's shadow ignores the damage clip, so dialogs get darker
+
+**Symptom.** With the Software renderer, a dialog (Edit tags…, any with a text field) turns dark and dim, a little more each time something inside it repaints (the text cursor blinks, a button is hovered); the dark area also reaches past the card.
+
+**Cause.** `iced_tiny_skia` repaints only damaged rectangles, but draws a quad's shadow with `draw_pixmap(…, None)`, no clip: every small repaint paints the card's shadow (50 % black, full strength under the card) over the whole shadow area again, and the card itself is only redrawn inside the damage rectangle.
+
+**Fix.** [theme.rs](../crates/halo-app/src/theme.rs) `shadow_lg` / `shadow_sm` return no shadow when the launch renderer is Software (`renderer::at_launch`). Any new `Shadow` must come from them. Known gap: GPU mode that falls back to software for lack of a GPU still reports GPU, so it keeps the shadows (and the bug). Upstream: fix the clip in `engine.rs` `draw_quad`.
+
+---
+
 ## Windows: "VCRUNTIME140.dll was not found"
 
 **Symptom.** On a Windows PC without the Visual C++ Redistributable, `halo.exe` doesn't start: *The code execution cannot proceed because VCRUNTIME140.dll was not found* (v0.1.4 shipped like this).
@@ -411,7 +431,7 @@ Saves multiply by the same scale and clamp again; a window dropped outside the w
 
 **Cause.** iced can't clip children to a rounded rectangle, and a transparent wgpu surface can leave a Windows window blank (same reason as the mini player). A rounded window must also be created transparent, so the choice (`ui.window.corners`) is read from the DB at the start of `main` (`chrome::apply_saved`) and only applies from the next launch.
 
-**Fix.** [crates/halo-app/src/chrome.rs](../crates/halo-app/src/chrome.rs): on Linux / macOS the window is `transparent`, the daemon style drops the theme background, the outer shell container is `theme::clear`, and only the two bars that touch the corners (title bar, now-playing bar) draw rounded corners (`Halo::corner_radius`, 12 px). It is 0 while maximised (`window::is_maximized` after every `Resized`) and in full-screen now playing. On Windows the window stays opaque and DWM rounds it (`platform::set_corner_rounding`, `DWMWA_WINDOW_CORNER_PREFERENCE`; Windows 11 only). Known: dialog scrims dim the transparent corners a little. The Windows and macOS paths are untested (no hardware).
+**Fix.** [crates/halo-app/src/chrome.rs](../crates/halo-app/src/chrome.rs): on Linux / macOS the window is `transparent`, the daemon style drops the theme background, the outer shell container is `theme::clear` (and the page container paints the background itself; a square window leaves both to the window clear), and only the two bars that touch the corners (title bar, now-playing bar) draw rounded corners (`Halo::corner_radius`, 12 px). It is 0 while maximised (`window::is_maximized` after every `Resized`) and in full-screen now playing. On Windows the window stays opaque and DWM rounds it (`platform::set_corner_rounding`, `DWMWA_WINDOW_CORNER_PREFERENCE`; Windows 11 only). Known: dialog scrims dim the transparent corners a little. The Windows and macOS paths are untested (no hardware).
 
 ---
 
@@ -433,7 +453,7 @@ A book is a folder: `reclassify` also sets `tracks.book_key` (the folder; folder
 
 **Cause.** lofty 0.21 only accepts the `ItemKey`s it maps for a format, and its generic `Tag` doesn't carry ID3v2 user text frames (`TXXX:NARRATOR`, `TXXX:DESCRIPTION`) at all.
 
-**Fix.** `scanner/book_tags.rs` owns these fields: series / series number use `ItemKey::Movement` / `MovementNumber` (`MVNM`/`MVIN`, `©mvn`/`©mvi`, `MOVEMENTNAME`/`MOVEMENT`); MP4 narrator (`©nrt`) and Vorbis / APE `NARRATOR` / `DESCRIPTION` go in with `push_unchecked`; MP3 narrator / description are read and written on the file's own `Id3v2Tag` (`MpegFile::read_from`, `insert_user_text`) after the generic save — a later generic save keeps those frames. Other ID3 hosts (AIFF, WAV) can't store them: the editor reports an error. Migration 022 adds the columns and re-reads audiobooks on their next scan (it backdates `modified_at`).
+**Fix.** `halo_tags::book` (crates/halo-tags/src/book.rs) owns these fields: series / series number use `ItemKey::Movement` / `MovementNumber` (`MVNM`/`MVIN`, `©mvn`/`©mvi`, `MOVEMENTNAME`/`MOVEMENT`); MP4 narrator (`©nrt`) and Vorbis / APE `NARRATOR` / `DESCRIPTION` go in with `push_unchecked`; MP3 narrator / description are read and written on the file's own `Id3v2Tag` (`MpegFile::read_from`, `insert_user_text`) after the generic save — a later generic save keeps those frames. Other ID3 hosts (AIFF, WAV) can't store them: the editor reports an error. Migration 022 adds the columns and re-reads audiobooks on their next scan (it backdates `modified_at`).
 
 ---
 
@@ -534,6 +554,7 @@ A book is a folder: `reclassify` also sets `tracks.book_key` (the folder; folder
 
 **Fix / rule.**
 - Merge `dev` → `main` with **Create a merge commit**. `main`'s ruleset allows only that. Squash is fine for feature branches into `dev`.
+- That merge commit is on `main` only, so GitHub shows "main had recent pushes … Compare & pull request" on the repo page (no close button; it expires after about an hour). Don't open that PR: the bump workflow first brings `main` into `dev` (fast-forward when `dev` hasn't moved, else a clean merge commit), then bumps, so after each release `main` is contained in `dev`. The banner can show until the bump lands (its CI takes ~10 min). After a hotfix the merge can conflict: the bot skips it with a warning and you merge `main` into `dev` by hand with a PR, as below.
 - A failed bump: run **Actions → Bump version → Run workflow** with `released` = the version just released, or bump by hand: `python3 scripts/bump-version.py <next>` in a PR into `dev`.
 - Hotfix for a release: branch `hotfix/<name>` off `main`, bump to the next patch in it, open a PR into `main` (it releases on merge), then merge `main` back into `dev` with a PR. The version line in `Cargo.toml` / `Cargo.lock` will conflict there; keep `dev`'s version if it is higher.
 - A merge into `main` that must not release (docs, CI): put `[skip release]` in the merge commit's **title**. Put it in the PR title too, or the "PR source" check asks for release notes (then re-run that check: editing the title doesn't restart CI).
