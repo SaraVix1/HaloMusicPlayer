@@ -95,8 +95,13 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
-        startService(Intent(this, PlaybackService::class.java))
         setContent { Root(application as App, allowed) { ask.launch(permission) } }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        // Every time: Android ends the service of an app that waits in the background, and nothing else brings it back.
+        startService(Intent(this, PlaybackService::class.java))
     }
 
     override fun onResume() {
