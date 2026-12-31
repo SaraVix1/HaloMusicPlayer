@@ -1,0 +1,31 @@
+[package]
+name = "halo-ffi"
+description = "Halo's backend for Kotlin (Android), through UniFFI"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["lib", "cdylib"]
+
+# Makes the Kotlin side: see `scripts/kotlin-bindings.sh`.
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bindgen.rs"
+required-features = ["bindgen"]
+
+[features]
+bindgen = ["uniffi/cli"]
+
+[dependencies]
+halo-backend = { path = "../halo-backend" }
+halo-core = { path = "../halo-core" }
+thiserror = "1"
+uniffi = "0.33"
+
+[target.'cfg(target_os = "android")'.dependencies]
+# The versions cpal uses: the context given to ndk-context must reach it.
+jni = "0.21"
+ndk-context = "0.1"
+libc = "0.2"

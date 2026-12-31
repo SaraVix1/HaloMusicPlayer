@@ -8,6 +8,16 @@ The one place for what's planned, in flight and next. Keep entries short; when a
 
 ## Pending
 
+### 17. Android app (started 31 Dec)
+Every desktop feature on the phone, Android 12 and newer. Two looks, switchable in Settings: Material 3 and Modern (Halo's own look); Automatic picks Material 3 on Pixel, Motorola and other stock Android, Modern on Samsung and the rest. Kotlin only draws and passes on what Android reports; everything else, also small things, is in Rust (`crates/halo-ffi`, `halo-backend/src/phone.rs`).
+1. **Engine and test app** (branch `feat/android-engine`): library, playback with the screen off, notification and headset controls, calls, unplugging. Tried on Android 12 and 37 emulators; left: a real phone (sound, Bluetooth, battery).
+2. Drawings of both looks, to approve before any real screen.
+3. Everyday screens (Home, Library, Search, Queue, now playing) and the themes.
+4. Playlists and smart playlists, lyrics, equalizer, speed, crossfade, audiobooks, sleep timer, Last.fm, stats.
+5. Tag editor, cover optimiser, composer photos, folders, "Open with".
+6. Widget, tablets, updater, accessibility, signed APKs on GitHub.
+Later: Android Auto, moving the library over from the desktop.
+
 ### 15. Auto update (merged 31 Dec, PR #27; Windows .exe / .msi and .rpm still to be tried before the release)
 - Halo looks once a day for a newer regular release and offers it (button above Settings, dialog with the notes, Settings → General → Updates); installs the setup .exe, .msi, AppImage, .deb and .rpm, opens the download page elsewhere. Same design as Halo Tagsmith's.
 - Tested: AppImage, .deb (0.1.9 test build → 0.1.10). Left to test by hand: .rpm, setup .exe and .msi. The first real update is 0.1.10 → 0.1.11.
@@ -57,7 +67,6 @@ The one place for what's planned, in flight and next. Keep entries short; when a
 ## Future
 
 - **TUI front end** (Ratatui) sharing the core logic, for all Linux distros.
-- **Android** version.
 - Audiobooks: chapters from QuickTime chapter *tracks* (some Audible-converted `.m4b`s) and MP3 `CHAP` frames.
 - Ideas carried over from the old roadmap, not scheduled:
   - Library: duplicate finder; missing-artwork fetcher; CUE sheets; multi-select with batch actions; playlist import/export (M3U / M3U8 / PLS / XSPF).
