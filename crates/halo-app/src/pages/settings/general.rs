@@ -108,6 +108,7 @@ pub fn view(app: &Halo) -> Element<'_, Message> {
             crate::ui::toggle(st.resume_on_launch, gm(Msg::ResumeOnLaunch(!st.resume_on_launch))),
         ),
         crate::components::updater::settings(app),
+        crate::components::tagsmith::card(app),
         shortcuts(),
     ]
     .into()

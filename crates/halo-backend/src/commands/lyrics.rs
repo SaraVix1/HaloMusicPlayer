@@ -3,7 +3,7 @@
 //! asked together (each can be switched off in Settings → Lyrics). The
 //! automatic fetch only takes a result whose title (and version: live, remix…),
 //! duration and an artist (or composer) match the song; composer names are
-//! never sent in a query (providers often credit the composer as the artist,
+//! never sent in its query (providers often credit the composer as the artist,
 //! so they still count when checking a result). A fetched text keeps its
 //! source in a `[re:Halo; source=…]` first line, so the panel can credit it
 //! (lrc.red asks for that) after a restart.
@@ -729,9 +729,11 @@ pub fn fetch_lyrics_online(app: Backend, track_id: i64) -> Result<LyricsResult, 
 }
 
 /// The artist text the manual search starts with: the song's artists in tag
-/// order, composers left out.
+/// order, composers left out — unless nobody else sings: an empty box would
+/// look as if the artist were unknown.
 pub fn search_artist_text(artists: &[String], composers: &[String]) -> String {
-    search_artists(artists, composers).join(", ")
+    let singers = search_artists(artists, composers);
+    if singers.is_empty() { artists.join(", ") } else { singers.join(", ") }
 }
 
 /// Manual search: every result of the switched-on sources for the typed values,
@@ -901,6 +903,9 @@ mod tests {
         // The composer sings alone: only the title is sent.
         assert!(search_artists(&v(&["D. Imman"]), &v(&["d. imman"])).is_empty());
         assert_eq!(search_artist_text(&v(&["B", "A"]), &[]), "B, A");
+        // The search form still names them.
+        assert_eq!(search_artist_text(&v(&["Sean Roldan"]), &v(&["Sean Roldan"])), "Sean Roldan");
+        assert_eq!(search_artist_text(&v(&["A", "B"]), &v(&["B"])), "A");
     }
 
     #[test]

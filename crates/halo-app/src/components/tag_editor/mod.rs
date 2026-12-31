@@ -26,6 +26,7 @@ use halo_backend::commands::tag_editor::{self as te, BatchInfo, Field, Kind, Tra
 use iced::{Subscription, Task};
 
 use crate::app::{bg, Halo, Message};
+use crate::components::tagsmith;
 
 /// What the dialog edits.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -140,6 +141,8 @@ pub enum Msg {
     /// Back to the fields (from a cover dialog or a result).
     Dismiss,
     Close,
+    /// "Try Halo Tagsmith": the folder of these songs there.
+    Tagsmith,
 }
 
 fn tm(m: Msg) -> Message {
@@ -492,6 +495,15 @@ pub fn update(app: &mut Halo, m: Msg) -> Task<Message> {
         Msg::Dismiss => {
             st.stage = Stage::Editing;
             Task::none()
+        }
+        Msg::Tagsmith => {
+            let ids = st.ids.clone();
+            // Both would write the same files: this one closes, unless
+            // something would be lost.
+            if app.tagsmith.installed && !dirty(st) {
+                *st = State { seq: st.seq, ..State::default() };
+            }
+            Task::done(tagsmith::msg(tagsmith::Msg::Open(ids)))
         }
         Msg::Close => {
             if !matches!(st.stage, Stage::Saving | Stage::Undoing) {

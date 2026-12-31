@@ -168,6 +168,13 @@ pub fn width(app: &Halo) -> f32 {
     app.side_panel.width.clamp(MIN_WIDTH, max_width(app.main_size.width))
 }
 
+/// Is the page (beside the sidebar and a pinned panel) too narrow for a header
+/// with full buttons?
+pub fn narrow_page(app: &Halo) -> bool {
+    let panel = if app.side_panel.docked && app.side_panel.open { width(app) } else { 0.0 };
+    app.main_size.width - SIDEBAR_W - panel < 720.0
+}
+
 fn save(backend: &Backend, key: &'static str, value: String) -> Task<Message> {
     fire(backend, move |b| set_pref(key.into(), value, b.db()))
 }

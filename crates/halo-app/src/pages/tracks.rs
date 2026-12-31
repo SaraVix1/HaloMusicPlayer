@@ -13,6 +13,7 @@ use super::common::{self, note, GridSpec, ScrollMemory};
 use crate::app::Halo;
 use super::Msg;
 use crate::app::{Message, PlayerCmd};
+use crate::components::side_panel;
 use crate::format::{duration, relative_time};
 use crate::icons::{icon, Icon};
 use crate::route::Route;
@@ -406,8 +407,9 @@ fn track_row<'a>(
         .into()
 }
 
-/// "Play All" (primary, filled play) + "Shuffle Play" (outline) buttons.
-pub fn play_buttons<'a>(ids: Vec<i64>) -> Element<'a, Message> {
+/// "Play All" (primary, filled play) + "Shuffle Play" (outline; `narrow`: only
+/// its icon) buttons.
+pub fn play_buttons<'a>(ids: Vec<i64>, narrow: bool) -> Element<'a, Message> {
     let k = t();
     let enabled = !ids.is_empty();
     let play_all = button(
@@ -431,7 +433,8 @@ pub fn play_buttons<'a>(ids: Vec<i64>) -> Element<'a, Message> {
     .on_press_maybe(enabled.then(|| Message::Page(Msg::PlayAll(ids.clone()))));
     let shuffle = button(
         container(
-            row![icon(Icon::Shuffle, 13.0), text("Shuffle Play").size(theme::BODY).font(theme::MEDIUM)]
+            row![icon(Icon::Shuffle, 13.0)]
+                .push((!narrow).then(|| text("Shuffle Play").size(theme::BODY).font(theme::MEDIUM)))
                 .spacing(6)
                 .align_y(Alignment::Center),
         )
@@ -445,6 +448,8 @@ pub fn play_buttons<'a>(ids: Vec<i64>) -> Element<'a, Message> {
         s
     })
     .on_press_maybe(enabled.then(|| Message::Player(PlayerCmd::ShufflePlay(ids.clone()))));
+    let shuffle: Element<'a, Message> =
+        if narrow { tip(shuffle, "Shuffle Play", Position::Bottom) } else { shuffle.into() };
     row![play_all, shuffle].spacing(8).align_y(Alignment::Center).into()
 }
 
@@ -462,14 +467,19 @@ pub fn page<'a>(
 ) -> Element<'a, Message> {
     let current = app.player.current_track.as_ref().map(|t| t.track_id);
     let n = list.tracks.len();
-    let mut right = row![common::count(n, "track", "tracks"), play_buttons(list.ids())]
+    let narrow = head.is_some() && side_panel::narrow_page(app);
+    // An album's header says how many songs it has.
+    let mut right = row![]
+        .push((!narrow || variant != Variant::Album).then(|| common::count(n, "track", "tracks")))
+        .push(play_buttons(list.ids(), narrow))
         .spacing(12)
         .align_y(Alignment::Center);
     if toggle && variant != Variant::Album {
         right = right.push(super::library::view_toggle(app.pages.library.songs_view));
     }
     let header: Element<'a, Message> = match head {
-        Some(h) => row![h, crate::ui::fill(), right].spacing(16).align_y(Alignment::Center).into(),
+        // The buttons get their room first, the head what is left.
+        Some(h) => row![container(h).width(Length::Fill), right].spacing(16).align_y(Alignment::Center).into(),
         None => row![crate::ui::fill(), right].align_y(Alignment::Center).into(),
     };
     // The header keeps the page margin; the list below runs to the page edge so

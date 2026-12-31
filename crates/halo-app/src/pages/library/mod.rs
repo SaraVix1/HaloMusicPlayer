@@ -22,6 +22,7 @@ use sort::{Sort, SortBy};
 
 use super::common::{self, note, GridSpec, ScrollMemory};
 use super::Msg;
+use crate::components::side_panel;
 use crate::app::{bg, Halo, Message};
 use crate::route::{LibraryTab, Route};
 use crate::icons::{icon, Icon};
@@ -428,7 +429,8 @@ pub fn view_library(app: &Halo, tab: LibraryTab) -> Element<'_, Message> {
 }
 
 /// Library page: title, then the tab bar — Songs | Albums | Artists |
-/// Genres | More ▾ on the left, Sort ▾ on the right — then `body`.
+/// Genres | More ▾ on the left, Sort ▾ on the right (on a narrow page beside
+/// the title) — then `body`.
 pub fn tabbed<'a>(app: &'a Halo, tab: LibraryTab, body: Element<'a, Message>) -> Element<'a, Message> {
     let lm = |m: LMsg| Message::Page(Msg::Library(m));
     let mut tabs = row![].spacing(4).align_y(Alignment::End);
@@ -477,24 +479,32 @@ pub fn tabbed<'a>(app: &'a Halo, tab: LibraryTab, body: Element<'a, Message>) ->
         Route::Folders | Route::Folder(_) => super::folders::shows_songs(app),
         _ => false,
     };
+    let tools = row![]
+        .push(show_toggle.then(|| view_toggle(app.pages.library.songs_view)))
+        .push(opts.map(|(options, cur)| sort_button(app, options, cur)))
+        .spacing(8)
+        .align_y(Alignment::Center);
     let mut bar = row![tabs, ui::fill()].spacing(8).align_y(Alignment::Center);
-    if show_toggle {
-        bar = bar.push(view_toggle(app.pages.library.songs_view));
-    }
-    if let Some((options, cur)) = opts {
-        bar = bar.push(sort_button(app, options, cur));
+    let mut title = row![ui::h1("Library"), ui::fill()].align_y(Alignment::Center);
+    // Beside a pinned side panel the tabs need the whole bar.
+    let narrow = side_panel::narrow_page(app);
+    if narrow {
+        title = title.push(tools).height(32);
+    } else {
+        bar = bar.push(tools);
     }
 
     let header = column![
-        ui::h1("Library"),
-        ui::vspace(16.0),
+        title,
+        ui::vspace(if narrow { 13.0 } else { 16.0 }),
         stack![
             column![Space::new().height(Length::Fill), ui::hline::<Message>()].height(38),
             bar.height(38),
         ]
         .height(38),
     ]
-    .padding(Padding::from([24.0, 24.0]).bottom(0.0));
+    // The taller title row takes 3 px above and below it.
+    .padding(Padding::from([if narrow { 21.0 } else { 24.0 }, 24.0]).bottom(0.0));
     column![header, body].height(Length::Fill).into()
 }
 

@@ -11,7 +11,7 @@ The icon is drawn as SVG in [crates/halo-app/assets/icons/src/](../../crates/hal
 | `halo.svg` | master: 48 px and up (also the Linux `scalable` icon) |
 | `halo-32.svg` | 32 and 40 px, drawn on the 32 px grid |
 | `halo-24.svg` | 20 and 24 px, drawn on the 24 px grid |
-| `halo-16.svg` | 16 px, drawn on the 16 px grid (blue notes only) |
+| `halo-16.svg` | 16 px, drawn on the 16 px grid (pink note simplified) |
 
 The small sizes are separate drawings, not shrunk copies of the master: stems and note heads sit on whole pixels so they stay sharp. When you change the master, redraw them to match.
 

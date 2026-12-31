@@ -1,14 +1,19 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
-  <!-- Halo icon, 16 px: the blue pair only (no room for the pink note),
-       on the pixel grid (stems 2 px, heads 5 px). -->
+  <!-- Halo icon, 16 px: drawn on the pixel grid (stems 2 px, heads 5 px);
+       the pink note in one tone, its flag a 2 px square. -->
   <defs>
     <linearGradient id="blue" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="16" y2="0">
-      <stop offset="0.5625" stop-color="#3bb3ef"/><stop offset="0.5625" stop-color="#3d9bde"/>
+      <stop offset="0.6875" stop-color="#3bb3ef"/><stop offset="0.6875" stop-color="#3d9bde"/>
     </linearGradient>
   </defs>
+  <g fill="#f43e6a">
+    <circle cx="2.5" cy="7.5" r="2.5"/>
+    <rect x="3" y="0" width="2" height="7.5"/>
+    <rect x="5" y="1" width="2" height="2"/>
+  </g>
   <g fill="url(#blue)">
-    <circle cx="4.5" cy="12.5" r="2.5"/>
-    <circle cx="11.5" cy="10.5" r="2.5"/>
-    <polygon points="5,4 14,1 14,10.5 12,10.5 12,4.67 7,6.33 7,12.5 5,12.5"/>
+    <circle cx="6.5" cy="13.5" r="2.5"/>
+    <circle cx="12.5" cy="11.5" r="2.5"/>
+    <polygon points="7,6 15,3.5 15,11.5 13,11.5 13,6.4 9,7.7 9,13.5 7,13.5"/>
   </g>
 </svg>

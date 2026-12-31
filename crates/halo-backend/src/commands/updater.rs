@@ -472,7 +472,7 @@ fn system_installer(file: &Path) -> Result<After, String> {
 
 /// Give a program the environment Halo was started with, without what an
 /// AppImage put there for itself (its libraries would break other programs).
-fn as_started(c: &mut Command) -> &mut Command {
+pub(crate) fn as_started(c: &mut Command) -> &mut Command {
     if let Some(s) = START.get() {
         c.env_clear().envs(s.env.iter().map(|(k, v)| (k, v)));
     }
