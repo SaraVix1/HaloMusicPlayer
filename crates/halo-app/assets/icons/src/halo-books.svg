@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
   <!--
-    Halo Books (Android's second icon): Halo's blue beamed pair, unchanged, with
-    a small closed pink book in place of the pink note.
+    Halo Books (Android's second icon): Halo's blue beamed pair, unchanged, in
+    front of a closed pink book in place of the pink note.
     Export: python3 scripts/build-icons.py
   -->
   <defs>
@@ -9,13 +9,13 @@
       <stop offset="0.53516" stop-color="#3bb3ef"/>
       <stop offset="0.53516" stop-color="#3d9bde"/>
     </linearGradient>
-    <linearGradient id="pink" gradientUnits="userSpaceOnUse" x1="56" y1="0" x2="224" y2="0">
+    <linearGradient id="pink" gradientUnits="userSpaceOnUse" x1="56" y1="0" x2="272" y2="0">
       <stop offset="0.22" stop-color="#f86697"/>
       <stop offset="0.22" stop-color="#f43e6a"/>
     </linearGradient>
     <mask id="gap" maskUnits="userSpaceOnUse" x="-40" y="-40" width="600" height="600">
       <rect x="-40" y="-40" width="600" height="600" fill="#fff"/>
-      <path d="M90 94 H512" stroke="#000" stroke-width="22" stroke-linecap="round"/>
+      <path d="M90 82 H512" stroke="#000" stroke-width="22" stroke-linecap="round"/>
       <g fill="#000" stroke="#000" stroke-width="40" stroke-linejoin="round">
         <circle cx="150" cy="396" r="64"/>
         <circle cx="338" cy="352" r="64"/>
@@ -24,7 +24,7 @@
     </mask>
   </defs>
   <g transform="translate(24 -6)">
-  <rect x="56" y="56" width="168" height="232" rx="30" fill="url(#pink)" mask="url(#gap)"/>
+  <rect x="56" y="44" width="216" height="280" rx="30" fill="url(#pink)" mask="url(#gap)"/>
   <g fill="url(#blue)">
     <circle cx="150" cy="396" r="64"/>
     <circle cx="338" cy="352" r="64"/>
