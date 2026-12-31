@@ -108,6 +108,7 @@ pub fn on_enter(app: &mut Halo, _tab: SettingsTab) -> Task<Message> {
         lastfm::load(app),
         audiobooks::load(app),
         lyrics::load(app),
+        crate::components::updater::load(app),
     ])
 }
 

@@ -8,6 +8,10 @@ A section describes the version as it ships, compared with the previous regular 
 
 ## 0.1.10
 
+### New
+- **Halo updates itself.** When a new version is out, a button appears above Settings: see what is new, then *Update and restart*, *Later* or *Skip this version*. Nothing is downloaded or installed before you say so, and every download is checked. Works with the Windows installers, the AppImage, the .deb and the .rpm (Linux asks for your password for the last two); on macOS it opens the download page.
+- **Settings → General → Updates:** check now, or turn off the daily check. Only GitHub is asked for the newest version; nothing about you is sent. This version still has to be installed by hand.
+
 ## 0.1.9
 
 ### Fixed

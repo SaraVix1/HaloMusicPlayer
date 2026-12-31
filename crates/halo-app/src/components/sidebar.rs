@@ -1,12 +1,13 @@
 //! Icon-only navigation rail: Home, Library, Playlists, Tag editor, Search (opens the
-//! Ctrl+K palette); Settings pinned to the bottom. Labels show as tooltips.
+//! Ctrl+K palette); Settings pinned to the bottom, above it
+//! the update button when there is a newer Halo. Labels show as tooltips.
 //! The queue is the slide-in panel (≡ in the now-playing bar).
 
 use iced::widget::{button, column, container, tooltip::Position};
 use iced::{Alignment, Element, Length, Padding};
 
 use crate::app::{Halo, Message};
-use crate::components::palette;
+use crate::components::{palette, updater};
 use crate::icons::Icon;
 use crate::route::{Route, Section};
 use crate::theme;
@@ -51,9 +52,18 @@ pub fn view(app: &Halo) -> Element<'_, Message> {
         Message::Navigate(Route::Settings(None)),
     );
 
+    let mut bottom = column![].spacing(6).align_x(Alignment::Center);
+    if let Some(label) = updater::offer(app) {
+        let b = button(icon_box(Icon::CloudDownload, 20.0, 44.0, 44.0))
+            .padding(0)
+            .style(theme::btn_nav(true))
+            .on_press(Message::Updater(updater::Msg::Open));
+        bottom = bottom.push(tip(b, label, Position::Right));
+    }
+
     let rail = column![
         container(top).height(Length::Fill),
-        settings,
+        bottom.push(settings),
     ]
     .align_x(Alignment::Center)
     .width(64)

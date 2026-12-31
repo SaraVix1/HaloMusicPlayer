@@ -515,6 +515,26 @@ A book is a folder: `reclassify` also sets `tracks.book_key` (the folder; folder
 
 ---
 
+## Updating itself: the next Halo must wait for the old one, with a clean environment
+
+**Symptom.** After "Update and restart" Halo closes and doesn't come back. Or it comes back ignoring the Renderer setting, or as a Wayland window. Or a program started from the AppImage crashes on wrong libraries.
+
+**Cause.**
+- The new Halo finds the old one's single-instance socket, hands over its arguments and exits; then the old one ends too.
+- `main` changes its own environment (`prefer_x11` removes `WAYLAND_DISPLAY`, `WGPU_BACKEND`, `ICED_BACKEND` from the Renderer setting), and children inherit it.
+- On Linux `current_exe()` ends in ` (deleted)` once the package manager has replaced the file.
+- An AppImage's runtime puts its own folders into `LD_LIBRARY_PATH` and others.
+
+**Fix / rule.** All in [updater.rs](../crates/halo-backend/src/commands/updater.rs):
+- `remember_start()` stays the **first line of `main`**: it keeps the original environment and program path. Programs the updater starts go through `as_started`.
+- `restart_if_asked()` runs last in `main` and starts the new Halo with `HALO_RESTARTED=1`; `single_instance::claim` then waits (up to 15 s) for the socket instead of handing over, and removes the variable, so a Halo started later from Halo's browser doesn't wait.
+- A package is used only if its size and SHA-256 are those GitHub lists (`digest`), found by the **end of its file name** (`Package::ending`): renaming the release files breaks updating for every installed Halo.
+- The setup .exe gets `/P /R` (progress only, then start Halo). cargo-packager's MSI can't start the program after `/passive`, so a hidden PowerShell waits for Halo to end, runs `msiexec` and starts Halo.
+- Preview and branch builds carry the plain version (`0.1.11`), so they are not offered the regular release of the same number, only the one after it.
+- To try it: `HALO_RELEASES=http://127.0.0.1:8765/latest cargo build -p halo`, with a server that answers like GitHub's `releases/latest`. Other debug builds never look by themselves.
+
+---
+
 ## Testing the UI headless (Xvfb)
 
 **Symptom.** Under Xvfb the app panics (`libxkbcommon-x11.so could not be loaded`), or keyboard input (xdotool) never reaches the window, or the audio backend fails to start.

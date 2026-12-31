@@ -9,3 +9,4 @@ pub mod side_panel;
 pub mod sidebar;
 pub mod tag_editor;
 pub mod title_bar;
+pub mod updater;

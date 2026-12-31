@@ -8,6 +8,16 @@ The one place for what's planned, in flight and next. Keep entries short; when a
 
 ## Pending
 
+### 15. Auto update (built 31 Dec, branch `feat/auto-update`, not merged yet)
+- Halo looks once a day for a newer regular release and offers it (button above Settings, dialog with the notes, Settings → General → Updates); installs the setup .exe, .msi, AppImage, .deb and .rpm, opens the download page elsewhere. Same design as Halo Tagsmith's.
+- Left to test by hand: .deb (password window), .rpm, setup .exe and .msi. The first real update is 0.1.10 → 0.1.11.
+
+### 16. Audiobook rework (next, not started)
+- Separate players for music and audiobooks in the now-playing bar; two resume cards on Home (music, audiobook) with controls; switching keeps both places and the music queue (today playing a book replaces the queue).
+- Each book shows its percentage; starting at a later file counts the files before it as completed.
+- Previous always goes to the previous file (books only; music keeps the 3 s restart). Previous then Next continues that file where it was left, but only in the current session; keep only the last 2–3 files' places. A file that ends by itself is followed by the next from its start.
+- What is playing and its time are saved at least every 30 s, for music and books.
+
 ### 12. Lyrics in the side panel (built 16 Dec, branch `feat/lyrics-side-panel`, not merged yet)
 - The separate lyrics view goes away: the right-hand panel gets two tabs, **Up next** and **Lyrics**; it can be pinned (docked beside the page) or float over it, and its width is resizable; open / tab / pin / width are remembered.
 - Lyrics button and Ctrl+L open the panel on Lyrics; full screen's "Find lyrics" too.
@@ -24,7 +34,7 @@ The one place for what's planned, in flight and next. Keep entries short; when a
 - macOS signing is skipped for now (the Apple Developer Program is paid).
 
 ### 14. Later (noted 20 Dec, not started)
-- **Cross-promotion:** a small card in Halo about Halo Tagsmith and one in Tagsmith about Halo, plus "Open in Halo Tagsmith" on a song's / album's right-click menu (when Tagsmith is installed).
+- **Cross-promotion** (Tagsmith is out; after item 16): Halo keeps simple tag editing (one song, one album, one book) and points to Tagsmith for more: a line in the Edit tags dialog, a card in Settings. A small card in Halo about Halo Tagsmith and one in Tagsmith about Halo, plus "Open in Halo Tagsmith" on a song's / album's right-click menu (when Tagsmith is installed).
 - **Windows signing for Halo:** see item 8 (the SignPath setup waits on the account and secret).
 
 ### 9. Small UI tweaks
