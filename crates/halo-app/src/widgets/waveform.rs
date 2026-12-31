@@ -201,8 +201,9 @@ impl<'a, Message> Widget<Message, iced::Theme, iced::Renderer> for Waveform<'a, 
                 shell.request_redraw();
             }
             Event::Mouse(mouse::Event::CursorLeft) => shell.request_redraw(),
-            Event::Keyboard(keyboard::Event::KeyPressed { key: keyboard::Key::Named(named), .. })
-                if state.focused && !inactive =>
+            Event::Keyboard(keyboard::Event::KeyPressed { key: keyboard::Key::Named(named), modifiers, .. })
+                // Ctrl+arrows are Previous / Next.
+                if state.focused && !inactive && modifiers.is_empty() =>
             {
                 let next = match named {
                     keyboard::key::Named::ArrowLeft => Some(self.position.saturating_sub(SEEK_STEP_MS)),

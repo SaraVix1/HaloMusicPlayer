@@ -11,6 +11,16 @@ A section describes the version as it ships, compared with the previous regular 
 ### New
 - **Halo updates itself.** When a new version is out, a button appears above Settings: see what is new, then *Update and restart*, *Later* or *Skip this version*. Nothing is downloaded or installed before you say so, and every download is checked. Works with the Windows installers, the AppImage, the .deb and the .rpm (Linux asks for your password for the last two); on macOS it opens the download page.
 - **Settings → General → Updates:** check now, or turn off the daily check. Only GitHub is asked for the newest version; nothing about you is sent. This version still has to be installed by hand.
+- **Music and audiobooks each keep their own place.** Playing a book no longer throws away your music queue: Home has a *Resume music* and a *Resume audiobook* card, and each continues at the same second, also after closing Halo.
+- **Jumping in a book asks first:** *Temporary listening* leaves your progress where it is (with a *Back to file …* button on the book's page), *Regular progress* moves it. The next file never asks.
+
+### Changed
+- **Audiobook buttons follow the book:** Previous always goes to the previous file or chapter and Next continues where you left it a moment ago; the mini player, tray and media keys do the same. Starting a book at file 30 counts the files before it as completed, and a book's page shows the percentage.
+
+### Fixed
+- Renamed files ("Ep 7" → "Ep 0007") keep their progress, playlists and ratings after a rescan, and a file that can't be found says so and offers one.
+- Ctrl+← / → change the song again after a click on the seek bar.
+- The first Play after opening Halo continues at the place you stopped, not at the start of the song.
 
 ## 0.1.9
 

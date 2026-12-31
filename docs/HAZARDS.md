@@ -447,6 +447,18 @@ A book is a folder: `reclassify` also sets `tracks.book_key` (the folder; folder
 
 ---
 
+## Music and the book share `queue`: check who owns it before writing
+
+**Symptom.** Songs end up inside a book, the music queue is lost after listening to a book, or a book's progress jumps.
+
+**Cause.** `queue` always holds what the player plays. While a book is active (`app_state['player.book']` = its key) the music queue waits in `music_queue`, with its index, position, shuffle order and repeat as JSON in `app_state['music.session']`.
+
+**Fix / rule.** [sessions.rs](../crates/halo-backend/src/commands/sessions.rs) is the only place that moves queues between the two. Code that adds songs checks `sessions::active_book` and uses `add_to_music`; code that replaces the queue calls `audiobooks::leave` (saves the book's place) and then `begin_book` / `end_book`. Anything that deletes songs "not in the queue" must also look in `music_queue`. A book's progress is written only through `audiobooks.rs`, and nothing is written while `is_temporary()`; lock the DB before `SAVER` / `LISTENING`, never after. Load the file first (`player::load_track`) and switch the queue after: a file that can't be opened must not leave the book's bar over a playing song. `finished` is only taken away by a regular jump or "Mark as unplayed".
+
+**Reference.** `commands/audiobooks.rs` (`play_book`, `step_book`, `decide`), tests in both files.
+
+---
+
 ## Audiobook tags (narrator, series, description): lofty has no generic slot for some
 
 **Symptom.** A narrator or description written through lofty's generic `Tag` is silently dropped (`Tag::push` returns `false`), or lands in an MP3 as a `TXXX` frame with no name.
@@ -479,7 +491,7 @@ A book is a folder: `reclassify` also sets `tracks.book_key` (the folder; folder
 
 **Symptom.** A whole folder of songs vanishes after a rescan (drive not mounted), or deleted files linger in the library.
 
-**Rule.** [crates/halo-backend/src/scanner/reconcile.rs](../crates/halo-backend/src/scanner/reconcile.rs): after walking a folder the scan marks its songs whose file is gone `missing` (hidden by the same `kind = 'music'` filters as audiobooks, `missing_since` = epoch seconds) and restores `missing` songs whose path was found. **Nothing is marked** when the folder isn't a readable directory, when the walk hit unreadable places (`walker::walk_checked` → `clean = false`), or when the scan found no files although the folder had songs; a song is only marked if its file really doesn't exist (a switched-off extension must not hide songs) and never the playing one. Deleted for good after 30 days / "Clean up now", but never rows in the queue (queue positions must stay contiguous) or a playlist. `reclassify` leaves `missing` (and later `temp`) alone. `release_folder` (folder removed in Settings) hides its songs and clears `folder_id`, which also lets the folder row be deleted with foreign keys on.
+**Rule.** [crates/halo-backend/src/scanner/reconcile.rs](../crates/halo-backend/src/scanner/reconcile.rs): before importing, `follow_renames` points songs whose file is gone at the one new file in that folder with the same name but for case, spaces, punctuation and leading zeros; after walking a folder the scan marks its songs whose file is gone `missing` (hidden by the same `kind = 'music'` filters as audiobooks, `missing_since` = epoch seconds) and restores `missing` songs whose path was found. **Nothing is marked** when the folder isn't a readable directory, when the walk hit unreadable places (`walker::walk_checked` → `clean = false`), or when the scan found no files although the folder had songs; a song is only marked if its file really doesn't exist (a switched-off extension must not hide songs) and never the playing one. Deleted for good after 30 days / "Clean up now", but never rows in the queue (queue positions must stay contiguous) or a playlist. `reclassify` leaves `missing` (and later `temp`) alone. `release_folder` (folder removed in Settings) hides its songs and clears `folder_id`, which also lets the folder row be deleted with foreign keys on.
 
 ---
 

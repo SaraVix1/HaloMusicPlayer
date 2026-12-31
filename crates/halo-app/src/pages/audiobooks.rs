@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 
 use halo_backend::audio::stretch::{MAX_SPEED, MIN_SPEED};
-use halo_backend::commands::audiobooks::{self, Book, Bookmark, Chapter, Progress, Settings};
+use halo_backend::commands::audiobooks::{self, Book, Bookmark, Chapter, Mode, Progress, Question, Settings};
 use halo_backend::commands::library::Track;
 use iced::widget::{button, column, container, row, slider, text, Space};
 use iced::{Alignment, Element, Length, Padding, Task};
@@ -92,6 +92,10 @@ pub enum AMsg {
     /// Play a book from where you stopped (or from this file) and open its page.
     Play(String, Option<i64>),
     Played(Result<(), String>),
+    /// A file was picked: it plays, or the question to ask first.
+    Asked(Result<Option<Question>, String>),
+    /// The answer to the question.
+    Jump(Question, Mode),
     /// "Mark as unplayed".
     Unplayed(String),
     UnplayedDone(String, Result<(), String>),
@@ -99,8 +103,6 @@ pub enum AMsg {
     Skip(bool),
     /// Play a book at a place: (book, file, position in ms) — chapters and bookmarks.
     PlayAt(String, i64, i64),
-    PrevChapter,
-    NextChapter,
     SetSpeed(String, f32),
     SpeedSet(Result<f32, String>),
     AddBookmark(String),
@@ -176,6 +178,29 @@ fn open_book(app: &mut Halo, key: &str) -> Task<Message> {
     }
 }
 
+/// Play a book's file and open its page.
+fn play(app: &mut Halo, key: String, from: Option<i64>, at_ms: Option<i64>, mode: Mode) -> Task<Message> {
+    let open = open_book(app, &key);
+    let play = bg(&app.backend, move |b| audiobooks::play_book(b, key, from, at_ms, mode), |r| am(AMsg::Played(r)));
+    Task::batch([open, play])
+}
+
+/// A file, chapter or bookmark was picked: play it, or ask when it is a jump.
+fn pick(app: &mut Halo, key: String, track: i64, at_ms: Option<i64>) -> Task<Message> {
+    let open = open_book(app, &key);
+    let play = bg(&app.backend, move |b| audiobooks::play_or_ask(&b, key, track, at_ms), |r| am(AMsg::Asked(r)));
+    Task::batch([open, play])
+}
+
+/// The progress moved: reload what an open audiobook page shows.
+pub fn on_progress(app: &mut Halo) -> Task<Message> {
+    match app.route().clone() {
+        Route::Audiobooks => load_books(app),
+        Route::Audiobook(k) => Task::batch([load_books(app), load_detail(app, &k)]),
+        _ => Task::none(),
+    }
+}
+
 /// After "reveal": scroll the open book's list to the playing chapter.
 fn reveal_playing(app: &mut Halo, key: &str) -> Task<Message> {
     let st = &mut app.pages.audiobooks;
@@ -199,7 +224,7 @@ fn reveal_playing(app: &mut Halo, key: &str) -> Task<Message> {
 /// The playing file changed: reload an open book page's progress.
 pub fn on_track_changed(app: &mut Halo) -> Task<Message> {
     match app.route().clone() {
-        Route::Audiobook(k) => load_detail(app, &k),
+        Route::Audiobook(_) => on_progress(app),
         _ => Task::none(),
     }
 }
@@ -249,15 +274,20 @@ pub fn update(app: &mut Halo, m: AMsg) -> Task<Message> {
                 app.update(Message::Navigate(Route::Audiobook(key)))
             }
         }
-        AMsg::Play(key, from) => {
-            let open = open_book(app, &key);
-            let k = key.clone();
-            let play = bg(
-                &app.backend,
-                move |b| audiobooks::play_book(b, k, from, None),
-                |r| am(AMsg::Played(r)),
-            );
-            Task::batch([open, play])
+        AMsg::Play(key, None) => play(app, key, None, None, Mode::Progress),
+        AMsg::Play(key, Some(track)) => pick(app, key, track, None),
+        AMsg::PlayAt(key, track, ms) => pick(app, key, track, Some(ms)),
+        AMsg::Jump(q, mode) => {
+            app.pages.dialog = None;
+            play(app, q.key, Some(q.track_id), q.at_ms, mode)
+        }
+        AMsg::Asked(r) => {
+            match r {
+                Ok(None) => {}
+                Ok(Some(q)) => app.pages.dialog = Some(super::dialogs::Dialog::BookJump(q)),
+                Err(e) => return Task::done(Message::Error(e)),
+            }
+            Task::none()
         }
         AMsg::Played(r) => match r {
             Ok(()) => Task::none(),
@@ -271,33 +301,6 @@ pub fn update(app: &mut Halo, m: AMsg) -> Task<Message> {
             Ok(()) => Task::batch([load_books(app), load_detail(app, &key)]),
             Err(e) => Task::done(Message::Error(e)),
         },
-        AMsg::PlayAt(key, track, ms) => {
-            let open = open_book(app, &key);
-            let play = bg(
-                &app.backend,
-                move |b| audiobooks::play_book(b, key, Some(track), Some(ms)),
-                |r| am(AMsg::Played(r)),
-            );
-            Task::batch([open, play])
-        }
-        AMsg::PrevChapter | AMsg::NextChapter => {
-            let forward = matches!(m, AMsg::NextChapter);
-            let cur = current_track_id(app);
-            let pos = app.player.player.position_ms as i64;
-            let nav = app
-                .pages
-                .audiobooks
-                .detail
-                .as_ref()
-                .zip(cur)
-                .map(|(d, id)| chapter_nav(&d.chapters, id, pos, forward))
-                .unwrap_or(if forward { ChapterNav::NextFile } else { ChapterNav::PreviousFile });
-            match nav {
-                ChapterNav::Seek(ms) => app.update(Message::Player(PlayerCmd::Seek(ms.max(0) as u64))),
-                ChapterNav::NextFile => app.update(Message::Player(PlayerCmd::Next)),
-                ChapterNav::PreviousFile => app.update(Message::Player(PlayerCmd::Previous)),
-            }
-        }
         AMsg::SetSpeed(key, speed) => {
             if let Some(d) = app.pages.audiobooks.detail.as_mut().filter(|d| d.key == key) {
                 d.speed = speed;
@@ -353,37 +356,6 @@ pub fn skip_target(pos_ms: i64, delta_ms: i64, duration_ms: i64) -> i64 {
     (pos_ms + delta_ms).clamp(0, duration_ms.max(0))
 }
 
-/// Where the chapter buttons go.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ChapterNav {
-    /// Seek to this position in the current file.
-    Seek(i64),
-    NextFile,
-    PreviousFile,
-}
-
-/// Previous / next chapter from `pos_ms` in file `track_id`. Previous within
-/// the first 3 s of a chapter goes to the one before; later it restarts the
-/// chapter. A chapter in another file means changing file.
-pub fn chapter_nav(chapters: &[Chapter], track_id: i64, pos_ms: i64, forward: bool) -> ChapterNav {
-    let Some(i) = audiobooks::chapter_at(chapters, track_id, pos_ms) else {
-        return if forward { ChapterNav::NextFile } else { ChapterNav::PreviousFile };
-    };
-    if forward {
-        match chapters.get(i + 1) {
-            Some(c) if c.track_id == track_id => ChapterNav::Seek(c.start_ms),
-            _ => ChapterNav::NextFile,
-        }
-    } else if pos_ms - chapters[i].start_ms > 3000 {
-        ChapterNav::Seek(chapters[i].start_ms)
-    } else {
-        match i.checked_sub(1).and_then(|j| chapters.get(j)) {
-            Some(c) if c.track_id == track_id => ChapterNav::Seek(c.start_ms),
-            _ => ChapterNav::PreviousFile,
-        }
-    }
-}
-
 /// "Chapter title · 12:30" — the default name of a new bookmark.
 pub fn bookmark_label(chapters: &[Chapter], track_id: i64, pos_ms: i64) -> String {
     let title = audiobooks::chapter_at(chapters, track_id, pos_ms).map(|i| chapters[i].title.clone());
@@ -432,6 +404,27 @@ fn progress_line(b: &Book) -> String {
     } else {
         format!("{} left", hm(b.duration_ms - b.listened_ms))
     }
+}
+
+/// "42% completed · 5h 20m left", at the top of the book's page.
+fn completed_line(listened: i64, total: i64) -> String {
+    if listened >= total {
+        return "100% completed".into();
+    }
+    format!("{}% completed · {} left", (listened * 100 / total.max(1)).clamp(0, 99), hm(total - listened))
+}
+
+/// Time listened in a book, with the playing file (`live`: track, position) at
+/// its position right now: progress is only saved every few seconds.
+fn listened_now(files: impl Iterator<Item = (i64, i64)>, progress: &HashMap<i64, Progress>, live: Option<(i64, i64)>) -> i64 {
+    files
+        .map(|(id, duration)| match (progress.get(&id), live) {
+            (Some(p), _) if p.finished => duration,
+            (_, Some((cur, pos))) if cur == id => pos.min(duration),
+            (Some(p), _) => p.position_ms.min(duration),
+            (None, _) => 0,
+        })
+        .sum()
 }
 
 // ── Books page ────────────────────────────────────────────────────────────────
@@ -617,19 +610,32 @@ pub fn book_view<'a>(app: &'a Halo, key: &'a str) -> Element<'a, Message> {
         Some(s) => format!("{s} · {summary}"),
         None => summary,
     };
+    let summary = if playing && app.player.temporary { format!("Temporary listening · {summary}") } else { summary };
     meta = meta.push(line(summary).size(theme::SMALL).color(k.muted_fg)).push(Space::new().height(Length::Fill));
+    let live = if playing && !app.player.temporary { current_track_id(app).map(|id| (id, app.player.player.position_ms as i64)) } else { None };
+    let listened = d.filter(|d| !d.tracks.is_empty()).map_or(book.listened_ms, |d| {
+        listened_now(d.tracks.iter().map(|t| (t.id, t.duration_ms.unwrap_or(0))), &d.progress, live)
+    });
     if book.listened_ms > 0 {
         meta = meta.push(
             row![
-                container(bar(fraction(book.listened_ms, book.duration_ms), 4.0)).width(240),
-                muted(progress_line(book), theme::SMALL),
+                container(bar(fraction(listened, book.duration_ms), 4.0)).width(240),
+                muted(completed_line(listened, book.duration_ms), theme::SMALL),
             ]
             .spacing(12)
             .align_y(Alignment::Center),
         );
     }
     let label = |ic: Icon, s: &'static str| row![icon(ic, 14.0), text(s).size(theme::BODY).font(theme::MEDIUM)].spacing(8).align_y(Alignment::Center);
-    let first = if playing {
+    let temporary = playing && app.player.temporary;
+    let first = if temporary {
+        let at = d.and_then(|d| d.tracks.iter().position(|t| Some(t.id) == book.resume_track_id));
+        let back = at.map_or_else(|| "Back to my place".to_string(), |i| format!("Back to file {}", i + 1));
+        button(row![icon(Icon::RotateCcw, 14.0), text(back).size(theme::BODY).font(theme::MEDIUM)].spacing(8).align_y(Alignment::Center))
+            .padding(Padding::from([8.0, 16.0]))
+            .style(theme::btn_primary)
+            .on_press(am(AMsg::Play(book.key.clone(), None)))
+    } else if playing {
         button(label(Icon::BookmarkPlus, "Add bookmark"))
             .padding(Padding::from([8.0, 16.0]))
             .style(theme::btn_outline)
@@ -893,24 +899,6 @@ mod tests {
     }
 
     #[test]
-    fn chapter_buttons_move_between_marks_and_files() {
-        // File 1 has chapters at 0 / 60 s / 120 s; file 2 is one chapter.
-        let c = vec![ch(1, 0, 60_000, "A"), ch(1, 60_000, 120_000, "B"), ch(1, 120_000, 180_000, "C"), ch(2, 0, 30_000, "D")];
-        // Next inside a file seeks to the next mark; from the last mark of a file it changes file.
-        assert_eq!(chapter_nav(&c, 1, 10_000, true), ChapterNav::Seek(60_000));
-        assert_eq!(chapter_nav(&c, 1, 130_000, true), ChapterNav::NextFile);
-        assert_eq!(chapter_nav(&c, 2, 1_000, true), ChapterNav::NextFile);
-        // Previous restarts a chapter you are well into, else goes to the one before.
-        assert_eq!(chapter_nav(&c, 1, 100_000, false), ChapterNav::Seek(60_000));
-        assert_eq!(chapter_nav(&c, 1, 61_000, false), ChapterNav::Seek(0));
-        assert_eq!(chapter_nav(&c, 1, 1_000, false), ChapterNav::PreviousFile);
-        assert_eq!(chapter_nav(&c, 2, 1_000, false), ChapterNav::PreviousFile);
-        // Unknown file: plain next / previous.
-        assert_eq!(chapter_nav(&c, 9, 0, true), ChapterNav::NextFile);
-        assert_eq!(chapter_nav(&c, 9, 0, false), ChapterNav::PreviousFile);
-    }
-
-    #[test]
     fn bookmark_names() {
         let c = vec![ch(1, 0, 60_000, "Intro"), ch(1, 60_000, 120_000, "")];
         assert_eq!(bookmark_label(&c, 1, 75_000), "1:15");
@@ -972,6 +960,25 @@ mod tests {
         ];
         assert_eq!(continue_candidate(&books).map(|b| b.listened_ms), Some(500));
         assert!(continue_candidate(&books[..2]).is_none());
+    }
+
+    #[test]
+    fn completed_text() {
+        assert_eq!(completed_line(1_512_000, 3_600_000), "42% completed · 34m left");
+        assert_eq!(completed_line(3_599_000, 3_600_000), "99% completed · 1s left");
+        assert_eq!(completed_line(3_600_000, 3_600_000), "100% completed");
+    }
+
+    #[test]
+    fn the_playing_file_counts_at_its_live_position() {
+        let files = [(1, 100), (2, 100), (3, 100)];
+        let saved = |position_ms, finished| Progress { position_ms, finished };
+        let progress = HashMap::from([(1, saved(0, true)), (2, saved(20, false))]);
+        let sum = |live| listened_now(files.into_iter(), &progress, live);
+        assert_eq!(sum(None), 120);
+        assert_eq!(sum(Some((2, 50))), 150);
+        assert_eq!(sum(Some((3, 5))), 125, "not saved yet");
+        assert_eq!(sum(Some((1, 30))), 120, "a completed file stays completed");
     }
 
     #[test]

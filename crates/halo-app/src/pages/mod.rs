@@ -74,6 +74,9 @@ pub enum Msg {
     StarHover(Option<(i64, u8)>),
 
     HomeLoaded(Result<halo_backend::commands::library::HomeShelves, String>),
+    /// Home's resume cards.
+    Sessions(Result<halo_backend::commands::sessions::Sessions, String>),
+    Resume(home::Resume),
     /// "Add this folder?" for songs played from outside.
     Suggestion(Result<Option<halo_backend::commands::folders::Suggestion>, String>),
     HomeSuggestion(home::SMsg),
@@ -132,6 +135,11 @@ pub fn update(app: &mut Halo, msg: Msg) -> Task<Message> {
             home::on_loaded(app, r);
             Task::none()
         }
+        Msg::Sessions(r) => {
+            home::on_sessions(app, r);
+            Task::none()
+        }
+        Msg::Resume(r) => home::resume(app, r),
         Msg::Suggestion(r) => {
             home::on_suggestion(app, r);
             Task::none()
@@ -346,6 +354,14 @@ pub fn on_playlists_changed(app: &mut Halo) -> Task<Message> {
     }
 }
 
+/// A book's progress moved (files completed, another file).
+pub fn on_book_progress(app: &mut Halo) -> Task<Message> {
+    match app.route() {
+        Route::Home => home::load_sessions(app),
+        _ => audiobooks::on_progress(app),
+    }
+}
+
 /// A confirm dialog was accepted.
 pub fn on_confirm(app: &mut Halo, action: dialogs::ConfirmAction) -> Task<Message> {
     match action {
@@ -354,6 +370,15 @@ pub fn on_confirm(app: &mut Halo, action: dialogs::ConfirmAction) -> Task<Messag
             settings::on_confirm(app, action)
         }
         dialogs::ConfirmAction::RestoreCovers => settings::library::restore_covers(app),
+        // The settings page shows how the scan goes.
+        dialogs::ConfirmAction::Rescan { books: true } => Task::batch([
+            app.update(Message::Navigate(Route::Settings(Some(crate::route::SettingsTab::Audiobooks)))),
+            settings::audiobooks::update(app, settings::audiobooks::Msg::Rescan),
+        ]),
+        dialogs::ConfirmAction::Rescan { books: false } => Task::batch([
+            app.update(Message::Navigate(Route::Settings(Some(crate::route::SettingsTab::Library)))),
+            settings::library::update(app, settings::library::Msg::Scan),
+        ]),
     }
 }
 

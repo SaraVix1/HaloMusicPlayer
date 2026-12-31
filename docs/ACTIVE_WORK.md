@@ -8,15 +8,14 @@ The one place for what's planned, in flight and next. Keep entries short; when a
 
 ## Pending
 
-### 15. Auto update (built 31 Dec, branch `feat/auto-update`, not merged yet)
+### 15. Auto update (merged 31 Dec, PR #27; Windows .exe / .msi and .rpm still to be tried before the release)
 - Halo looks once a day for a newer regular release and offers it (button above Settings, dialog with the notes, Settings → General → Updates); installs the setup .exe, .msi, AppImage, .deb and .rpm, opens the download page elsewhere. Same design as Halo Tagsmith's.
 - Tested: AppImage, .deb (0.1.9 test build → 0.1.10). Left to test by hand: .rpm, setup .exe and .msi. The first real update is 0.1.10 → 0.1.11.
 
-### 16. Audiobook rework (next, not started)
-- Separate players for music and audiobooks in the now-playing bar; two resume cards on Home (music, audiobook) with controls; switching keeps both places and the music queue (today playing a book replaces the queue).
-- Each book shows its percentage; starting at a later file counts the files before it as completed.
-- Previous always goes to the previous file (books only; music keeps the 3 s restart). Previous then Next continues that file where it was left, but only in the current session; keep only the last 2–3 files' places. A file that ends by itself is followed by the next from its start.
-- What is playing and its time are saved at least every 30 s, for music and books.
+### 16. Audiobook rework (built 31 Dec, branch `feat/audiobook-rework`, not merged yet)
+- Music and the book each keep their place (`commands/sessions.rs`, `music_queue`); two resume cards on Home; the bar shows the one that plays.
+- Book rules (`commands/audiobooks.rs`): Previous / Next, "Temporary listening / Regular progress" question, files before the start completed after 30 s, percentage on the book's page.
+- Next: the Halo Tagsmith promotion (see Cross-promotion).
 
 ### 12. Lyrics in the side panel (built 16 Dec, branch `feat/lyrics-side-panel`, not merged yet)
 - The separate lyrics view goes away: the right-hand panel gets two tabs, **Up next** and **Lyrics**; it can be pinned (docked beside the page) or float over it, and its width is resizable; open / tab / pin / width are remembered.
@@ -60,7 +59,7 @@ The one place for what's planned, in flight and next. Keep entries short; when a
 
 - **TUI front end** (Ratatui) sharing the core logic, for all Linux distros.
 - **Android** version.
-- Audiobooks: chapters from QuickTime chapter *tracks* (some Audible-converted `.m4b`s) and MP3 `CHAP` frames; media keys / MPRIS next / previous change chapter instead of file.
+- Audiobooks: chapters from QuickTime chapter *tracks* (some Audible-converted `.m4b`s) and MP3 `CHAP` frames.
 - Ideas carried over from the old roadmap, not scheduled:
   - Library: duplicate finder; missing-artwork fetcher; CUE sheets; multi-select with batch actions; playlist import/export (M3U / M3U8 / PLS / XSPF).
   - Sound: ReplayGain / loudness normalization; output settings (bit depth, sample rate, WASAPI exclusive, ASIO); visualizer.

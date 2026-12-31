@@ -444,10 +444,12 @@ fn up_next(app: &Halo) -> Element<'_, Message> {
     let st = &app.side_panel;
     let n = st.data.upcoming.len();
 
+    // A book's files play in order: nothing to clear, drag or remove.
+    let book = app.player.book.as_deref();
     let clear = button(text("Clear").size(theme::BODY))
         .padding(Padding::from([4.0, 8.0]))
         .style(theme::btn_text(k.muted_fg, k.foreground))
-        .on_press_maybe((n > 0).then_some(qm(Msg::Clear)));
+        .on_press_maybe((n > 0 && book.is_none()).then_some(qm(Msg::Clear)));
     let count = row![
         ui::muted(
             if st.data.shuffled {
@@ -489,14 +491,15 @@ fn up_next(app: &Halo) -> Element<'_, Message> {
     let list: Element<'_, Message> = if let Some(e) = &st.error {
         container(text(e.as_str()).size(theme::SMALL).color(k.destructive)).padding(8).into()
     } else if st.loaded && n == 0 {
-        container(ui::muted("Nothing up next. Add songs from their row's + button.", theme::BODY))
+        let note = if book.is_some() { "This is the last file of the book." } else { "Nothing up next. Add songs from their row's + button." };
+        container(ui::muted(note, theme::BODY))
             .padding(Padding::from([16.0, 0.0]))
             .into()
     } else {
         let drag = st.drag;
         let over = st.over;
         crate::pages::common::vlist(SCROLL_KEY.into(), &app.pages.scroll, n, ROW_H, 8.0, move |i| {
-            up_next_row(&st.data.upcoming[i], i, drag, over)
+            up_next_row(&st.data.upcoming[i], i, drag, over, book)
         })
     };
 
@@ -520,7 +523,7 @@ fn artists_of(q: &QueueTrack) -> String {
     if q.artists.is_empty() { "Unknown artist".into() } else { q.artists.join(", ") }
 }
 
-fn up_next_row(q: &QueueTrack, i: usize, drag: Option<usize>, over: Option<usize>) -> Element<'_, Message> {
+fn up_next_row<'a>(q: &'a QueueTrack, i: usize, drag: Option<usize>, over: Option<usize>, book: Option<&str>) -> Element<'a, Message> {
     let k = t();
     let dragged = drag == Some(i);
     let drop_here = drag.is_some() && over == Some(i) && drag != Some(i);
@@ -535,6 +538,12 @@ fn up_next_row(q: &QueueTrack, i: usize, drag: Option<usize>, over: Option<usize
         "Remove",
         Position::Left,
     );
+    let play = match book {
+        Some(key) => crate::pages::audiobooks::am(crate::pages::audiobooks::AMsg::Play(key.to_string(), Some(q.track_id))),
+        None => Message::Player(PlayerCmd::PlayQueueIndex(q.position)),
+    };
+    let grip: Element<'a, Message> = if book.is_some() { Space::new().width(4).into() } else { grip.into() };
+    let remove: Element<'a, Message> = if book.is_some() { Space::new().into() } else { remove };
     let content = row![
         grip,
         art(q.album_art_path.as_deref(), 40.0, theme::R_SM),
@@ -565,7 +574,7 @@ fn up_next_row(q: &QueueTrack, i: usize, drag: Option<usize>, over: Option<usize
             .padding(Padding::from([0.0, 4.0]))
             .opacity(if dragged { 0.4 } else { 1.0 })
             .on_enter(qm(Msg::DragOver(i)))
-            .on_double_click(Message::Player(PlayerCmd::PlayQueueIndex(q.position)))
+            .on_double_click(play)
             .style(move |s| container::Style {
                 background: s.hovered.then(|| a(t().muted, 0.35).into()),
                 border: theme::no_border(theme::R_MD),

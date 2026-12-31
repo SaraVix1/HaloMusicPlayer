@@ -14,6 +14,7 @@ pub mod player;
 pub mod playlists;
 pub mod scan;
 pub mod search;
+pub mod sessions;
 pub mod sleep_timer;
 pub mod stats;
 pub mod ui;
