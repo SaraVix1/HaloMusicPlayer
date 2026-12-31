@@ -1,0 +1,42 @@
+name: Set up the Android build
+description: Java, the Android SDK and NDK, Rust for Android and cargo-ndk
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-java@v5
+      with:
+        distribution: temurin
+        java-version: '21'
+
+    # The versions android/app/build.gradle.kts asks for.
+    - name: Android SDK and NDK
+      shell: bash
+      run: |
+        sdk="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+        ndk=$(sed -n 's/.*ndkVersion = "\(.*\)".*/\1/p' android/app/build.gradle.kts)
+        tools=$(sed -n 's/.*buildToolsVersion = "\(.*\)".*/\1/p' android/app/build.gradle.kts)
+        (yes || true) | "$sdk" --licenses > /dev/null || true
+        "$sdk" "platforms;android-37.2" "build-tools;$tools" "ndk;$ndk" > /dev/null
+
+    # The Kotlin bindings are read from a library built for this machine first.
+    - name: Libraries for the build machine
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends pkg-config libasound2-dev libdbus-1-dev
+
+    - name: Install Rust stable
+      uses: dtolnay/rust-toolchain@stable
+      with:
+        targets: aarch64-linux-android,armv7-linux-androideabi
+
+    - name: Rust cache
+      uses: swatinem/rust-cache@v2
+      with:
+        workspaces: '. -> target'
+        key: android
+
+    - name: Install cargo-ndk
+      shell: bash
+      run: command -v cargo-ndk || cargo install cargo-ndk --version 4.1.2 --locked

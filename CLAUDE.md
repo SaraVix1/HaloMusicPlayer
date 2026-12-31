@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project overview
 
-**Halo** is a desktop music player written entirely in Rust: a native UI built with [iced](https://iced.rs) 0.14, SQLite for the library, and rodio/symphonia for audio. See [docs/ACTIVE_WORK.md](docs/ACTIVE_WORK.md) for the roadmap and what's in flight. Non-obvious traps are collected in [docs/HAZARDS.md](docs/HAZARDS.md).
+**Halo** is a desktop music player (with an Android app in the making, see below) written in Rust: a native UI built with [iced](https://iced.rs) 0.14, SQLite for the library, and rodio/symphonia for audio. See [docs/ACTIVE_WORK.md](docs/ACTIVE_WORK.md) for the roadmap and what's in flight. Non-obvious traps are collected in [docs/HAZARDS.md](docs/HAZARDS.md).
 
 (Halo was a Tauri v2 + React app until v0.1.4, when the `iced-port` branch was merged ([PR #9](https://github.com/SaraVix1/HaloMusicPlayer/pull/9)); the UI was ported 1:1 — same shadcn "neutral" look, Geist font, Lucide icons, layout and behaviour.)
 
@@ -86,6 +86,8 @@ crates/
 ├── halo-tags/                  # Reading / writing music + audiobook tags (lofty only: no DB, no UI):
 │                               # Field / Value / Tags, read, write, set_items (multi-value forms), covers,
 │                               # book (narrator, series, description); shared with Halo Tagsmith later
+├── halo-ffi/                   # The backend for Kotlin (UniFFI): `Halo::send(Action)`, `Listener`, view records;
+│                               # android.rs = JNI set-up, stderr → logcat
 └── halo-app/                   # The iced application, package/binary `halo`
     ├── Cargo.toml              # deps + [package.metadata.packager] (installers, file associations)
     │                           # + [package.metadata.generate-rpm] (.rpm)
@@ -151,6 +153,14 @@ crates/
             │                   # equalizer, library, lyrics (source switches), advanced, lastfm
             ├── dialogs.rs      # add-to-playlist, confirm, song info (ⓘ, read-only)
             ├── composer_image.rs # "Change image" on a composer's page
+```
+
+### Android
+
+`android/` (Kotlin, Compose, Media3) is **UI only**: it draws, and passes on what Android and the user do. Every rule, default and text, however small, goes in Rust: `crates/halo-ffi`, `halo-backend/src/phone.rs` (calls, other players, unplugging), `audio/output.rs` (the phone's output). Gradle builds the Rust library and the Kotlin bindings itself. Stages are in docs/ACTIVE_WORK.md, traps in HAZARDS.
+
+```bash
+cd android && ./gradlew :app:assembleDebug -Pabis=x86_64   # emulator; needs the SDK, the NDK in app/build.gradle.kts, cargo-ndk
 ```
 
 ### UI ↔ backend

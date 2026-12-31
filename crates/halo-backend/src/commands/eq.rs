@@ -1,6 +1,5 @@
 use crate::audio::eq::{EqState, MAX_GAIN_DB, NUM_BANDS, STEREO_WIDTH_DEFAULT, STEREO_WIDTH_MAX};
 use crate::audio::PlayerHandle;
-use cpal::traits::{DeviceTrait, HostTrait};
 use rusqlite::Connection;
 use serde::Serialize;
 use std::sync::Mutex;
@@ -331,9 +330,7 @@ pub fn delete_user_preset(db: &Mutex<Connection>, id: i64) -> Result<(), String>
 
 /// Returns the OS display name of the current default audio output device.
 pub fn get_current_device_name() -> Option<String> {
-    cpal::default_host()
-        .default_output_device()
-        .and_then(|d| d.name().ok())
+    crate::audio::output::name()
 }
 
 #[derive(Debug, Serialize, Clone)]

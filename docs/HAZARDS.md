@@ -469,13 +469,13 @@ A book is a folder: `reclassify` also sets `tracks.book_key` (the folder; folder
 
 ---
 
-## MP4 / M4A / M4B: rodio 0.20 panics, so `audio/mp4.rs` decodes them
+## MP4 / M4A / M4B and OGG: rodio 0.20 can't, so `audio/mp4.rs` decodes them
 
 **Symptom.** Playing an `.m4a` / `.m4b` (or computing its waveform) panics with "Seek errors should not occur during initialization"; after the audio thread's panic nothing plays any more until restart.
 
 **Cause.** rodio 0.20 gives symphonia a media source whose `byte_len()` is `None`; symphonia's MP4 reader needs it to find the `moov` box (at the end of most files, e.g. everything ffmpeg writes without `faststart`) and returns `SeekError`, which rodio treats as `unreachable!`.
 
-**Fix.** [crates/halo-backend/src/audio/mp4.rs](../crates/halo-backend/src/audio/mp4.rs) is rodio's symphonia decoder trimmed to MP4 with a source that knows its length; `audio::open_decoder` picks it by sniffing `ftyp` and wraps every other decoder in `catch_unwind`. The test fixture `tests/data/tone-moov-at-end.m4a` has `moov` last. Re-check this when upgrading rodio (newer versions have `with_byte_len`).
+**Fix.** [crates/halo-backend/src/audio/mp4.rs](../crates/halo-backend/src/audio/mp4.rs) is rodio's symphonia decoder trimmed to MP4 with a source that knows its length; `audio::open_decoder` picks it by sniffing `ftyp` / `OggS`, and wraps every decoder in `catch_unwind`. OGG needs the same length (its reader panics on the first seek without one) plus symphonia's `ogg` feature, which rodio 0.20 never turns on. The test fixture `tests/data/tone-moov-at-end.m4a` has `moov` last. Re-check this when upgrading rodio (newer versions have `with_byte_len`).
 
 ---
 
@@ -575,6 +575,17 @@ A book is a folder: `reclassify` also sets `tracks.book_key` (the folder; folder
 
 **Fix.** Concrete remediation, with file links to the relevant code.
 ```
+
+---
+
+## Android: what the audio output and files need
+
+- **The context.** cpal reaches Android's audio through `ndk_context`; `Native.init(context)` (crates/halo-ffi/src/android.rs) must run before `Halo` is made, or the first output panics.
+- **The C++ runtime.** oboe is C++: without `crates/halo-ffi/build.rs` the library builds, then fails to load on the phone (`cannot locate symbol "__cxa_pure_virtual"`). `--no-undefined` there turns that into a build error.
+- **A lost output says nothing.** When Android takes the stream away (route change, audio service restart), nobody pulls samples any more and rodio's `Sink::try_seek` waits forever. On a phone (`audio::output::is_phone()`) seeks load the file anew at the position, and the worker reopens an output that took nothing for 2 s.
+- **Battery.** An open stream keeps the phone awake: it closes 5 s after playback stops.
+- **Files.** With `READ_MEDIA_AUDIO` Rust opens songs by path, but sees only what Android's own media index has seen, and only audio: not a file pushed with `adb` before `content call --uri content://media --method scan_volume --arg external_primary`, and never `.lrc` files or cover images beside the songs.
+- **Testing.** With the screen off, `adb shell input keyevent KEYCODE_MEDIA_NEXT` waits up to 12 s for a window; `cmd media_session dispatch next` goes the way a headset does (broken on the Android 12 image: "packageName may not be empty").
 
 ---
 

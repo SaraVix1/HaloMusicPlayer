@@ -2,6 +2,7 @@ pub mod eq;
 pub mod local_input;
 pub mod media_controls;
 pub mod mp4;
+pub mod output;
 pub mod resampler;
 pub mod spectrum;
 pub mod stretch;
@@ -10,12 +11,12 @@ use eq::EqSource;
 use halo_core::audio_event::AudioEvent;
 use halo_core::media_input::MediaInput;
 use local_input::LocalFsInput;
-use resampler::{PositionSource, ResampledSource, device_sample_rate};
+use resampler::{PositionSource, ResampledSource};
 use rodio::{Decoder, OutputStream, Sink, Source};
 use serde::Serialize;
 use spectrum::{SpectrumBuffer, SpectrumTap};
 use stretch::{SpeedControl, SpeedSource};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
@@ -25,6 +26,13 @@ use std::time::{Duration, Instant};
 /// Must be larger than the maximum crossfade window (12 000 ms) plus the
 /// 250 ms CROSSFADE_TRIGGER_BUFFER so the app layer always has time to act.
 const NEAR_END_THRESHOLD_MS: u64 = 15_000;
+
+/// Phones: how long an output stays open with nothing playing (an open one
+/// keeps the audio hardware awake). The next play opens it again.
+const PHONE_CLOSE_AFTER: Duration = Duration::from_secs(5);
+/// Phones: "playing", but no sample was taken for this long: Android cut the
+/// stream off (headphones pulled, another app took the output).
+const PHONE_STALLED_AFTER: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Copy, Serialize, Debug, PartialEq)]
 #[serde(rename_all = "lowercase")]
@@ -248,7 +256,7 @@ impl PlayerHandle {
 
         let state_for_thread = Arc::clone(&state);
         let initial_vol = initial_volume.unwrap_or(0.75);
-        let output_sample_rate = device_sample_rate();
+        let output_sample_rate = output::sample_rate();
         let eq_state_for_thread = Arc::clone(&eq_state);
 
         let spectrum_buf = spectrum::new_buffer();
@@ -259,13 +267,15 @@ impl PlayerHandle {
         std::thread::Builder::new()
             .name("halo-audio".into())
             .spawn(move || {
-                let (mut _stream, mut handle) = match OutputStream::try_default() {
+                let (stream, mut handle) = match output::open() {
                     Ok(t) => t,
                     Err(e) => {
-                        let _ = init_tx.send(Err(e.to_string()));
+                        let _ = init_tx.send(Err(e));
                         return;
                     }
                 };
+                // None: closed because nothing plays (phones only).
+                let mut stream = Some(stream);
                 let sink = match Sink::try_new(&handle) {
                     Ok(s) => s,
                     Err(e) => {
@@ -297,14 +307,27 @@ impl PlayerHandle {
                     spectrum_buf: spectrum_buf_for_worker,
                 };
 
+                let phone = output::is_phone();
+                let mut idle_since = Instant::now();
+                let mut moving = (0, Instant::now());
+
                 loop {
-                    let cmd = match cmd_rx.recv_timeout(Duration::from_millis(50)) {
+                    // Nothing to follow while closed; commands still wake it.
+                    let wait = Duration::from_millis(if stream.is_some() { 50 } else { 1000 });
+                    let cmd = match cmd_rx.recv_timeout(wait) {
                         Ok(c) => Some(c),
                         Err(mpsc::RecvTimeoutError::Timeout) => None,
                         Err(mpsc::RecvTimeoutError::Disconnected) => break,
                     };
 
                     if let Some(cmd) = cmd {
+                        if stream.is_none()
+                            && matches!(cmd, Command::Load { .. } | Command::LoadAndCrossfade { .. } | Command::Resume)
+                        {
+                            if let Err(e) = rebuild_output(&mut worker, &mut stream, &mut handle) {
+                                eprintln!("{e}");
+                            }
+                        }
                         match cmd {
                             Command::Load { track_id, path, reply } => {
                                 let result = LocalFsInput::open(&path)
@@ -323,7 +346,12 @@ impl PlayerHandle {
                                 let _ = reply.send(result);
                             }
                             Command::RebuildOutput { reply } => {
-                                let result = rebuild_output(&mut worker, &mut _stream, &mut handle);
+                                // Closed: the next play opens the new device anyway.
+                                let result = if stream.is_some() {
+                                    rebuild_output(&mut worker, &mut stream, &mut handle)
+                                } else {
+                                    Ok(())
+                                };
                                 let _ = reply.send(result);
                             }
                             Command::Pause => {
@@ -333,7 +361,7 @@ impl PlayerHandle {
                                 }
                             }
                             Command::Resume => {
-                                if worker.track_id.is_some() {
+                                if worker.track_id.is_some() && stream.is_some() {
                                     worker.sink.play();
                                     if let Some(out) = &worker.fading_out_sink {
                                         out.play();
@@ -351,6 +379,22 @@ impl PlayerHandle {
                             Command::Seek { position_ms, reply } => {
                                 let result = if worker.track_id.is_none() {
                                     Ok(())
+                                } else if stream.is_none() {
+                                    // The next play starts from here.
+                                    worker.seek_base_ms = position_ms;
+                                    worker.position_counter = Arc::new(AtomicU64::new(0));
+                                    Ok(())
+                                } else if let (true, Some(tid), Some(path)) =
+                                    (phone, worker.track_id, worker.current_path.clone())
+                                {
+                                    // `Sink::try_seek` waits for the stream to take the next
+                                    // sample: for ever, if Android has just cut it off.
+                                    let was_paused = worker.sink.is_paused();
+                                    let result = load_at(&mut worker, &handle, tid, &path, position_ms);
+                                    if was_paused {
+                                        worker.sink.pause();
+                                    }
+                                    result.map_err(|e| format!("seek: {e}"))
                                 } else {
                                     let was_paused = worker.sink.is_paused();
                                     if worker.sink.try_seek(Duration::from_millis(position_ms)).is_ok() {
@@ -427,6 +471,29 @@ impl PlayerHandle {
                         }
                         worker.sink.stop();
                         worker.reset_track_state();
+                    }
+
+                    if phone && stream.is_some() {
+                        if worker.status() == PlaybackStatus::Playing {
+                            idle_since = Instant::now();
+                            let taken = worker.position_counter.load(Ordering::Relaxed);
+                            if taken != moving.0 || worker.sink.empty() {
+                                moving = (taken, Instant::now());
+                            } else if moving.1.elapsed() > PHONE_STALLED_AFTER {
+                                eprintln!("the output stalled: opening it again");
+                                if let Err(e) = rebuild_output(&mut worker, &mut stream, &mut handle) {
+                                    eprintln!("{e}");
+                                }
+                                moving = (0, Instant::now());
+                            }
+                        } else {
+                            moving.1 = Instant::now();
+                            if idle_since.elapsed() > PHONE_CLOSE_AFTER {
+                                worker.fading_out_sink = None;
+                                worker.crossfade = None;
+                                stream = None;
+                            }
+                        }
                     }
 
                     worker.write_state();
@@ -536,21 +603,23 @@ impl AudioBackend for PlayerHandle {
 // Worker helpers
 // ---------------------------------------------------------------------------
 
-/// A decoder for any supported file. MP4 / M4A / M4B go through our own decoder
+/// A decoder for any supported file. MP4 / M4A / M4B and OGG go through our own decoder
 /// (rodio's panics on them, see `mp4`); a decoder that panics on some other odd
 /// file must not take the audio thread (or a worker) down, so that becomes an error.
 pub fn open_decoder(mut input: Box<dyn MediaInput>) -> Result<Box<dyn Source<Item = i16> + Send>, String> {
-    if mp4::looks_like_mp4(&mut *input) {
-        return Ok(Box::new(mp4::Mp4Decoder::new(input)?));
-    }
-    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| Decoder::new(input))) {
-        Ok(d) => Ok(Box::new(d.map_err(|e| format!("decode: {e}"))?)),
-        Err(_) => Err("decode: the decoder crashed on this file".into()),
-    }
+    type Opened = Result<Box<dyn Source<Item = i16> + Send>, String>;
+    let own = mp4::needs_length(&mut *input);
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Opened {
+        match own {
+            Some(extension) => Ok(Box::new(mp4::SizedDecoder::new(input, extension)?)),
+            None => Ok(Box::new(Decoder::new(input).map_err(|e| format!("decode: {e}"))?)),
+        }
+    }))
+    .unwrap_or_else(|_| Err("decode: the decoder crashed on this file".into()))
 }
 
 fn decode_resampled(
-    input: Box<dyn MediaInput>,
+    decoder: Box<dyn Source<Item = i16> + Send>,
     output_rate: u32,
     counter: Arc<AtomicU64>,
     eq_state: Arc<eq::EqState>,
@@ -558,7 +627,6 @@ fn decode_resampled(
     skip_ms: u64,
     speed: Arc<SpeedControl>,
 ) -> Result<(SpectrumTap<eq::StereoExpander>, Option<u64>), String> {
-    let decoder = open_decoder(input)?;
     let duration_ms = decoder.total_duration().map(|d| d.as_millis() as u64);
     // Apply the skip BEFORE PositionSource so the counter only counts post-seek samples.
     // skip_duration tries try_seek first (fast path); for unseekable sources like FLAC
@@ -580,10 +648,10 @@ fn decode_resampled(
 /// Reopen the output stream on the current system-default device, then resume
 /// the in-progress track at its current position (preserving paused state and
 /// volume). The new device may run at a different sample rate, so the track is
-/// re-decoded fresh against `device_sample_rate()`.
+/// re-decoded fresh against `output::sample_rate()`.
 fn rebuild_output(
     worker: &mut Worker,
-    stream: &mut OutputStream,
+    stream: &mut Option<OutputStream>,
     handle: &mut rodio::OutputStreamHandle,
 ) -> Result<(), String> {
     // Snapshot playback state before tearing down the old device.
@@ -596,8 +664,8 @@ fn rebuild_output(
     // Open the new system-default device first; bail without disrupting
     // playback if it fails (e.g. transient "no default device" during switch).
     let (new_stream, new_handle) =
-        OutputStream::try_default().map_err(|e| format!("reopen output: {e}"))?;
-    let new_rate = device_sample_rate();
+        output::open().map_err(|e| format!("reopen output: {e}"))?;
+    let new_rate = output::sample_rate();
 
     // Tear down sinks bound to the old stream, which is about to be dropped.
     worker.sink.stop();
@@ -606,19 +674,14 @@ fn rebuild_output(
     }
     worker.crossfade = None;
 
-    *stream = new_stream;
+    *stream = Some(new_stream);
     *handle = new_handle;
     worker.output_sample_rate = new_rate;
 
     match (track_id, path) {
         (Some(tid), Some(path)) => {
-            let input = LocalFsInput::open(&path)?;
             if let Ok(mut buf) = worker.spectrum_buf.lock() { buf.clear(); }
-            load_into_worker(worker, handle, tid, input, 0)?;
-            worker.current_path = Some(path);
-            if pos > 0 && worker.sink.try_seek(Duration::from_millis(pos)).is_ok() {
-                worker.seek_base_ms = pos;
-            }
+            load_at(worker, handle, tid, &path, pos)?;
             if was_paused {
                 worker.sink.pause();
             }
@@ -634,6 +697,27 @@ fn rebuild_output(
     Ok(())
 }
 
+/// Load a file and start it at `position_ms`. The seek happens before the
+/// output sees the file, so it never waits for the output.
+fn load_at(
+    worker: &mut Worker,
+    handle: &rodio::OutputStreamHandle,
+    track_id: i64,
+    path: &Path,
+    position_ms: u64,
+) -> Result<(), String> {
+    let mut decoder = open_decoder(LocalFsInput::open(path)?)?;
+    if position_ms > 0 && decoder.try_seek(Duration::from_millis(position_ms)).is_ok() {
+        load_decoder(worker, handle, track_id, decoder, position_ms, 0)?;
+    } else {
+        // Not seekable (e.g. FLAC without a SEEKTABLE): from a fresh decoder, as
+        // the failed seek may have moved this one.
+        load_into_worker(worker, handle, track_id, LocalFsInput::open(path)?, position_ms)?;
+    }
+    worker.current_path = Some(path.to_path_buf());
+    Ok(())
+}
+
 fn load_into_worker(
     worker: &mut Worker,
     handle: &rodio::OutputStreamHandle,
@@ -641,9 +725,22 @@ fn load_into_worker(
     input: Box<dyn MediaInput>,
     skip_ms: u64,
 ) -> Result<(), String> {
+    load_decoder(worker, handle, track_id, open_decoder(input)?, skip_ms, skip_ms)
+}
+
+/// `start_ms`: where in the file it starts; `skip_ms`: how much of that is
+/// still to be decoded and thrown away.
+fn load_decoder(
+    worker: &mut Worker,
+    handle: &rodio::OutputStreamHandle,
+    track_id: i64,
+    decoder: Box<dyn Source<Item = i16> + Send>,
+    start_ms: u64,
+    skip_ms: u64,
+) -> Result<(), String> {
     let counter = Arc::new(AtomicU64::new(0));
     let eq = Arc::clone(&worker.eq_state);
-    let (source, duration_ms) = decode_resampled(input, worker.output_sample_rate, counter.clone(), eq, Arc::clone(&worker.spectrum_buf), skip_ms, Arc::clone(&worker.speed))?;
+    let (source, duration_ms) = decode_resampled(decoder, worker.output_sample_rate, counter.clone(), eq, Arc::clone(&worker.spectrum_buf), skip_ms, Arc::clone(&worker.speed))?;
     let channels = source.channels();
 
     let new_sink = Sink::try_new(handle).map_err(|e| e.to_string())?;
@@ -658,7 +755,7 @@ fn load_into_worker(
     worker.sink = new_sink;
     worker.track_id = Some(track_id);
     worker.duration_ms = duration_ms;
-    worker.seek_base_ms = skip_ms;
+    worker.seek_base_ms = start_ms;
     worker.source_channels = channels;
     worker.position_counter = counter;
     worker.near_end_sent = false;
@@ -678,7 +775,7 @@ fn start_crossfade(
 
     let counter = Arc::new(AtomicU64::new(0));
     let eq = Arc::clone(&worker.eq_state);
-    let (source, duration_ms) = decode_resampled(input, worker.output_sample_rate, counter.clone(), eq, Arc::clone(&worker.spectrum_buf), 0, Arc::clone(&worker.speed))?;
+    let (source, duration_ms) = decode_resampled(open_decoder(input)?, worker.output_sample_rate, counter.clone(), eq, Arc::clone(&worker.spectrum_buf), 0, Arc::clone(&worker.speed))?;
     let channels = source.channels();
 
     let new_sink = Sink::try_new(handle).map_err(|e| e.to_string())?;

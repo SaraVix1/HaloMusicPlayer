@@ -11,6 +11,7 @@ pub mod commands;
 pub mod db;
 pub mod mem;
 pub mod open_files;
+pub mod phone;
 pub mod platform;
 pub mod profile;
 pub mod scanner;

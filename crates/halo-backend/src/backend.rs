@@ -150,7 +150,12 @@ impl Backend {
     /// OS media controls — on Windows those need the main window's HWND, so
     /// the UI calls [`Backend::start_media_controls`] once the window exists.
     pub fn start() -> Result<Self, String> {
-        let paths = AppPaths::resolve()?;
+        Self::start_with(AppPaths::resolve()?)
+    }
+
+    /// The same, with the app's own directories given: Android has no standard
+    /// ones to look up.
+    pub fn start_with(paths: AppPaths) -> Result<Self, String> {
         std::fs::create_dir_all(&paths.data_dir)
             .map_err(|e| format!("failed to create app data dir: {e}"))?;
         let conn = crate::db::open(paths.data_dir.clone())
@@ -342,7 +347,10 @@ impl Backend {
                 // track change, see `mem::trim`).
                 let mut trim_at: Option<u64> = None;
                 loop {
-                    std::thread::sleep(Duration::from_millis(250));
+                    // A phone at rest is left asleep; commands send their own state.
+                    let resting = audio::output::is_phone()
+                        && app.player().snapshot().status != audio::PlaybackStatus::Playing;
+                    std::thread::sleep(Duration::from_millis(if resting { 1000 } else { 250 }));
                     commands::sleep_timer::tick(&app);
                     commands::player::handle_audio_events(&app);
 
