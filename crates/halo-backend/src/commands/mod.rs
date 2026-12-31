@@ -1,4 +1,5 @@
 pub mod audiobooks;
+pub mod book_page;
 pub mod eq;
 pub mod lastfm;
 pub mod smart_playlists;

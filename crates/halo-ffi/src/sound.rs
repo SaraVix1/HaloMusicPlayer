@@ -33,6 +33,7 @@ pub struct Band {
 /// Something set with a slider.
 #[derive(Debug, PartialEq, uniffi::Record)]
 pub struct Dial {
+    pub min: f32,
     pub at: f32,
     pub max: f32,
     pub step: f32,
@@ -108,8 +109,8 @@ pub fn view(app: &Backend) -> Result<SoundView, String> {
         presets,
         chosen,
         dynamic: cfg.dynamic,
-        width: Dial { at: if cfg.stereo { cfg.stereo_width } else { STEREO_WIDTH_DEFAULT }, max: STEREO_WIDTH_MAX, step: 0.1 },
-        crossfade: Dial { at: player::get_crossfade_ms(app.db())? as f32 / 1000.0, max: CROSSFADE_MAX_MS as f32 / 1000.0, step: 0.5 },
+        width: Dial { min: 0.0, at: if cfg.stereo { cfg.stereo_width } else { STEREO_WIDTH_DEFAULT }, max: STEREO_WIDTH_MAX, step: 0.1 },
+        crossfade: Dial { min: 0.0, at: player::get_crossfade_ms(app.db())? as f32 / 1000.0, max: CROSSFADE_MAX_MS as f32 / 1000.0, step: 0.5 },
         profile,
         output: if profile { format!("{device}: {sound}") } else { format!("{device}: shares the general equalizer") },
     })

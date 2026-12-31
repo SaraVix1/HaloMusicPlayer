@@ -13,6 +13,7 @@ import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.SimpleBasePlayer
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.session.CommandButton
 import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
@@ -21,9 +22,12 @@ import com.google.common.util.concurrent.SettableFuture
 import java.io.File
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import uniffi.halo_ffi.Action
+import uniffi.halo_ffi.BookKeys
 import uniffi.halo_ffi.PlayerView
 import uniffi.halo_ffi.Repeat
 
@@ -37,11 +41,29 @@ class PlaybackService : MediaSessionService() {
         super.onCreate()
         val app = application as App
         val player = Remote(app)
-        val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+        fun open(books: Boolean) = Intent(this, if (books) BooksActivity::class.java else MainActivity::class.java)
+            .let { PendingIntent.getActivity(this, if (books) 1 else 0, it, PendingIntent.FLAG_IMMUTABLE) }
         setMediaNotificationProvider(DefaultMediaNotificationProvider(this).apply { setSmallIcon(R.drawable.ic_playing) })
-        session = MediaSession.Builder(this, player).setSessionActivity(open).build().also(::addSession)
+        val session = MediaSession.Builder(this, player).setSessionActivity(open(false)).build().also(::addSession)
+        this.session = session
         scope.launch { app.controls.filterNotNull().collect(player::show) }
+        // A tap opens the app that plays; a book has buttons for its seconds.
+        scope.launch {
+            app.controls.filterNotNull().map { it.book }.distinctUntilChanged().collect { book ->
+                session.setSessionActivity(open(book != null))
+                session.setMediaButtonPreferences(book?.let(::seconds).orEmpty())
+            }
+        }
     }
+
+    private fun seconds(book: BookKeys) = listOf(
+        CommandButton.Builder(
+            when (book.backS) { 5u -> CommandButton.ICON_SKIP_BACK_5; 10u -> CommandButton.ICON_SKIP_BACK_10; 15u -> CommandButton.ICON_SKIP_BACK_15; 30u -> CommandButton.ICON_SKIP_BACK_30; else -> CommandButton.ICON_SKIP_BACK },
+        ).setDisplayName(book.back).setPlayerCommand(Player.COMMAND_SEEK_BACK).setSlots(CommandButton.SLOT_BACK_SECONDARY, CommandButton.SLOT_OVERFLOW).build(),
+        CommandButton.Builder(
+            when (book.forwardS) { 5u -> CommandButton.ICON_SKIP_FORWARD_5; 10u -> CommandButton.ICON_SKIP_FORWARD_10; 15u -> CommandButton.ICON_SKIP_FORWARD_15; 30u -> CommandButton.ICON_SKIP_FORWARD_30; else -> CommandButton.ICON_SKIP_FORWARD },
+        ).setDisplayName(book.forward).setPlayerCommand(Player.COMMAND_SEEK_FORWARD).setSlots(CommandButton.SLOT_FORWARD_SECONDARY, CommandButton.SLOT_OVERFLOW).build(),
+    )
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo) = session
 
@@ -122,9 +144,11 @@ private class Remote(private val app: App) : SimpleBasePlayer(Looper.getMainLoop
 
     override fun handleSeek(mediaItemIndex: Int, positionMs: Long, seekCommand: Int) = ask(
         when (seekCommand) {
-            Player.COMMAND_SEEK_TO_NEXT, Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM -> Action.Next
-            Player.COMMAND_SEEK_TO_PREVIOUS, Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM -> Action.Previous
-            else -> Action.Seek(positionMs.coerceAtLeast(0).toULong())
+            Player.COMMAND_SEEK_TO_NEXT, Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM -> Action.ControlNext
+            Player.COMMAND_SEEK_TO_PREVIOUS, Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM -> Action.ControlPrevious
+            Player.COMMAND_SEEK_BACK, Player.COMMAND_SEEK_FORWARD ->
+                if (view?.book != null) Action.ControlSkip(seekCommand == Player.COMMAND_SEEK_FORWARD) else Action.ControlSeek(positionMs.coerceAtLeast(0).toULong())
+            else -> Action.ControlSeek(positionMs.coerceAtLeast(0).toULong())
         },
     )
 

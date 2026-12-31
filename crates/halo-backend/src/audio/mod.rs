@@ -861,4 +861,20 @@ mod tests {
         }
         std::thread::sleep(Duration::from_millis(900));
     }
+
+    /// The same for a book's speed, changed while it plays: 1.5 s each.
+    #[test]
+    #[ignore = "needs an output that records"]
+    fn speed_about() {
+        let file = PathBuf::from(std::env::var("HALO_CLICK_FILE").unwrap());
+        if std::env::var("HALO_CLICK_PHONE").is_ok() {
+            output::set_route(output::Route { name: "test".into(), sample_rate: 48_000 });
+        }
+        let player = PlayerHandle::new(Some(1.0), Arc::new(eq::EqState::new())).unwrap();
+        player.load_and_play(1, file).unwrap();
+        for speed in [1.0, 0.5, 1.25, 2.0, 3.0] {
+            player.set_speed(speed);
+            std::thread::sleep(Duration::from_millis(1500));
+        }
+    }
 }

@@ -408,19 +408,20 @@ fun Stars(stars: Int, onPick: (Int) -> Unit) {
 
 // ── Where the song is ────────────────────────────────────────────────────────
 
-/** Modern: the song's waves. Material 3: a wavy line. [at] and [onSeek]: 0 to 1. */
+/** Modern: the song's waves, or a [plain] line. Material 3: a wavy line. [at] and [onSeek]: 0 to 1. */
 @Composable
-fun SeekBar(at: Float, wave: ByteArray?, moving: Boolean, words: String, onDrag: (Float?) -> Unit, onSeek: (Float) -> Unit) {
+fun SeekBar(at: Float, wave: ByteArray?, moving: Boolean, words: String, name: String = say.songPosition, plain: Boolean = false, onDrag: (Float?) -> Unit, onSeek: (Float) -> Unit) {
     val material = look.material
     val (main, track) = paint.main to paint.track
+    val knob = paint.onBack
     val seek by rememberUpdatedState(onSeek)
     val drag by rememberUpdatedState(onDrag)
-    BoxWithConstraints(Modifier.fillMaxWidth().height(if (material) 48.dp else 56.dp)) {
+    BoxWithConstraints(Modifier.fillMaxWidth().height(if (material || plain) 48.dp else 56.dp)) {
         val width = constraints.maxWidth.toFloat()
         Canvas(
             Modifier.fillMaxSize()
                 .semantics {
-                    contentDescription = say.songPosition
+                    contentDescription = name
                     stateDescription = words
                     progressBarRangeInfo = ProgressBarRangeInfo(at, 0f..1f)
                     setProgress { seek(it); true }
@@ -434,8 +435,17 @@ fun SeekBar(at: Float, wave: ByteArray?, moving: Boolean, words: String, onDrag:
                         onDragCancel = { drag(null) },
                     ) { change, by -> change.consume(); x += by; drag((x / width).coerceIn(0f, 1f)) }
                 },
-        ) { if (material) wavy(at, moving, main, track) else waves(at, wave, main, track) }
+        ) { if (material) wavy(at, moving, main, track) else if (plain) line(at, main, track, knob) else waves(at, wave, main, track) }
     }
+}
+
+fun DrawScope.line(at: Float, main: Color, track: Color, knob: Color) {
+    val (w, r) = 4.dp.toPx() to 9.dp.toPx()
+    val y = size.height / 2
+    val x = r + (size.width - 2 * r) * at
+    drawLine(track, Offset(w / 2, y), Offset(size.width - w / 2, y), w, StrokeCap.Round)
+    drawLine(main, Offset(w / 2, y), Offset(x, y), w, StrokeCap.Round)
+    drawCircle(knob, r, Offset(x, y))
 }
 
 private fun DrawScope.waves(at: Float, wave: ByteArray?, main: Color, track: Color) {

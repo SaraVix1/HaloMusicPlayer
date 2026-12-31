@@ -8,7 +8,7 @@ use halo_backend::commands::playlists::PlaylistTrack;
 use halo_backend::commands::smart_playlists::SmartTrack;
 use halo_backend::commands::{playlists as lists, search, sessions, smart_playlists as smart};
 use halo_backend::library_sort::{self as sort, LibraryTab};
-use halo_backend::{platform, Backend};
+use halo_backend::{phone, platform, Backend};
 use rusqlite::Connection;
 
 use crate::playlists::{self, Empty, PlaylistView};
@@ -145,6 +145,8 @@ pub struct HomeView {
     pub shelves: Vec<Shelf>,
     /// No songs at all yet.
     pub empty: bool,
+    /// There are audiobooks among them: offer Halo Books.
+    pub offer_books: bool,
 }
 
 #[derive(Debug, PartialEq, uniffi::Enum)]
@@ -222,6 +224,7 @@ pub fn home(app: &Backend) -> Result<HomeView, String> {
         greeting: platform::greeting(platform::local_hour()).into(),
         resume,
         empty: shelves.library_tracks == 0,
+        offer_books: phone::offer_books(app)?,
         shelves: [
             shelf("Recently played", Group::RecentlyPlayed, shelves.recently_played),
             shelf("Most played", Group::MostPlayed, shelves.most_played),
@@ -527,7 +530,7 @@ fn hit(found: Found, title: String, about: String, cover: Option<String>) -> Hit
 }
 
 pub fn up_next(app: &Backend) -> Result<UpNext, String> {
-    let next = player::get_up_next(app)?.upcoming;
+    let next = sessions::music_up_next(app)?;
     let time = span(next.iter().filter_map(|t| t.duration_ms).sum());
     let about = match next.len() {
         0 => String::new(),

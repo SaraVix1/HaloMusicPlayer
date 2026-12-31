@@ -48,8 +48,13 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import com.saravix.halo.ui.AppearancePage
+import com.saravix.halo.ui.Books
 import com.saravix.halo.ui.DetailsSheet
 import com.saravix.halo.ui.Dock
 import com.saravix.halo.ui.Go
@@ -71,16 +76,26 @@ import com.saravix.halo.ui.SoundPage
 import com.saravix.halo.ui.Themed
 import com.saravix.halo.ui.UpNextPage
 import com.saravix.halo.ui.Welcome
+import com.saravix.halo.ui.app
 import com.saravix.halo.ui.asked
 import com.saravix.halo.ui.paint
 import com.saravix.halo.ui.say
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import uniffi.halo_ffi.Action
 import uniffi.halo_ffi.Group
 import uniffi.halo_ffi.MainPage
 import uniffi.halo_ffi.Phone
 
-class MainActivity : ComponentActivity() {
+/** Halo: the music. */
+class MainActivity : HaloActivity(books = false)
+
+/** Halo Books: the audiobooks, with an icon and a card of their own. */
+class BooksActivity : HaloActivity(books = true)
+
+abstract class HaloActivity(private val books: Boolean) : ComponentActivity() {
     private val permission =
         if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_AUDIO else Manifest.permission.READ_EXTERNAL_STORAGE
     private var allowed by mutableStateOf(false)
@@ -95,7 +110,9 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
-        setContent { Root(application as App, allowed) { ask.launch(permission) } }
+        // Turned off in Halo: its card goes too.
+        if (books) lifecycleScope.launch { (application as App).books.first { it == false }; finishAndRemoveTask() }
+        setContent { Root(application as App, books, allowed) { ask.launch(permission) } }
     }
 
     override fun onStart() {
@@ -116,7 +133,7 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun Root(app: App, allowed: Boolean, ask: () -> Unit) {
+private fun Root(app: App, books: Boolean, allowed: Boolean, ask: () -> Unit) {
     val context = LocalContext.current
     val dark = isSystemInDarkTheme()
     val looks by app.looks.collectAsStateWithLifecycle()
@@ -124,14 +141,14 @@ private fun Root(app: App, allowed: Boolean, ask: () -> Unit) {
     val phone = remember(LocalConfiguration.current) {
         Phone(Build.MANUFACTURER, dark, context.getColor(android.R.color.system_accent1_500).toUInt())
     }
-    val look = asked(looks, phone) { it.look(phone) } ?: return
-    SideEffect { (context as MainActivity).barsOn(look.dark) }
+    val look = asked(looks, phone) { it.look(phone, books) } ?: return
+    SideEffect { (context as HaloActivity).barsOn(look.dark) }
 
     val halo by app.halo.collectAsStateWithLifecycle()
     LaunchedEffect(halo, allowed) {
         if (allowed) halo?.send(Action.MusicAllowed(Environment.getExternalStorageDirectory().path))
     }
-    Themed(look) { if (allowed) Pages(app) else Welcome(ask) }
+    Themed(look) { if (!allowed) Welcome(ask) else if (books) Books(app) else Pages(app) }
 }
 
 /** The main pages, one on the other: each is a word, and what it shows. */
@@ -184,6 +201,7 @@ private fun Pages(app: App) {
     var sleep by rememberSaveable { mutableStateOf(false) }
     var details by rememberSaveable { mutableStateOf<Long?>(null) }
     val kept = rememberSaveableStateHolder()
+    val context = LocalContext.current
     val go = remember {
         object : Go {
             fun to(page: String) { if (open.last() != page) open = open + page; player = false; upNext = false; lyrics = false }
@@ -197,6 +215,7 @@ private fun Pages(app: App) {
             override fun sound() = to(SOUND)
             override fun sleep() { sleep = true }
             override fun lastfm() = to(LASTFM)
+            override fun books() = context.startActivity(Intent(context, BooksActivity::class.java))
             override fun details(song: Long) { details = song }
             override fun lyrics(song: Long) { sung = song.takeIf { it != app.player.value?.now?.song }; lyrics = true }
             override fun addTo(song: Long) { adding = song }
@@ -210,7 +229,6 @@ private fun Pages(app: App) {
         }
     }
 
-    val context = LocalContext.current
     val noBrowser = say.noBrowser
     LaunchedEffect(Unit) {
         for (link in app.links) try {
@@ -220,15 +238,13 @@ private fun Pages(app: App) {
         }
     }
 
-    val controls by app.controls.collectAsStateWithLifecycle()
-    val song = controls?.now?.song
-    val playing = controls?.isPlaying == true
+    // (Not as often as the position moves.)
+    val now by remember { app.player.map { it?.now?.song to (it?.isPlaying == true) }.distinctUntilChanged() }.collectAsStateWithLifecycle(null to false)
+    val (song, playing) = now
     val density = LocalDensity.current
     var dock by remember { mutableIntStateOf(0) }
     val bars = WindowInsets.systemBars.asPaddingValues()
     val room = PaddingValues(top = bars.calculateTopPadding(), bottom = with(density) { dock.toDp() } + 12.dp)
-    val notes = remember { SnackbarHostState() }
-    LaunchedEffect(Unit) { for (note in app.notes) notes.showSnackbar(note) }
 
     Box(Modifier.fillMaxSize().background(paint.back)) {
         val page = open.last()
@@ -241,9 +257,9 @@ private fun Pages(app: App) {
                     MainPage.SEARCH -> SearchPage(go, room, song)
                 }
                 SETTINGS -> SettingsPage(go, room)
-                APPEARANCE -> AppearancePage(go, room)
+                APPEARANCE -> AppearancePage(go::back, room)
                 LYRICS -> LyricSettingsPage(go, room)
-                SOUND -> SoundPage(go, room)
+                SOUND -> SoundPage(go::back, room)
                 LASTFM -> LastfmPage(go, room)
                 else -> if (page.startsWith(RULES)) RulesPage(page.removePrefix(RULES).toLong(), go, room) else ListPage(group(page), go, room, song)
             }
@@ -264,8 +280,16 @@ private fun Pages(app: App) {
         if (sleep) SleepSheet { sleep = false }
         details?.let { DetailsSheet(it) { details = null } }
         adding?.let { PlaylistSheet(it) { adding = null } }
-        SnackbarHost(notes, Modifier.align(Alignment.BottomCenter).padding(bottom = room.calculateBottomPadding())) {
-            Snackbar(it, shape = RoundedCornerShape(16.dp), containerColor = paint.onBack, contentColor = paint.back)
-        }
+        Notes(Modifier.align(Alignment.BottomCenter).padding(bottom = room.calculateBottomPadding()))
     }
+}
+
+/** What there is to tell, in the app that is in front. */
+@Composable
+fun Notes(modifier: Modifier) {
+    val app = app
+    val notes = remember { SnackbarHostState() }
+    val life = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(Unit) { life.repeatOnLifecycle(Lifecycle.State.RESUMED) { for (note in app.notes) notes.showSnackbar(note) } }
+    SnackbarHost(notes, modifier) { Snackbar(it, shape = RoundedCornerShape(16.dp), containerColor = paint.onBack, contentColor = paint.back) }
 }

@@ -22,16 +22,21 @@ pub fn start(minutes: Option<u32>, fade: bool, app: &Backend) -> Result<(), Stri
 }
 
 pub fn view(app: &Backend) -> Result<Option<Sleeping>, String> {
-    Ok(sleeping(&sleep_timer::get_sleep_timer(app.state::<SleepTimer>())?))
+    let book = halo_backend::commands::player::get_player_state(app.clone())?.book.is_some();
+    Ok(sleeping(&sleep_timer::get_sleep_timer(app.state::<SleepTimer>())?, book))
 }
 
-fn sleeping(info: &SleepTimerInfo) -> Option<Sleeping> {
+fn sleeping(info: &SleepTimerInfo, book: bool) -> Option<Sleeping> {
     if !info.active {
         return None;
     }
     let view = |short: String, when: String, again_ms| Sleeping { short, text: format!("Stops {when}. Cancel the sleep timer."), again_ms };
     Some(match info.remaining_secs {
-        _ if info.end_of_song => view("This song".into(), "at the end of this song".into(), 60_000),
+        // (What it stops after changes when a book follows music.)
+        _ if info.end_of_song => {
+            let what = if book { "chapter" } else { "song" };
+            view(format!("This {what}"), format!("at the end of this {what}"), 5_000)
+        }
         left => {
             let left = left.unwrap_or(0);
             let minutes = left / 60 + 1;
@@ -40,11 +45,11 @@ fn sleeping(info: &SleepTimerInfo) -> Option<Sleeping> {
     })
 }
 
-/// "Start, stops at 22:45". `day`: the phone shows 24 hours.
+/// "Start, stops at 22:45". `day`: the phone shows 24 hours. `book`: in Halo Books.
 #[uniffi::export]
-pub fn sleep_start(minutes: Option<u32>, day: bool) -> String {
+pub fn sleep_start(minutes: Option<u32>, day: bool, book: bool) -> String {
     match minutes.map(platform::local_time_in) {
-        None => "Start, stops after this song".into(),
+        None => format!("Start, stops after this {}", if book { "chapter" } else { "song" }),
         Some(None) => "Start".into(),
         Some(Some((h, m))) => format!("Start, stops at {}", time(h, m, day)),
     }
@@ -73,13 +78,14 @@ mod tests {
     #[test]
     fn time_left() {
         let info = |secs| SleepTimerInfo { active: true, end_of_song: false, remaining_secs: Some(secs), fade: true };
-        let at = |secs| sleeping(&info(secs)).map(|s| (s.short, s.again_ms)).unwrap();
+        let at = |secs| sleeping(&info(secs), false).map(|s| (s.short, s.again_ms)).unwrap();
         // (A timer of 30 minutes has 1799 whole seconds left when it starts.)
         assert_eq!(at(1799), ("30 min".into(), 60_000));
         assert_eq!(at(1740), ("30 min".into(), 1_000));
         assert_eq!(at(1739), ("29 min".into(), 60_000));
         assert_eq!(at(10), ("1 min".into(), 11_000));
-        assert_eq!(sleeping(&SleepTimerInfo { active: false, ..info(5) }), None);
-        assert_eq!(sleeping(&SleepTimerInfo { end_of_song: true, ..info(5) }).unwrap().short, "This song");
+        assert_eq!(sleeping(&SleepTimerInfo { active: false, ..info(5) }, false), None);
+        assert_eq!(sleeping(&SleepTimerInfo { end_of_song: true, ..info(5) }, false).unwrap().short, "This song");
+        assert_eq!(sleeping(&SleepTimerInfo { end_of_song: true, ..info(5) }, true).unwrap().short, "This chapter");
     }
 }

@@ -86,7 +86,7 @@ pub fn read_settings(conn: &Connection) -> Settings {
         conn.query_row("SELECT value FROM app_state WHERE key = ?1", [key], |r| r.get(0)).ok()
     };
     Settings {
-        enabled: get(ENABLED_PREF).as_deref() != Some("false"),
+        enabled: is_enabled(get(ENABLED_PREF).as_deref(), crate::audio::output::is_phone()),
         folders: get(FOLDERS_PREF)
             .and_then(|v| serde_json::from_str::<Vec<String>>(&v).ok())
             .unwrap_or_default(),
@@ -98,6 +98,28 @@ pub fn read_settings(conn: &Connection) -> Settings {
             .map(crate::audio::stretch::clamp_speed)
             .unwrap_or(DEFAULT_SPEED),
     }
+}
+
+/// On from the start on the desktop. On a phone books are an app of their own,
+/// which is there once it was asked for.
+fn is_enabled(saved: Option<&str>, phone: bool) -> bool {
+    saved.map_or(!phone, |v| v != "false")
+}
+
+/// Are there files that would be books if audiobooks were on?
+pub fn any_books(conn: &Connection) -> Result<bool, String> {
+    let err = |e: rusqlite::Error| e.to_string();
+    let genres = GENRES.map(|g| format!("'{g}'")).join(",");
+    conn.query_row(
+        &format!(
+            "SELECT EXISTS(SELECT 1 FROM tracks WHERE kind IN ('music', 'audiobook') AND lower(file_path) LIKE '%.m4b')
+                 OR EXISTS(SELECT 1 FROM tracks t JOIN track_genres tg ON tg.track_id = t.id JOIN genres g ON g.id = tg.genre_id
+                           WHERE t.kind IN ('music', 'audiobook') AND lower(trim(g.name)) IN ({genres}))"
+        ),
+        [],
+        |r| r.get(0),
+    )
+    .map_err(err)
 }
 
 /// A saved number of seconds (0–600), or `default`.
@@ -911,6 +933,26 @@ pub(crate) fn leave(conn: &Connection, handle: &crate::audio::PlayerHandle) {
     set_temporary(false);
 }
 
+/// Where the chapter that plays ends in its file: `(file, end, position)`.
+/// `None`: with its file, or no book plays. (The file is read once.)
+pub(crate) fn chapter_end(app: &Backend) -> Option<(i64, i64, i64)> {
+    static READ: Mutex<Option<(i64, Vec<i64>)>> = Mutex::new(None);
+    let snap = app.player().snapshot();
+    let conn = app.db().lock().ok()?;
+    sessions::active_book(&conn)?;
+    let (_, id, path) = current(&conn).filter(|c| snap.track_id == Some(c.1))?;
+    let duration = duration_of(&conn, id);
+    drop(conn);
+    let mut read = READ.lock().ok()?;
+    if read.as_ref().map(|r| r.0) != Some(id) {
+        *read = Some((id, chapter_starts(&path)));
+    }
+    let starts = &read.as_ref()?.1;
+    let pos = snap.position_ms as i64;
+    let (chapter, _, end) = chapter_range(starts, pos, duration);
+    (chapter + 1 < starts.len()).then_some((id, end, pos))
+}
+
 /// Previous / Next in a book: the chapter or file before / after, always (no
 /// restart of the current one), at the place it was left a moment ago.
 pub(crate) fn step_book(app: &Backend, forward: bool) -> Result<(), String> {
@@ -1493,6 +1535,12 @@ mod tests {
 
     fn s(v: &[&str]) -> Vec<String> {
         v.iter().map(|x| x.to_string()).collect()
+    }
+
+    #[test]
+    fn a_phone_waits_to_be_asked() {
+        assert!(is_enabled(None, false) && !is_enabled(None, true));
+        assert!(is_enabled(Some("true"), true) && !is_enabled(Some("false"), false));
     }
 
     #[test]

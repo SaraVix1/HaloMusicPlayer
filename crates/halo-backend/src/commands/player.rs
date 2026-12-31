@@ -259,7 +259,7 @@ pub fn emit_state(app: &Backend) {
     }
 }
 
-fn fetch_current_track(conn: &Connection, track_id: i64) -> Option<CurrentTrack> {
+pub(crate) fn fetch_current_track(conn: &Connection, track_id: i64) -> Option<CurrentTrack> {
     conn.query_row(
         "SELECT t.id, t.title, t.album_name, t.album_art_path, t.file_path, t.rating,
                 (SELECT GROUP_CONCAT(name, '||') FROM (
@@ -703,9 +703,7 @@ pub fn set_shuffle(app: Backend, enabled: bool) -> Result<(), String> {
         let db = app.state::<Mutex<Connection>>();
         let conn = db.lock().map_err(|e| e.to_string())?;
         if sessions::active_book(&conn).is_some() {
-            // For the waiting music (an order is made when it returns).
-            let music = sessions::Music { shuffle: enabled, order: None, ..sessions::read_music(&conn) };
-            return sessions::write_music(&conn, &music);
+            return sessions::shuffle_waiting(&conn, enabled);
         }
         write_string(&conn, KEY_SHUFFLE, if enabled { "1" } else { "0" })?;
         // Fresh order starting from the current track, or drop it.
@@ -766,7 +764,7 @@ pub(crate) fn queue_track(conn: &Connection, table: &str, position: i64) -> Resu
     Ok(queue_tracks(conn, table, Some(position))?.pop())
 }
 
-fn queue_tracks(conn: &Connection, table: &str, position: Option<i64>) -> Result<Vec<QueueTrack>, String> {
+pub(crate) fn queue_tracks(conn: &Connection, table: &str, position: Option<i64>) -> Result<Vec<QueueTrack>, String> {
     let mut stmt = conn
         .prepare(&format!(
             "SELECT q.id, q.position, t.id, t.title, t.album_name, t.duration_ms,
@@ -832,7 +830,7 @@ pub fn get_up_next(app: &Backend) -> Result<UpNext, String> {
 
 /// Queue indices for the panel: (playing, upcoming in play order). Not
 /// started yet (no current index): the whole queue is upcoming.
-fn up_next_indices(order: Option<&ShuffleOrder>, current: Option<i64>, len: i64) -> (Option<i64>, Vec<i64>) {
+pub(crate) fn up_next_indices(order: Option<&ShuffleOrder>, current: Option<i64>, len: i64) -> (Option<i64>, Vec<i64>) {
     match (order, current) {
         (Some(o), Some(_)) => (o.current(), o.upcoming().to_vec()),
         (Some(o), None) => (None, o.order.clone()),
@@ -862,7 +860,7 @@ pub fn move_up_next(app: Backend, from: usize, to: usize) -> Result<(), String> 
             let base = current.map_or(0, |c| c + 1);
             let (a, b) = (base + from as i64, base + to as i64);
             if a < len && b < len {
-                move_queue_position(&conn, a, b)?;
+                move_queue_position(&conn, "queue", a, b)?;
             }
         }
     }
@@ -872,19 +870,19 @@ pub fn move_up_next(app: Backend, from: usize, to: usize) -> Result<(), String> 
 
 /// Move the entry at position `a` to position `b`, shifting the ones in
 /// between; positions stay contiguous (one transaction).
-fn move_queue_position(conn: &Connection, a: i64, b: i64) -> Result<(), String> {
+pub(crate) fn move_queue_position(conn: &Connection, table: &str, a: i64, b: i64) -> Result<(), String> {
     if a == b {
         return Ok(());
     }
     let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
     let run = |sql: &str, p: &[&dyn rusqlite::ToSql]| tx.execute(sql, p).map(|_| ()).map_err(|e| e.to_string());
-    run("UPDATE queue SET position = -1 WHERE position = ?1", &[&a])?;
+    run(&format!("UPDATE {table} SET position = -1 WHERE position = ?1"), &[&a])?;
     if a < b {
-        run("UPDATE queue SET position = position - 1 WHERE position > ?1 AND position <= ?2", &[&a, &b])?;
+        run(&format!("UPDATE {table} SET position = position - 1 WHERE position > ?1 AND position <= ?2"), &[&a, &b])?;
     } else {
-        run("UPDATE queue SET position = position + 1 WHERE position >= ?1 AND position < ?2", &[&b, &a])?;
+        run(&format!("UPDATE {table} SET position = position + 1 WHERE position >= ?1 AND position < ?2"), &[&b, &a])?;
     }
-    run("UPDATE queue SET position = ?1 WHERE position = -1", &[&b])?;
+    run(&format!("UPDATE {table} SET position = ?1 WHERE position = -1"), &[&b])?;
     tx.commit().map_err(|e| e.to_string())
 }
 
@@ -1464,16 +1462,16 @@ mod tests {
         let conn = test_db("move", 6);
         replace_queue(&conn, &[0, 1, 2, 3, 4, 5]).unwrap();
         // Last → right after the current one (position 1).
-        move_queue_position(&conn, 5, 1).unwrap();
+        move_queue_position(&conn, "queue", 5, 1).unwrap();
         assert_eq!(order(&conn), [0, 5, 1, 2, 3, 4]);
         assert!(contiguous(&conn));
         // And back down.
-        move_queue_position(&conn, 1, 5).unwrap();
+        move_queue_position(&conn, "queue", 1, 5).unwrap();
         assert_eq!(order(&conn), [0, 1, 2, 3, 4, 5]);
-        move_queue_position(&conn, 2, 3).unwrap();
+        move_queue_position(&conn, "queue", 2, 3).unwrap();
         assert_eq!(order(&conn), [0, 1, 3, 2, 4, 5]);
         assert!(contiguous(&conn));
-        move_queue_position(&conn, 4, 4).unwrap();
+        move_queue_position(&conn, "queue", 4, 4).unwrap();
         assert_eq!(order(&conn), [0, 1, 3, 2, 4, 5]);
     }
 

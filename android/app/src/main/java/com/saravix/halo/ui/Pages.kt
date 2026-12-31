@@ -48,6 +48,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalFocusManager
@@ -67,6 +69,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.map
 import uniffi.halo_ffi.Action
+import uniffi.halo_ffi.BookAction
 import uniffi.halo_ffi.Found
 import uniffi.halo_ffi.Group
 import uniffi.halo_ffi.Hit
@@ -93,6 +96,8 @@ interface Go {
     fun sound()
     fun sleep()
     fun lastfm()
+    /** The other app. */
+    fun books()
     fun details(song: Long)
     fun lyrics(song: Long)
     /** To a playlist to pick. */
@@ -120,6 +125,7 @@ fun HomePage(go: Go, room: PaddingValues, playing: Boolean, song: Long?) {
             if (scanning == null) item { Box(Modifier.fillMaxWidth().padding(16.dp), Alignment.Center) { Pill(say.lookAgain, Ic.Refresh, strong = true) { app.send(Action.Scan) } } }
         }
         scanning?.takeIf { !home.empty }?.let { item { Words(it.text, 13.sp, color = paint.quiet, modifier = Modifier.padding(20.dp, 0.dp, 20.dp, 10.dp)) } }
+        if (home.offerBooks) item { BooksOffer() }
         home.resume?.let { r -> item { if (look.material) ResumeCard(r, playing) else ResumeHero(r, playing) } }
         if (material && !home.empty) item {
             Row(Modifier.padding(16.dp, 12.dp, 16.dp, 0.dp), Arrangement.spacedBy(8.dp)) {
@@ -135,6 +141,25 @@ fun HomePage(go: Go, room: PaddingValues, playing: Boolean, song: Long?) {
                     items(shelf.tiles) { AlbumTile(it, Modifier.width(if (large) 148.dp else 132.dp)) { go.list(it.list) } }
                 }
             }
+        }
+    }
+}
+
+/** Once, when there are audiobooks among the songs. */
+@Composable
+private fun BooksOffer() {
+    val app = app
+    Column(Modifier.padding(16.dp, 0.dp, 16.dp, 12.dp).fillMaxWidth().clip(cardShape).background(paint.card).padding(16.dp), Arrangement.spacedBy(12.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+            Pic(Ic.Book, 24.dp, paint.main)
+            Column(Modifier.weight(1f), Arrangement.spacedBy(4.dp)) {
+                Words(say.offerBooks, 16.sp, FontWeight.SemiBold, lines = 3)
+                Words(say.offerBooksAbout, 14.sp, color = paint.quiet, lines = 6)
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Pill(say.notNow, null, Modifier.weight(1f)) { app.send(Action.Book(BookAction.Decline)) }
+            Pill(say.turnOn, null, Modifier.weight(1f), strong = true) { app.send(Action.Book(BookAction.Turn(true))) }
         }
     }
 }
@@ -188,9 +213,9 @@ fun AlbumTile(t: Tile, modifier: Modifier, onClick: () -> Unit) {
 }
 
 @Composable
-fun Nothing(title: String, about: String) {
+fun Nothing(title: String, about: String, ic: Ic = Ic.Note) {
     Column(Modifier.fillMaxWidth().padding(32.dp, 48.dp, 32.dp, 8.dp), Arrangement.spacedBy(8.dp), Alignment.CenterHorizontally) {
-        Pic(Ic.Note, 40.dp, paint.quiet)
+        Pic(ic, 40.dp, paint.quiet)
         Words(title, 20.sp, FontWeight.SemiBold)
         Words(about, 15.sp, color = paint.quiet, lines = 4, align = TextAlign.Center)
     }
@@ -419,21 +444,7 @@ fun SearchPage(go: Go, room: PaddingValues, song: Long?) {
         }
     }
     Column(Modifier.padding(top = room.calculateTopPadding())) {
-        Row(
-            Modifier.padding(16.dp, 12.dp).fillMaxWidth().height(56.dp).clip(if (look.material) CircleShape else RoundedCornerShape(16.dp))
-                .background(if (look.material) paint.high else paint.card).padding(start = 18.dp, end = 4.dp),
-            Arrangement.spacedBy(12.dp), Alignment.CenterVertically,
-        ) {
-            Pic(Ic.Search, 22.dp, paint.quiet)
-            BasicTextField(
-                text, { text = it }, Modifier.weight(1f).semantics { contentDescription = say.searchLabel },
-                textStyle = TextStyle(paint.onBack, 17.sp, FontWeight.Medium, fontFamily = face), singleLine = true,
-                cursorBrush = SolidColor(paint.main), keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = { focus.clearFocus() }),
-                decorationBox = { field -> Box { if (text.isEmpty()) Words(say.searchHint, 17.sp, color = paint.quiet); field() } },
-            )
-            if (text.isNotEmpty()) IconBtn(Ic.Close, say.clear, pic = 20.dp, color = paint.quiet) { text = "" }
-        }
+        SearchField(text, say.searchLabel, say.searchHint) { text = it }
         // Above the bar, or the keyboard.
         val keys = WindowInsets.ime.asPaddingValues().calculateBottomPadding()
         val below = PaddingValues(bottom = maxOf(room.calculateBottomPadding(), keys))
@@ -442,6 +453,26 @@ fun SearchPage(go: Go, room: PaddingValues, song: Long?) {
             Chips(pick.search.map { it.name }, only) { only = it }
             Results(settled, pick.search[only].only, below, song, ::use) { focus.clearFocus(); go.menu(it) }
         }
+    }
+}
+
+@Composable
+fun SearchField(text: String, name: String, hint: String, asked: FocusRequester? = null, onText: (String) -> Unit) {
+    val focus = LocalFocusManager.current
+    Row(
+        Modifier.padding(16.dp, 12.dp).fillMaxWidth().height(56.dp).clip(if (look.material) CircleShape else RoundedCornerShape(16.dp))
+            .background(if (look.material) paint.high else paint.card).padding(start = 18.dp, end = 4.dp),
+        Arrangement.spacedBy(12.dp), Alignment.CenterVertically,
+    ) {
+        Pic(Ic.Search, 22.dp, paint.quiet)
+        BasicTextField(
+            text, onText, Modifier.weight(1f).then(if (asked != null) Modifier.focusRequester(asked) else Modifier).semantics { contentDescription = name },
+            textStyle = TextStyle(paint.onBack, 17.sp, FontWeight.Medium, fontFamily = face), singleLine = true,
+            cursorBrush = SolidColor(paint.main), keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            keyboardActions = KeyboardActions(onSearch = { focus.clearFocus() }),
+            decorationBox = { field -> Box { if (text.isEmpty()) Words(hint, 17.sp, color = paint.quiet); field() } },
+        )
+        if (text.isNotEmpty()) IconBtn(Ic.Close, say.clear, pic = 20.dp, color = paint.quiet) { onText("") }
     }
 }
 
@@ -532,6 +563,12 @@ fun SettingsPage(go: Go, room: PaddingValues) {
             if (lastfm?.available == true) ({ SettingRow(Ic.Lastfm, say.lastfm, if (lastfm.step == LastfmStep.CONNECTED) lastfm.title else say.lastfmAbout, go::lastfm, more) }) else null,
         )
         Together(*rows.toTypedArray())
+        Gap(12.dp)
+        val books = app.books.collectAsStateWithLifecycle().value == true
+        val switch: @Composable () -> Unit = {
+            SwitchRow(Ic.Book, say.books, if (books) say.booksOnAbout else say.booksAbout, books) { app.send(Action.Book(BookAction.Turn(it))) }
+        }
+        if (books) Together(switch, { SettingRow(Ic.Right, say.openBooks, null, go::books) }) else Together(switch)
         Gap(12.dp)
         Together(
             { SettingRow(Ic.Refresh, say.newSongs, scanning?.count ?: say.newSongsAbout, { app.send(Action.Scan) }) },

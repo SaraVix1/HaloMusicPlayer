@@ -1,13 +1,17 @@
 package com.saravix.halo
 
 import android.app.Application
+import android.content.ComponentName
+import android.content.pm.PackageManager
 import kotlin.concurrent.thread
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import uniffi.halo_ffi.Action
+import uniffi.halo_ffi.BookNow
 import uniffi.halo_ffi.Group
 import uniffi.halo_ffi.Halo
+import uniffi.halo_ffi.JumpView
 import uniffi.halo_ffi.Listener
 import uniffi.halo_ffi.Places
 import uniffi.halo_ffi.PlayerView
@@ -19,6 +23,14 @@ class App : Application(), Listener {
     val halo = MutableStateFlow<Halo?>(null)
     val player = MutableStateFlow<PlayerView?>(null)
     val controls = MutableStateFlow<PlayerView?>(null)
+    /** Halo Books: the book that plays or was last heard. */
+    val book = MutableStateFlow<BookNow?>(null)
+    /** Counts up when a book, its progress or a setting about books changed. */
+    val shelf = MutableStateFlow(0)
+    /** Halo Books is there; null until Rust says. */
+    val books = MutableStateFlow<Boolean?>(null)
+    /** How to play another file of a book; null: nothing to ask. */
+    val question = MutableStateFlow<JumpView?>(null)
     /** Counts up when the library changed. */
     val changes = MutableStateFlow(0)
     /** Counts up when "Up next" changed. */
@@ -53,10 +65,26 @@ class App : Application(), Listener {
         sound.follow()
     }
 
+    /** The second icon in the phone's list of apps. */
+    private fun icon(on: Boolean) {
+        val it = ComponentName(this, BooksActivity::class.java)
+        val now = packageManager.getComponentEnabledSetting(it) == PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+        if (now == on) return
+        val state = if (on) PackageManager.COMPONENT_ENABLED_STATE_ENABLED else PackageManager.COMPONENT_ENABLED_STATE_DEFAULT
+        packageManager.setComponentEnabledSetting(it, state, PackageManager.DONT_KILL_APP)
+    }
+
     fun send(action: Action) { halo.value?.send(action) }
 
     override fun player(view: PlayerView) { player.value = view }
     override fun controls(view: PlayerView) { controls.value = view }
+    override fun book(view: BookNow?) { book.value = view }
+    override fun books(on: Boolean) {
+        icon(on)
+        books.value = on
+        shelf.update { it + 1 }
+    }
+    override fun ask(question: JumpView) { this.question.value = question }
     override fun library() { changes.update { it + 1 } }
     override fun scanning(now: Scanning?) { scanning.value = now }
     override fun look() { looks.update { it + 1 } }

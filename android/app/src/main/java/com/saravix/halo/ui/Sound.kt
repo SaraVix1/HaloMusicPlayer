@@ -63,7 +63,7 @@ import uniffi.halo_ffi.decibels
 import uniffi.halo_ffi.widthText
 
 @Composable
-fun SoundPage(go: Go, room: PaddingValues) {
+fun SoundPage(onBack: () -> Unit, room: PaddingValues) {
     val app = app
     val sounds by app.sounds.collectAsStateWithLifecycle()
     val v = asked(sounds) { it.sound() } ?: return
@@ -71,7 +71,7 @@ fun SoundPage(go: Go, room: PaddingValues) {
     var deleting by rememberSaveable { mutableStateOf(false) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(room), Arrangement.spacedBy(12.dp)) {
         Column {
-            BackBar(say.sound, go::back) { SwitchBtn(say.equalizer, v.on) { app.send(Action.TurnEqualizer(it)) } }
+            BackBar(say.sound, onBack) { SwitchBtn(say.equalizer, v.on) { app.send(Action.TurnEqualizer(it)) } }
             Chips(v.presets.map { it.name }, v.chosen?.toInt() ?: -1) { app.send(Action.PickPreset(v.presets[it].preset)) }
         }
         Row(Modifier.padding(horizontal = 16.dp).fillMaxWidth().clip(cardShape).background(paint.card).padding(6.dp, 14.dp)) {
@@ -185,8 +185,8 @@ private fun DrawScope.bar(color: Color, x: Float, top: Float, end: Float, w: Flo
 }
 
 @Composable
-private fun DialRow(name: String, dial: Dial, text: (Float) -> String, onSet: (Float) -> Unit) {
-    val held = held(dial.at, dial.step, 0f..dial.max)
+fun DialRow(name: String, dial: Dial, text: (Float) -> String, titled: Boolean = true, onSet: (Float) -> Unit) {
+    val held = held(dial.at, dial.step, dial.min..dial.max)
     val at = held.value ?: dial.at
     val set by rememberUpdatedState(onSet)
     val now by rememberUpdatedState(at)
@@ -194,7 +194,7 @@ private fun DialRow(name: String, dial: Dial, text: (Float) -> String, onSet: (F
     val (main, track, knob) = Triple(paint.main, paint.track, paint.onBack)
     val words = text(at)
     Column(Modifier.padding(20.dp, 14.dp, 20.dp, 8.dp)) {
-        Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
+        if (titled) Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
             Words(name, 16.sp, FontWeight.Medium)
             Words(words, 16.sp, FontWeight.Medium, paint.main)
         }
@@ -203,34 +203,30 @@ private fun DialRow(name: String, dial: Dial, text: (Float) -> String, onSet: (F
                 .semantics {
                     contentDescription = name
                     stateDescription = words
-                    progressBarRangeInfo = ProgressBarRangeInfo(at, 0f..dial.max, (dial.max / dial.step).roundToInt() - 1)
+                    progressBarRangeInfo = ProgressBarRangeInfo(at, dial.min..dial.max, ((dial.max - dial.min) / dial.step).roundToInt() - 1)
                     setProgress { set(held.to(it)); true }
                 }
-                .pointerInput(dial.max) { detectTapGestures { set(held.to(it.x / size.width * dial.max)) } }
+                .pointerInput(dial.max) { detectTapGestures { set(held.to(dial.min + it.x / size.width * (dial.max - dial.min))) } }
                 .pointerInput(dial.max) {
                     detectHorizontalDragGestures(
                         onDragStart = { held.start(now) }, onDragEnd = { held.finger = false }, onDragCancel = { held.finger = false },
-                    ) { change, by -> change.consume(); held.by(by / size.width * dial.max)?.let(set) }
+                    ) { change, by -> change.consume(); held.by(by / size.width * (dial.max - dial.min))?.let(set) }
                 },
         ) {
             val y = size.height / 2
-            val pad = if (material) 2.dp.toPx() else 9.dp.toPx()
-            val x = pad + (size.width - 2 * pad) * at / dial.max
+            val part = (at - dial.min) / (dial.max - dial.min)
             if (material) {
+                val pad = 2.dp.toPx()
+                val x = pad + (size.width - 2 * pad) * part
                 val h = 16.dp.toPx()
                 val gap = 8.dp.toPx()
-                fun part(color: Color, from: Float, to: Float) {
+                fun bar(color: Color, from: Float, to: Float) {
                     if (to - from > 1f) drawRoundRect(color, Offset(from, y - h / 2), Size(to - from, h), CornerRadius(minOf(h, to - from) / 2))
                 }
-                part(main, 0f, x - gap)
-                part(track, x + gap, size.width)
+                bar(main, 0f, x - gap)
+                bar(track, x + gap, size.width)
                 drawLine(main, Offset(x, y - 18.dp.toPx()), Offset(x, y + 18.dp.toPx()), 4.dp.toPx(), StrokeCap.Round)
-            } else {
-                val w = 4.dp.toPx()
-                drawLine(track, Offset(w / 2, y), Offset(size.width - w / 2, y), w, StrokeCap.Round)
-                drawLine(main, Offset(w / 2, y), Offset(x, y), w, StrokeCap.Round)
-                drawCircle(knob, 9.dp.toPx(), Offset(x, y))
-            }
+            } else line(part, main, track, knob)
         }
     }
 }

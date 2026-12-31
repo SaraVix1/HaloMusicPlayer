@@ -8,6 +8,9 @@ A section describes the version as it ships, compared with the previous regular 
 
 ## 0.1.11
 
+### Changed
+- *Sleep timer:* while an audiobook plays, "End of song" is now "End of this chapter" and stops there, not at the end of a file that can last hours.
+
 ### Fixed
 - OGG files play. They showed up in the library, but Halo couldn't open them.
 - No more click or crackle when you jump to another place in a song, or skip to another song.

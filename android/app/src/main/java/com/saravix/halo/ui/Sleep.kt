@@ -45,16 +45,14 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import uniffi.halo_ffi.Action
 import uniffi.halo_ffi.SleepChoice
+import uniffi.halo_ffi.Sleeping
 import uniffi.halo_ffi.sleepStart
 
 /** In now playing: opens the sleep timer, or shows what is left of it and cancels it. */
 @Composable
 fun SleepBtn(onOpen: () -> Unit) {
     val app = app
-    val sleeps by app.sleeps.collectAsStateWithLifecycle()
-    var turn by remember { mutableIntStateOf(0) }
-    val left = asked(sleeps, turn) { it.sleeping() }
-    LaunchedEffect(left, turn) { if (left != null) { delay(left.againMs.toLong()); turn++ } }
+    val left = sleeping()
     if (left == null) IconBtn(Ic.Moon, say.sleepTimer, Modifier.width(SIDE), pic = 22.dp, color = paint.quiet, onClick = onOpen)
     else Column(
         Modifier.width(SIDE).clip(RoundedCornerShape(12.dp)).clickable(role = Role.Button) { app.send(Action.CancelSleep) }
@@ -66,12 +64,30 @@ fun SleepBtn(onOpen: () -> Unit) {
     }
 }
 
+@Composable
+private fun sleeping(): Sleeping? {
+    val sleeps by app.sleeps.collectAsStateWithLifecycle()
+    var turn by remember { mutableIntStateOf(0) }
+    val left = asked(sleeps, turn) { it.sleeping() }
+    LaunchedEffect(left, turn) { if (left != null) { delay(left.againMs.toLong()); turn++ } }
+    return left
+}
+
+/** The same on a book's page. */
+@Composable
+fun SleepPill(modifier: Modifier, onOpen: () -> Unit) {
+    val app = app
+    val left = sleeping()
+    if (left == null) Pill(say.sleepTimer, Ic.Moon, modifier, onClick = onOpen)
+    else Pill(left.short, Ic.Moon, modifier.semantics { contentDescription = left.text }, strong = true) { app.send(Action.CancelSleep) }
+}
+
 /** Either side of the stars. */
 val SIDE = 56.dp
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SleepSheet(onClose: () -> Unit) {
+fun SleepSheet(book: Boolean = false, onClose: () -> Unit) {
     val app = app
     val context = LocalContext.current
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -83,7 +99,7 @@ fun SleepSheet(onClose: () -> Unit) {
     var fade by rememberSaveable { mutableStateOf(true) }
     val minutes = all[chosen].minutes.takeIf { !end }
     // (The time goes on while one chooses.)
-    val start by produceState("", minutes) { while (true) { value = sleepStart(minutes, DateFormat.is24HourFormat(context)); delay(1000) } }
+    val start by produceState("", minutes) { while (true) { value = sleepStart(minutes, DateFormat.is24HourFormat(context), book); delay(1000) } }
     ModalBottomSheet(onClose, sheetState = sheet, containerColor = paint.card, contentColor = paint.onBack) {
         Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp, 0.dp, 16.dp, 16.dp), Arrangement.spacedBy(8.dp)) {
             Words(say.sleepTimer, 22.sp, FontWeight.SemiBold, modifier = Modifier.padding(4.dp, 0.dp, 4.dp, 8.dp).semantics { heading() })
@@ -96,7 +112,7 @@ fun SleepSheet(onClose: () -> Unit) {
                 }
             }
             Column(Modifier.padding(vertical = 4.dp)) {
-                SwitchRow(Ic.Note, say.endOfSong, null, end) { end = it }
+                SwitchRow(if (book) Ic.Book else Ic.Note, if (book) say.endOfChapter else say.endOfSong, null, end) { end = it }
                 SwitchRow(Ic.Sound, say.fadeOut, say.fadeOutAbout, fade) { fade = it }
             }
             Pill(start, Ic.Moon, Modifier.fillMaxWidth(), strong = true, height = 56.dp) {
