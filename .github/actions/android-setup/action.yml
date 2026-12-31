@@ -19,6 +19,13 @@ runs:
         (yes || true) | "$sdk" --licenses > /dev/null || true
         "$sdk" "platforms;android-37.2" "build-tools;$tools" "ndk;$ndk" > /dev/null
 
+    # The Kotlin bindings are read from a library built for this machine first.
+    - name: Libraries for the build machine
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends pkg-config libasound2-dev libdbus-1-dev
+
     - name: Install Rust stable
       uses: dtolnay/rust-toolchain@stable
       with:
