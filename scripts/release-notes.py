@@ -7,8 +7,8 @@
 
 A version's notes are the lines under its `## <version>` heading, up to the next
 `## ` heading. HTML comments don't count. Exits with an error when the heading is
-missing or has no notes: release.yml needs them for every stable release, and CI
-checks them on PRs into main.
+missing or has no notes: release.yml needs them for every stable release, and
+release-stable.yml checks them before it moves main.
 """
 
 import re

@@ -9,8 +9,8 @@
     python3 scripts/bump-version.py --after 0.1.8 --released-changelog FILE
         # the same, where FILE is CHANGELOG.md as it was released (from the
         # v0.1.8 tag): bullets under `## 0.1.8` here that the release didn't
-        # have (a hotfix released 0.1.8 instead of this branch, or a PR landed
-        # here while the release built) move under the new version, and
+        # have (a PR landed here while the release built) move under the new
+        # version, and
         # `## 0.1.8` becomes the released text
 
 The version lives once in the root Cargo.toml (`[workspace.package]`); the
@@ -137,7 +137,7 @@ def main() -> None:
             sys.exit("usage: bump-version.py --after <released version> [--released-changelog <file>]")
         released = args[1].removeprefix("v")
         if parse(current()) > parse(released):
-            return  # already past the release (bumped by hand, or a hotfix)
+            return  # already past the release (bumped by hand)
         nxt = patch_bump(released)
     else:
         nxt = args[0] if args else patch_bump(current())

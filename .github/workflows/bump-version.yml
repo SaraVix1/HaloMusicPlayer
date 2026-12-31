@@ -2,10 +2,9 @@ name: Bump version
 
 # After a stable release vX, move dev to the next version (X + 1 patch), so dev
 # always carries the upcoming version: previews are v<version>-preview.N and the
-# next dev -> main merge releases v<version>.
+# next stable release (release-stable.yml) is v<version>. Only dev changes:
+# nothing ever goes from main to dev.
 #
-# First main is brought into dev (fast-forward, or a merge when dev moved), so
-# the release's merge commit is in dev and GitHub stops offering main -> dev.
 # The bump commit goes to a temporary bot/bump-<version> branch, the full CI
 # runs on it, and only if CI passes is dev fast-forwarded to it. If dev moved
 # while CI ran, nothing lands: run this workflow again by hand (Run workflow,
@@ -57,7 +56,6 @@ jobs:
             exit 1
           fi
 
-      # Full history: bringing main into dev needs the merge base.
       - uses: actions/checkout@v5
         with:
           ref: dev
@@ -69,37 +67,11 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-      # Each dev -> main merge leaves a merge commit on main that dev lacks, so
-      # GitHub keeps offering a main -> dev PR. Bring main into dev first: a
-      # fast-forward when dev hasn't moved since the release, else a merge
-      # commit (clean: main's content came from dev). If it conflicts (after a
-      # hotfix) it is skipped with a warning; merge main back by hand (HAZARDS).
-      - name: Bring main into dev
-        id: sync
-        env:
-          RELEASED: ${{ inputs.released }}
-        run: |
-          before=$(git rev-parse HEAD)
-          git fetch --no-tags origin main
-          if git merge-base --is-ancestor origin/main HEAD; then
-            echo "dev already contains main."
-          elif git merge --ff-only origin/main 2>/dev/null; then
-            echo "dev fast-forwarded to main."
-          elif git merge --no-edit -m "Merge main into dev after ${RELEASED#v}" origin/main; then
-            echo "Merged main into dev."
-          else
-            git merge --abort
-            echo "::warning::main doesn't merge cleanly into dev (a hotfix?): skipped. Merge main into dev by hand with a PR (docs/HAZARDS.md)."
-          fi
-          if [ "$(git rev-parse HEAD)" != "$before" ]; then
-            echo "synced=true" >> "$GITHUB_OUTPUT"
-          fi
-
       # Prints nothing when dev is already past the released version (e.g. it
-      # was bumped by hand, or a hotfix released an older line).
+      # was bumped by hand).
       # With CHANGELOG.md as released (from the tag), notes on dev that the
-      # release didn't have (a hotfix released this version, or a PR landed on
-      # dev while the release built) move under the new version.
+      # release didn't have (a PR landed on dev while the release built) move
+      # under the new version.
       - name: Bump to the version after the release
         id: bump
         env:
@@ -121,21 +93,14 @@ jobs:
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
-      # Also runs with only the main sync to land (dev already past the
-      # release).
       - name: Commit and push to a temporary branch
         id: push
-        if: steps.bump.outputs.version != '' || steps.sync.outputs.synced == 'true'
+        if: steps.bump.outputs.version != ''
         env:
           VERSION: ${{ steps.bump.outputs.version }}
-          RELEASED: ${{ inputs.released }}
         run: |
-          if [ -n "$VERSION" ]; then
-            git commit -am "Bump version to $VERSION"
-            branch="bot/bump-$VERSION"
-          else
-            branch="bot/sync-main-${RELEASED#v}"
-          fi
+          git commit -am "Bump version to $VERSION"
+          branch="bot/bump-$VERSION"
           git push --force origin "HEAD:refs/heads/$branch"
           echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           echo "branch=$branch" >> "$GITHUB_OUTPUT"
@@ -178,5 +143,5 @@ jobs:
             exit 1
           fi
           git push origin "$SHA:refs/heads/dev"
-          echo "dev is now at ${VERSION:-the same version, with main merged in}"
+          echo "dev is now at $VERSION"
           git push origin --delete "$BRANCH"
