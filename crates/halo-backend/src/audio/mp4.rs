@@ -1,12 +1,15 @@
-//! MP4 / M4A / M4B decoding.
+//! MP4 / M4A / M4B and OGG decoding.
 //!
 //! rodio 0.20 hands symphonia a media source without a byte length, and
 //! symphonia's MP4 reader needs one (it jumps to the `moov` box, which most
 //! files — everything ffmpeg writes without `faststart` — keep at the end).
 //! rodio then panics ("Seek errors should not occur during initialization"),
 //! taking the whole audio thread with it. This is rodio's own symphonia
-//! decoder (MIT / Apache-2.0, `rodio/src/decoder/symphonia.rs`), trimmed to MP4
-//! and fed a source that knows its length.
+//! decoder (MIT / Apache-2.0, `rodio/src/decoder/symphonia.rs`), trimmed to
+//! these formats and fed a source that knows its length.
+//!
+//! OGG is the same story: symphonia's reader panics on the first seek without a
+//! length. (rodio 0.20 can't open OGG at all: it never enables the container.)
 
 use std::io::{Read, Seek, SeekFrom};
 use std::time::Duration;
@@ -26,15 +29,21 @@ use symphonia::core::units::{self, Time};
 /// Decoder errors are not fatal; more than this many in a row are.
 const MAX_DECODE_RETRIES: usize = 3;
 
-/// Does this stream start like an MP4 file (`ftyp` box)? Leaves it at the start.
-pub fn looks_like_mp4(input: &mut dyn MediaInput) -> bool {
+/// The extension of the format when it is one for [`SizedDecoder`], from the
+/// stream's first bytes. Leaves it at the start.
+pub fn needs_length(input: &mut dyn MediaInput) -> Option<&'static str> {
     let mut head = [0u8; 8];
-    let ok = input.seek(SeekFrom::Start(0)).is_ok() && input.read_exact(&mut head).is_ok() && &head[4..8] == b"ftyp";
+    let ok = input.seek(SeekFrom::Start(0)).is_ok() && input.read_exact(&mut head).is_ok();
     let _ = input.seek(SeekFrom::Start(0));
-    ok
+    match &head {
+        _ if !ok => None,
+        [_, _, _, _, b'f', b't', b'y', b'p'] => Some("m4a"),
+        [b'O', b'g', b'g', b'S', ..] => Some("ogg"),
+        _ => None,
+    }
 }
 
-/// The input plus its length, which symphonia's MP4 reader insists on.
+/// The input plus its length, which symphonia's MP4 and OGG readers insist on.
 struct SizedSource {
     inner: Box<dyn MediaInput>,
     len: u64,
@@ -62,7 +71,7 @@ impl MediaSource for SizedSource {
     }
 }
 
-pub struct Mp4Decoder {
+pub struct SizedDecoder {
     decoder: Box<dyn Decoder>,
     current_frame_offset: usize,
     format: Box<dyn FormatReader>,
@@ -71,21 +80,21 @@ pub struct Mp4Decoder {
     spec: SignalSpec,
 }
 
-impl Mp4Decoder {
-    pub fn new(mut input: Box<dyn MediaInput>) -> Result<Self, String> {
+impl SizedDecoder {
+    pub fn new(mut input: Box<dyn MediaInput>, extension: &str) -> Result<Self, String> {
         let len = input.seek(SeekFrom::End(0)).map_err(|e| e.to_string())?;
         input.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
         let mss = MediaSourceStream::new(Box::new(SizedSource { inner: input, len }), Default::default());
-        match Self::init(mss) {
+        match Self::init(mss, extension) {
             Ok(Some(d)) => Ok(d),
             Ok(None) => Err("decode: no audio stream in the file".into()),
             Err(e) => Err(format!("decode: {e}")),
         }
     }
 
-    fn init(mss: MediaSourceStream) -> symphonia::core::errors::Result<Option<Self>> {
+    fn init(mss: MediaSourceStream, extension: &str) -> symphonia::core::errors::Result<Option<Self>> {
         let mut hint = Hint::new();
-        hint.with_extension("m4a");
+        hint.with_extension(extension);
         let format_opts = FormatOptions { enable_gapless: true, ..Default::default() };
         let mut probed =
             symphonia::default::get_probe().format(&hint, mss, &format_opts, &MetadataOptions::default())?;
@@ -161,7 +170,7 @@ impl Mp4Decoder {
     }
 }
 
-impl Iterator for Mp4Decoder {
+impl Iterator for SizedDecoder {
     type Item = i16;
 
     fn next(&mut self) -> Option<i16> {
@@ -185,7 +194,7 @@ impl Iterator for Mp4Decoder {
     }
 }
 
-impl Source for Mp4Decoder {
+impl Source for SizedDecoder {
     fn current_frame_len(&self) -> Option<usize> {
         Some(self.buffer.samples().len())
     }
@@ -199,7 +208,7 @@ impl Source for Mp4Decoder {
     }
 
     fn total_duration(&self) -> Option<Duration> {
-        self.total_duration.map(|Time { seconds, frac }| Duration::new(seconds, (1f64 / frac) as u32))
+        self.total_duration.map(|Time { seconds, frac }| Duration::from_secs(seconds) + Duration::from_secs_f64(frac))
     }
 
     fn try_seek(&mut self, pos: Duration) -> Result<(), SeekError> {
@@ -242,7 +251,7 @@ mod tests {
     #[test]
     fn sniffs_mp4_and_leaves_the_stream_at_the_start() {
         let mut f = fixture();
-        assert!(looks_like_mp4(&mut *f));
+        assert_eq!(needs_length(&mut *f), Some("m4a"));
         let mut first = [0u8; 4];
         f.read_exact(&mut first).unwrap();
         assert_ne!(&first, b"\0\0\0\0");
@@ -259,12 +268,12 @@ mod tests {
         }
         impl MediaInput for Mem {}
         let mut not_mp4 = Mem(std::io::Cursor::new(b"ID3\x04 and then some mp3 bytes".to_vec()));
-        assert!(!looks_like_mp4(&mut not_mp4));
+        assert_eq!(needs_length(&mut not_mp4), None);
     }
 
     #[test]
     fn decodes_a_file_with_moov_at_the_end() {
-        let dec = Mp4Decoder::new(fixture()).expect("decodes");
+        let dec = SizedDecoder::new(fixture(), "m4a").expect("decodes");
         assert_eq!((dec.channels(), dec.sample_rate()), (1, 22_050));
         let secs = dec.total_duration().expect("has a duration").as_secs_f32();
         assert!((secs - 1.0).abs() < 0.1, "{secs}");
@@ -275,15 +284,35 @@ mod tests {
 
     #[test]
     fn seeks_inside_the_file() {
-        let mut dec = Mp4Decoder::new(fixture()).unwrap();
+        let mut dec = SizedDecoder::new(fixture(), "m4a").unwrap();
         for _ in 0..1000 {
             dec.next();
         }
         dec.try_seek(Duration::from_millis(500)).expect("seek");
         let left = dec.count();
         assert!((left as f32 / 22_050.0 - 0.5).abs() < 0.1, "{left}");
-        let mut again = Mp4Decoder::new(fixture()).unwrap();
+        let mut again = SizedDecoder::new(fixture(), "m4a").unwrap();
         // Past the end: lands just before it instead of failing.
         assert!(again.try_seek(Duration::from_secs(60)).is_ok());
+    }
+
+    #[test]
+    fn plays_and_seeks_ogg() {
+        let open = || {
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/tone.ogg");
+            crate::audio::open_decoder(LocalFsInput::open(&path).unwrap()).expect("opens")
+        };
+        let dec = open();
+        assert_eq!((dec.channels(), dec.sample_rate()), (1, 22_050));
+        // Exactly 2 s: an inverted fraction made such files 4.29 s longer.
+        assert_eq!(dec.total_duration().map(|d| d.as_millis()), Some(2000));
+        let samples: Vec<i16> = dec.collect();
+        assert!((samples.len() as f32 / 22_050.0 - 2.0).abs() < 0.1, "{}", samples.len());
+        assert!(samples.iter().any(|s| s.abs() > 3000), "should be audible");
+
+        let mut dec = open();
+        dec.try_seek(Duration::from_millis(1500)).expect("seek");
+        let left = dec.count();
+        assert!((left as f32 / 22_050.0 - 0.5).abs() < 0.1, "{left}");
     }
 }

@@ -8,6 +8,9 @@ A section describes the version as it ships, compared with the previous regular 
 
 ## 0.1.11
 
+### Fixed
+- OGG files play. They showed up in the library, but Halo couldn't open them.
+
 ## 0.1.10
 
 ### New

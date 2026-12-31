@@ -9,16 +9,6 @@ use std::time::Duration;
 
 const CHUNK_FRAMES: usize = 1024;
 
-/// Returns the default output device's sample rate via cpal, falling back to 48 000.
-pub fn device_sample_rate() -> u32 {
-    use cpal::traits::{DeviceTrait, HostTrait};
-    cpal::default_host()
-        .default_output_device()
-        .and_then(|d| d.default_output_config().ok())
-        .map(|c| c.sample_rate().0)
-        .unwrap_or(48_000)
-}
-
 /// Wraps any `f32` rodio `Source` with a high-quality sinc resampler (rubato `SincFixedIn`).
 /// When input and output rates already match the inner source is forwarded unchanged so
 /// there is no performance penalty on same-rate files.

@@ -22,13 +22,14 @@ rodio = { version = "0.20", default-features = false, features = [
     "symphonia-flac",   # FLAC
     "symphonia-wav",    # WAV / PCM
     "symphonia-aiff",   # AIFF
-    "symphonia-vorbis", # Vorbis codec + OGG container (symphonia-ogg doesn't exist in 0.20)
+    "symphonia-vorbis", # Vorbis codec only; the OGG container is below
     "symphonia-isomp4", # M4A / MP4 container
     "symphonia-aac",    # AAC codec
     "symphonia-alac",   # Apple Lossless
 ] }
 # MP4 / M4A / M4B: rodio's own symphonia decoder panics on them (audio/mp4.rs).
-symphonia = { version = "0.5", default-features = false, features = ["isomp4", "aac", "alac"] }
+# "ogg": rodio 0.20 has no feature for that container, and without it no .ogg opens.
+symphonia = { version = "0.5", default-features = false, features = ["isomp4", "aac", "alac", "ogg"] }
 rubato = "0.16"
 cpal = "0.15"
 souvlaki = "0.8"
