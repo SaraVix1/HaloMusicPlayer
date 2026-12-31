@@ -180,9 +180,9 @@ impl Backend {
         let eq_state = Arc::new(audio::eq::EqState::new());
         commands::eq::restore_eq_state(&conn, &eq_state);
         crate::profile::mark("eq restored");
-        // If the current output device has a saved profile, apply it on top.
+        // The output may have a profile of its own, or had one last time.
         if let Some(dev) = commands::eq::get_current_device_name() {
-            commands::eq::load_device_eq_if_exists(&conn, &dev, &eq_state);
+            commands::eq::follow_device(&conn, &dev, &eq_state);
         }
         crate::profile::mark("output device name (per-device EQ)");
         let lastfm = LastFmState::load(&conn);
@@ -368,7 +368,7 @@ impl Backend {
                                     }
                                 }
                                 let cfg = match app.db().lock() {
-                                    Ok(conn) => commands::eq::load_device_eq_if_exists(
+                                    Ok(conn) => commands::eq::follow_device(
                                         &conn,
                                         &dev,
                                         &app.player().eq_state,

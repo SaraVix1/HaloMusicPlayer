@@ -8,8 +8,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::audio::output::{self, Route};
 use crate::audio::PlaybackStatus;
-use crate::backend::Backend;
-use crate::commands::player;
+use crate::backend::{Backend, BackendEvent};
+use crate::commands::{eq, player};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum PhoneEvent {
@@ -43,7 +43,13 @@ fn decide(event: &PhoneEvent, playing: bool, go_on: bool) -> (Option<bool>, bool
 pub fn handle(app: &Backend, event: PhoneEvent) -> Result<(), String> {
     let (play, go_on) = decide(&event, is_playing(app), GO_ON.load(Ordering::Relaxed));
     if let PhoneEvent::Route(route) = event {
+        // Its equalizer right away: a change made now is meant for this output.
+        let name = route.name.clone();
         output::set_route(route);
+        let followed = app.db().lock().ok().and_then(|conn| eq::follow_device(&conn, &name, &app.player().eq_state));
+        if let Some(cfg) = followed {
+            app.emit(BackendEvent::EqStateChanged(cfg));
+        }
     }
     let done = match play {
         Some(on) => set_playing(app, on),

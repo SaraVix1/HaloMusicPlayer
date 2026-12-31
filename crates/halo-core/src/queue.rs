@@ -243,6 +243,14 @@ pub fn should_crossfade(remaining_ms: u64, crossfade_ms: u64) -> bool {
     crossfade_ms > 0 && remaining_ms <= crossfade_ms + CROSSFADE_TRIGGER_BUFFER_MS
 }
 
+/// How long the crossfade into the next song is: as set, but never more than
+/// half of the song that ends (short ones would be skipped over), nor more than
+/// what is left of it.
+pub fn crossfade_length(set_ms: u64, remaining_ms: u64, song_ms: Option<u64>) -> Option<u64> {
+    let ms = set_ms.min(song_ms.map_or(u64::MAX, |d| d / 2));
+    should_crossfade(remaining_ms, ms).then(|| ms.min(remaining_ms))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -470,6 +478,19 @@ mod tests {
         let o = ShuffleOrder::new(6, 2, &mut rng(8));
         let json = serde_json::to_string(&o).unwrap();
         assert_eq!(serde_json::from_str::<ShuffleOrder>(&json).unwrap(), o);
+    }
+
+    #[test]
+    fn a_crossfade_fits_the_song() {
+        let min = Some(180_000);
+        assert_eq!(crossfade_length(0, 100, min), None);
+        assert_eq!(crossfade_length(5_000, 9_000, min), None);
+        assert_eq!(crossfade_length(5_000, 5_100, min), Some(5_000));
+        // After a jump to just before the end.
+        assert_eq!(crossfade_length(12_000, 3_000, min), Some(3_000));
+        // A song of 10 s, with 12 s set.
+        assert_eq!(crossfade_length(12_000, 10_000, Some(10_000)), None);
+        assert_eq!(crossfade_length(12_000, 5_000, Some(10_000)), Some(5_000));
     }
 
     // should_crossfade tests

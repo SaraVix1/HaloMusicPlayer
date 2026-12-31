@@ -4,6 +4,6 @@ pub enum AudioEvent {
     /// `track_id` is captured before the Worker clears its internal state.
     TrackFinished { track_id: i64 },
     /// Remaining audio dropped below the near-end threshold (≤ 15 s).
-    /// Sent once per track load; the app layer decides whether to crossfade.
+    /// Sent four times a second from then on; the app layer decides when to crossfade.
     NearEnd { track_id: i64, remaining_ms: u64 },
 }

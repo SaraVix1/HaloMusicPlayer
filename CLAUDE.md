@@ -160,7 +160,7 @@ crates/
 
 ### Android
 
-`android/` (Kotlin, Compose, Media3) is **UI only**: it draws, and passes on what Android and the user do. Every rule, default and text, however small, goes in Rust: `crates/halo-ffi` (`screens.rs`, `playlists.rs`, `lyrics.rs`: what each screen shows; `words.rs`: the fixed texts, `scripts/check-kotlin-texts.py` checks that Kotlin has none), `halo-backend/src/looks.rs` (which look, its colours), `halo-backend/src/phone.rs` (calls, other players, unplugging), `audio/output.rs` (the phone's output). Gradle builds the Rust library and the Kotlin bindings itself. Stages are in docs/ACTIVE_WORK.md, traps in HAZARDS.
+`android/` (Kotlin, Compose, Media3) is **UI only**: it draws, and passes on what Android and the user do. Every rule, default and text, however small, goes in Rust: `crates/halo-ffi` (`screens.rs`, `playlists.rs`, `lyrics.rs`, `sound.rs`, `sleep.rs`, `lastfm.rs`, `details.rs`: what each screen shows; `words.rs`: the fixed texts, `scripts/check-kotlin-texts.py` checks that Kotlin has none), `halo-backend/src/looks.rs` (which look, its colours), `halo-backend/src/phone.rs` (calls, other players, unplugging), `audio/output.rs` (the phone's output). Gradle builds the Rust library and the Kotlin bindings itself. Stages are in docs/ACTIVE_WORK.md, traps in HAZARDS.
 
 ```bash
 cd android && ./gradlew :app:assembleDebug -Pabis=x86_64   # emulator; needs the SDK, the NDK in app/build.gradle.kts, cargo-ndk

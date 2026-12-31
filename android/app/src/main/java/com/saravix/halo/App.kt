@@ -25,9 +25,17 @@ class App : Application(), Listener {
     val queue = MutableStateFlow(0)
     /** Counts up when the look or its colours changed. */
     val looks = MutableStateFlow(0)
+    /** Counts up when the equalizer or the output changed. */
+    val sounds = MutableStateFlow(0)
+    /** Counts up when the sleep timer started or ended. */
+    val sleeps = MutableStateFlow(0)
+    /** Counts up when something changed at Last.fm. */
+    val hearts = MutableStateFlow(0)
     val scanning = MutableStateFlow<Scanning?>(null)
     /** New playlists to show; true: with the rule editor. */
     val opens = Channel<Pair<Group, Boolean>>(Channel.BUFFERED)
+    /** For the browser. */
+    val links = Channel<String>(Channel.BUFFERED)
     /** To tell the user, once each. */
     val notes = Channel<String>(Channel.BUFFERED)
 
@@ -53,6 +61,10 @@ class App : Application(), Listener {
     override fun scanning(now: Scanning?) { scanning.value = now }
     override fun look() { looks.update { it + 1 } }
     override fun queue() { queue.update { it + 1 } }
+    override fun sound() { sounds.update { it + 1 } }
+    override fun sleep() { sleeps.update { it + 1 } }
+    override fun lastfm() { hearts.update { it + 1 } }
+    override fun browse(link: String) { links.trySend(link) }
     override fun done(text: String) { notes.trySend(text) }
     override fun open(list: Group, rules: Boolean) { opens.trySend(list to rules) }
     override fun problem(text: String) { notes.trySend(text) }

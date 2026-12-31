@@ -149,29 +149,35 @@ unsafe fn load_exe_icon(size: i32) -> Option<*mut std::ffi::c_void> {
 
 /// The current hour (0–23) in the user's local time zone, e.g. for the
 /// Home page greeting. `None` if the platform can't tell.
-#[cfg(unix)]
 pub fn local_hour() -> Option<u8> {
+    local_time_in(0).map(|(hour, _)| hour)
+}
+
+/// The local time (hour, minute) `minutes` from now.
+#[cfg(unix)]
+pub fn local_time_in(minutes: u32) -> Option<(u8, u8)> {
     // SAFETY: `time(NULL)` and `localtime_r` with a valid out-pointer to a
     // zeroed `tm`; localtime_r is the thread-safe variant.
     unsafe {
-        let now = libc::time(std::ptr::null_mut());
+        let then = libc::time(std::ptr::null_mut()) + libc::time_t::from(minutes as i32) * 60;
         let mut tm: libc::tm = std::mem::zeroed();
-        if libc::localtime_r(&now, &mut tm).is_null() {
+        if libc::localtime_r(&then, &mut tm).is_null() {
             return None;
         }
-        u8::try_from(tm.tm_hour).ok()
+        Some((u8::try_from(tm.tm_hour).ok()?, u8::try_from(tm.tm_min).ok()?))
     }
 }
 
 #[cfg(windows)]
-pub fn local_hour() -> Option<u8> {
+pub fn local_time_in(minutes: u32) -> Option<(u8, u8)> {
     // SAFETY: no arguments; returns the local time by value.
     let now = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
-    u8::try_from(now.wHour).ok()
+    let then = (u32::from(now.wHour) * 60 + u32::from(now.wMinute) + minutes) % (24 * 60);
+    Some(((then / 60) as u8, (then % 60) as u8))
 }
 
 #[cfg(not(any(unix, windows)))]
-pub fn local_hour() -> Option<u8> {
+pub fn local_time_in(_minutes: u32) -> Option<(u8, u8)> {
     None
 }
 

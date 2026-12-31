@@ -25,6 +25,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
@@ -66,6 +67,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 import uniffi.halo_ffi.Action
+import uniffi.halo_ffi.Fact
 import uniffi.halo_ffi.Group
 import uniffi.halo_ffi.MainPage
 import uniffi.halo_ffi.PlayerView
@@ -169,7 +171,7 @@ fun Dock(chosen: MainPage, onPage: (MainPage) -> Unit, onOpen: () -> Unit, modif
 // ── Now playing ──────────────────────────────────────────────────────────────
 
 @Composable
-fun PlayerPage(onClose: () -> Unit, onMenu: (Long) -> Unit, onUpNext: () -> Unit, onLyrics: () -> Unit) {
+fun PlayerPage(onClose: () -> Unit, onMenu: (Long) -> Unit, onUpNext: () -> Unit, onSleep: () -> Unit, onLyrics: () -> Unit) {
     val app = app
     val player by app.player.collectAsStateWithLifecycle()
     val v = player ?: return
@@ -207,7 +209,7 @@ fun PlayerPage(onClose: () -> Unit, onMenu: (Long) -> Unit, onUpNext: () -> Unit
                 Box(Modifier.padding(start = 24.dp)) { Cover(now.cover, cover, shape) }
                 Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).heightIn(min = high), Arrangement.SpaceEvenly, Alignment.CenterHorizontally) {
                     Top(now, onClose, onMenu)
-                    Controls(v, now, wave, next, onUpNext, onLyrics)
+                    Controls(v, now, wave, next, onUpNext, onSleep, onLyrics)
                 }
             } else {
                 // The cover takes what the rest leaves.
@@ -215,7 +217,7 @@ fun PlayerPage(onClose: () -> Unit, onMenu: (Long) -> Unit, onUpNext: () -> Unit
                 Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).heightIn(min = high), Arrangement.SpaceBetween, Alignment.CenterHorizontally) {
                     Top(now, onClose, onMenu)
                     Cover(now.cover, cover, shape)
-                    Controls(v, now, wave, next, onUpNext, onLyrics)
+                    Controls(v, now, wave, next, onUpNext, onSleep, onLyrics)
                 }
             }
         }
@@ -237,7 +239,7 @@ private fun Top(now: Playing, onClose: () -> Unit, onMenu: (Long) -> Unit) {
 }
 
 @Composable
-private fun Controls(v: PlayerView, now: Playing, wave: ByteArray?, next: String?, onUpNext: () -> Unit, onLyrics: () -> Unit) {
+private fun Controls(v: PlayerView, now: Playing, wave: ByteArray?, next: String?, onUpNext: () -> Unit, onSleep: () -> Unit, onLyrics: () -> Unit) {
     val app = app
     val material = look.material
     Column(Modifier.padding(horizontal = 24.dp).fillMaxWidth()) {
@@ -247,7 +249,11 @@ private fun Controls(v: PlayerView, now: Playing, wave: ByteArray?, next: String
         Position(v, now, wave)
     }
     if (material) WideButtons(v) else RoundButtons(v)
-    Stars(now.stars.toInt()) { app.send(Action.Stars(now.song, it.toUByte())) }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        HeartBtn(now.song)
+        Stars(now.stars.toInt()) { app.send(Action.Stars(now.song, it.toUByte())) }
+        SleepBtn(onSleep)
+    }
     Row(Modifier.padding(12.dp, 0.dp, 12.dp, 12.dp).fillMaxWidth().height(IntrinsicSize.Min), Arrangement.spacedBy(8.dp)) {
         val part = Modifier.clip(RoundedCornerShape(24.dp)).background(paint.card)
         Row(
@@ -394,6 +400,7 @@ fun Strip(cover: String?, title: String, about: String, at: Float?, end: @Compos
 fun SongSheet(song: Long, row: Long?, go: Go, onClose: () -> Unit) {
     val app = app
     val changes by app.changes.collectAsStateWithLifecycle()
+    val player by app.controls.collectAsStateWithLifecycle()
     val menu = asked(song, changes) { it.menu(song) } ?: return
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val scope = rememberCoroutineScope()
@@ -418,6 +425,12 @@ fun SongSheet(song: Long, row: Long?, go: Go, onClose: () -> Unit) {
             Line(Ic.Lyrics, say.lyrics, "") { close { go.lyrics(menu.id) } }
             menu.album?.let { a -> Line(Ic.Album, say.goToAlbum, a) { close { go.list(Group.Album(a)) } } }
             menu.artists.forEach { a -> Line(Ic.Artist, say.goToArtist, a) { close { go.list(Group.Artist(a)) } } }
+            // About all that plays, but looked for here.
+            if (player?.now?.song == menu.id) {
+                Line(Ic.Sound, say.sound, "") { close { go.sound() } }
+                Line(Ic.Moon, say.sleepTimer, "") { close { go.sleep() } }
+            }
+            Line(Ic.Info, say.details, "") { close { go.details(menu.id) } }
             if (row != null) Line(Ic.Close, say.removeFromPlaylist, "") { close { app.send(Action.RemoveFromPlaylist(row)) } }
         }
     }
@@ -441,5 +454,42 @@ private fun Line(ic: Ic, text: String, about: String, onClick: () -> Unit) {
         Pic(ic, 22.dp, paint.quiet)
         Words(text, 16.sp, FontWeight.Medium)
         Words(about, 14.sp, color = paint.quiet, modifier = Modifier.weight(1f))
+    }
+}
+
+/** What Halo knows about a song and its file. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun DetailsSheet(song: Long, onClose: () -> Unit) {
+    val d = asked(song) { it.details(song) } ?: return
+    ModalBottomSheet(onClose, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = paint.card, contentColor = paint.onBack) {
+        Column(Modifier.verticalScroll(rememberScrollState()).padding(20.dp, 0.dp, 20.dp, 20.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                Cover(d.cover, 56.dp, coverShape)
+                Column(Modifier.weight(1f)) {
+                    Words(d.title, 18.sp, FontWeight.SemiBold, lines = 2)
+                    Words(d.about, 14.sp, color = paint.quiet)
+                }
+            }
+            SelectionContainer {
+                Column {
+                    Facts(say.detailsTags, d.tags)
+                    d.problem?.let { Words(it, 14.sp, color = paint.error, lines = 4) }
+                    Facts(say.detailsFile, d.file)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Facts(title: String, facts: List<Fact>) {
+    if (facts.isEmpty()) return
+    Words(title, 16.sp, FontWeight.SemiBold, modifier = Modifier.padding(top = 20.dp, bottom = 6.dp).semantics { heading() })
+    facts.forEach { (name, value) ->
+        Row(Modifier.fillMaxWidth().padding(vertical = 5.dp).semantics(mergeDescendants = true) {}, Arrangement.spacedBy(12.dp)) {
+            Words(name, 14.sp, color = paint.quiet, modifier = Modifier.weight(0.36f), lines = 2)
+            Words(value, 14.sp, modifier = Modifier.weight(0.64f), lines = 20)
+        }
     }
 }

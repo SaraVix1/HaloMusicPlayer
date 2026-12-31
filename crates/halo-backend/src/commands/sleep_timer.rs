@@ -14,6 +14,8 @@ pub struct SleepTimerInner {
     pub fade: bool,
     pub fade_started_at: Option<Instant>,
     pub pre_fade_volume: f32,
+    /// To the end of the song: what was left of it when the fade began.
+    pub fade_ms: u64,
 }
 
 impl SleepTimerInner {
@@ -24,6 +26,7 @@ impl SleepTimerInner {
         self.fade = false;
         self.fade_started_at = None;
         self.pre_fade_volume = 0.75;
+        self.fade_ms = 0;
     }
 }
 
@@ -44,6 +47,7 @@ impl SleepTimer {
             fade: false,
             fade_started_at: None,
             pre_fade_volume: 0.75,
+            fade_ms: 0,
         }))
     }
 }
@@ -129,6 +133,11 @@ pub fn get_sleep_timer(timer: &SleepTimer) -> Result<SleepTimerInfo, String> {
     Ok(get_info(&st))
 }
 
+/// Set to stop when the current song ends.
+pub fn waits_for_song_end(app: &Backend) -> bool {
+    app.state::<SleepTimer>().0.lock().is_ok_and(|st| st.active && st.end_of_song)
+}
+
 /// Called every 250 ms by the ticker. Drives the deadline countdown and fade-out volume ramp.
 pub fn tick(app: &Backend) {
     let timer = app.state::<SleepTimer>();
@@ -144,21 +153,20 @@ pub fn tick(app: &Backend) {
     }
 
     if st.end_of_song {
-        // Start pre-fade when the track enters its last FADE_SECS.
-        if st.fade && st.fade_started_at.is_none() {
-            let snap = player.snapshot();
-            if let Some(dur) = snap.duration_ms {
-                let remaining = dur.saturating_sub(snap.position_ms);
-                if snap.track_id.is_some() && remaining > 0 && remaining <= FADE_SECS * 1000 {
-                    st.fade_started_at = Some(Instant::now());
-                    st.pre_fade_volume = snap.volume;
-                }
+        // Quieter over the last FADE_SECS, or what is left of the song: silent at
+        // its end, whatever is seeked meanwhile.
+        let snap = player.snapshot();
+        if let (true, Some(_), Some(dur)) = (st.fade, snap.track_id, snap.duration_ms) {
+            let remaining = dur.saturating_sub(snap.position_ms);
+            if st.fade_started_at.is_none() && remaining > 0 && remaining <= FADE_SECS * 1000 {
+                st.fade_started_at = Some(Instant::now());
+                st.pre_fade_volume = snap.volume;
+                st.fade_ms = remaining;
             }
-        }
-        if let Some(started) = st.fade_started_at {
-            let progress =
-                (started.elapsed().as_millis() as f32 / FADE_DUR.as_millis() as f32).min(1.0);
-            player.set_volume((st.pre_fade_volume * (1.0 - progress)).max(0.0));
+            if st.fade_started_at.is_some() {
+                let left = (remaining as f32 / st.fade_ms.max(1) as f32).min(1.0);
+                player.set_volume(st.pre_fade_volume * left);
+            }
         }
         return; // actual stop handled in handle_track_end()
     }
@@ -187,8 +195,15 @@ pub fn tick(app: &Backend) {
         let was_fading = st.fade_started_at.is_some();
         st.reset();
         drop(st);
-        player.stop();
+        // Paused, not stopped: the song keeps its place, and the next launch doesn't
+        // start by itself. The waits let the glide reach silence, and the pause reach
+        // the sound, before the volume comes back.
         if was_fading {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        player.pause();
+        if was_fading {
+            std::thread::sleep(Duration::from_millis(100));
             player.set_volume(pre_fade);
         }
         emit_info(app);
@@ -222,4 +237,37 @@ pub fn handle_track_end(app: &Backend) -> bool {
     player.set_volume(pre_fade);
     emit_info(app);
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::commands::player;
+
+    /// For real, as the crossfade test in player.rs: the time is up, and the song
+    /// waits at its place, at the volume it had.
+    #[test]
+    #[ignore = "needs an output"]
+    fn when_the_time_is_up_the_song_keeps_its_place() {
+        let song = std::env::var("HALO_CLICK_FILE").unwrap();
+        let dir = std::env::temp_dir().join(format!("halo-test-sleep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let app = Backend::start_with(crate::AppPaths { data_dir: dir.join("data"), cache_dir: dir.join("cache") }).unwrap();
+        app.db().lock().unwrap()
+            .execute("INSERT INTO tracks (id, file_path, title, duration_ms) VALUES (1, ?1, 'x', 60000)", [&song])
+            .unwrap();
+        player::set_queue_and_play(app.clone(), vec![1], 0).unwrap();
+        let before = app.player().snapshot().volume;
+        set_sleep_timer(app.clone(), 1, true).unwrap();
+        app.state::<SleepTimer>().0.lock().unwrap().deadline = Some(Instant::now() + Duration::from_secs(12));
+        std::thread::sleep(Duration::from_secs(14));
+        let now = app.player().snapshot();
+        assert_eq!((now.status, now.track_id), (crate::audio::PlaybackStatus::Paused, Some(1)));
+        assert!((11_000..13_500).contains(&now.position_ms), "{}", now.position_ms);
+        assert_eq!(now.volume, before);
+        assert!(!get_sleep_timer(app.state::<SleepTimer>()).unwrap().active);
+        app.player().resume();
+        std::thread::sleep(Duration::from_secs(1));
+        assert!(app.player().snapshot().position_ms > now.position_ms);
+    }
 }

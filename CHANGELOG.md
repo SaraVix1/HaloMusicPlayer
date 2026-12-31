@@ -12,6 +12,10 @@ A section describes the version as it ships, compared with the previous regular 
 - OGG files play. They showed up in the library, but Halo couldn't open them.
 - No more click or crackle when you jump to another place in a song, or skip to another song.
 - Smart playlists: a *Last played* rule with a date finds the right songs.
+- **Crossfade really fades.** Unless it was set very long, the next song simply started after the last one. Songs that fade into the next now also count as played and go to Last.fm.
+- *Sleep timer:* "End of song" stops there with a crossfade set too. When the time is up the song waits at its place, and Halo no longer starts playing by itself the next time you open it.
+- Volume changes, crossfades and the sleep timer's fade are smooth, without tiny steps.
+- An equalizer profile saved for one output (your headphones, say) no longer stays on when you change to an output without one.
 
 ## 0.1.10
 
