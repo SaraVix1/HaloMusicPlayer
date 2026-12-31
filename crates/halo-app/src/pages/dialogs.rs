@@ -30,6 +30,8 @@ pub enum ConfirmAction {
     ResetStats,
     ClearDatabase,
     RestoreCovers,
+    /// The music folders, or the audiobook folders.
+    Rescan { books: bool },
 }
 
 #[derive(Debug, Clone)]
@@ -46,6 +48,8 @@ pub enum Dialog {
     Confirm(Confirm),
     /// Read-only song details (ⓘ).
     Info(Box<halo_backend::commands::tag_editor::SongInfo>),
+    /// Another file of a book: temporary listening or regular progress?
+    BookJump(halo_backend::commands::audiobooks::Question),
 }
 
 #[derive(Debug, Clone)]
@@ -83,6 +87,20 @@ pub fn open_add_to_playlist(app: &mut Halo, track_ids: Vec<i64>) -> Task<Message
 pub fn open_confirm(app: &mut Halo, c: Confirm) -> Task<Message> {
     app.pages.dialog = Some(Dialog::Confirm(c));
     Task::none()
+}
+
+/// A file to play isn't there: offer a rescan.
+pub fn file_gone(app: &mut Halo, body: String, books: bool) -> Task<Message> {
+    open_confirm(
+        app,
+        Confirm {
+            title: "File not found".into(),
+            body,
+            confirm_label: "Rescan".into(),
+            destructive: false,
+            action: ConfirmAction::Rescan { books },
+        },
+    )
 }
 
 pub fn update(app: &mut Halo, msg: DMsg) -> Task<Message> {
@@ -184,6 +202,7 @@ pub fn view(app: &Halo) -> Option<Element<'_, Message>> {
         Dialog::AddToPlaylist(st) => Some(add_to_playlist(st)),
         Dialog::Confirm(c) => Some(confirm(c)),
         Dialog::Info(info) => Some(info_view(info)),
+        Dialog::BookJump(q) => Some(book_jump(q)),
     }
 }
 
@@ -289,6 +308,33 @@ fn confirm(c: &Confirm) -> Element<'_, Message> {
     ]
     .spacing(8);
     modal(&c.title, body, Some(footer.into()), 384.0, dm(DMsg::Close))
+}
+
+/// "You are at file 30. Play file 10?" with the two answers.
+fn book_jump(q: &halo_backend::commands::audiobooks::Question) -> Element<'_, Message> {
+    use super::audiobooks::{am, AMsg};
+    use halo_backend::commands::audiobooks::Mode;
+    let answer = |ic: Icon, title: &'static str, what: String, mode: Mode| {
+        button(
+            row![
+                icon(ic, 18.0).color(t().primary),
+                column![text(title).size(theme::BODY).font(theme::MEDIUM), ui::muted(what, theme::SMALL)].spacing(2),
+            ]
+            .spacing(12)
+            .align_y(Alignment::Center),
+        )
+        .width(Length::Fill)
+        .padding(Padding::from([10.0, 12.0]))
+        .style(theme::btn_outline)
+        .on_press(am(AMsg::Jump(q.clone(), mode)))
+    };
+    let body = column![
+        ui::muted(format!("You are at file {}. Play file {}?", q.at, q.to), theme::BODY),
+        answer(Icon::Headphones, "Temporary listening", format!("Your progress stays at file {}.", q.at), Mode::Temporary),
+        answer(Icon::BookmarkPlus, "Regular progress", format!("Your progress moves to file {}.", q.to), Mode::Progress),
+    ]
+    .spacing(12);
+    modal("Play another file?", body, None, 384.0, dm(DMsg::Close))
 }
 
 // ── Song info (read-only) ─────────────────────────────────────────────────────

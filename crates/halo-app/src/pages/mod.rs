@@ -74,6 +74,9 @@ pub enum Msg {
     StarHover(Option<(i64, u8)>),
 
     HomeLoaded(Result<halo_backend::commands::library::HomeShelves, String>),
+    /// Home's resume cards.
+    Sessions(Result<halo_backend::commands::sessions::Sessions, String>),
+    Resume(home::Resume),
     /// "Add this folder?" for songs played from outside.
     Suggestion(Result<Option<halo_backend::commands::folders::Suggestion>, String>),
     HomeSuggestion(home::SMsg),
@@ -132,6 +135,11 @@ pub fn update(app: &mut Halo, msg: Msg) -> Task<Message> {
             home::on_loaded(app, r);
             Task::none()
         }
+        Msg::Sessions(r) => {
+            home::on_sessions(app, r);
+            Task::none()
+        }
+        Msg::Resume(r) => home::resume(app, r),
         Msg::Suggestion(r) => {
             home::on_suggestion(app, r);
             Task::none()
@@ -346,6 +354,14 @@ pub fn on_playlists_changed(app: &mut Halo) -> Task<Message> {
     }
 }
 
+/// A book's progress moved (files completed, another file).
+pub fn on_book_progress(app: &mut Halo) -> Task<Message> {
+    match app.route() {
+        Route::Home => home::load_sessions(app),
+        _ => audiobooks::on_progress(app),
+    }
+}
+
 /// A confirm dialog was accepted.
 pub fn on_confirm(app: &mut Halo, action: dialogs::ConfirmAction) -> Task<Message> {
     match action {
@@ -354,6 +370,15 @@ pub fn on_confirm(app: &mut Halo, action: dialogs::ConfirmAction) -> Task<Messag
             settings::on_confirm(app, action)
         }
         dialogs::ConfirmAction::RestoreCovers => settings::library::restore_covers(app),
+        // The settings page shows how the scan goes.
+        dialogs::ConfirmAction::Rescan { books: true } => Task::batch([
+            app.update(Message::Navigate(Route::Settings(Some(crate::route::SettingsTab::Audiobooks)))),
+            settings::audiobooks::update(app, settings::audiobooks::Msg::Rescan),
+        ]),
+        dialogs::ConfirmAction::Rescan { books: false } => Task::batch([
+            app.update(Message::Navigate(Route::Settings(Some(crate::route::SettingsTab::Library)))),
+            settings::library::update(app, settings::library::Msg::Scan),
+        ]),
     }
 }
 
@@ -376,7 +401,9 @@ pub fn on_rating_changed(app: &mut Halo, track_id: i64, rating: i64) -> Task<Mes
 
 /// A dialog (add to playlist, confirm, metadata editor) is open.
 pub fn has_dialog(app: &Halo) -> bool {
-    app.pages.dialog.is_some() || composer_image::is_open(app) || crate::components::tag_editor::has_dialog(app)
+    app.pages.dialog.is_some() || composer_image::is_open(app)
+        || crate::components::tag_editor::has_dialog(app)
+        || app.updater.open
 }
 
 pub fn on_escape(app: &mut Halo) -> Task<Message> {
@@ -388,6 +415,9 @@ pub fn on_escape(app: &mut Halo) -> Task<Message> {
     }
     if crate::components::tag_editor::on_escape(app) {
         return Task::none();
+    }
+    if app.updater.open {
+        return app.update(Message::Updater(crate::components::updater::Msg::Close));
     }
     if app.pages.library.menu.take().is_some() {
         return Task::none();
@@ -431,7 +461,9 @@ pub fn overlay(app: &Halo) -> Option<Element<'_, Message>> {
     if let Some(st) = app.pages.composer_image.as_ref() {
         return Some(composer_image::view(app, st));
     }
-    crate::components::tag_editor::view::overlay(app).or_else(|| dialogs::view(app))
+    crate::components::tag_editor::view::overlay(app)
+        .or_else(|| dialogs::view(app))
+        .or_else(|| crate::components::updater::view(app))
 }
 
 pub fn view(app: &Halo) -> Element<'_, Message> {

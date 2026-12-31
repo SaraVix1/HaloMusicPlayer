@@ -6,6 +6,27 @@ Add a line under the top heading (the version `dev` carries) with every change a
 
 A section describes the version as it ships, compared with the previous regular release, not the steps on the way. Previews show the section as it stands, so when a later pull request reworks something an earlier one added, **edit that bullet instead of adding another**. Something added and then removed before the release isn't mentioned at all.
 
+## 0.1.10
+
+### New
+- **Halo updates itself.** When a new version is out, a button appears above Settings: see what is new, then *Update and restart*, *Later* or *Skip this version*. Nothing is downloaded or installed before you say so, and every download is checked. Works with the Windows installers, the AppImage, the .deb and the .rpm (Linux asks for your password for the last two); on macOS it opens the download page.
+- **Settings → General → Updates:** check now, or turn off the daily check. Only GitHub is asked for the newest version; nothing about you is sent. This version still has to be installed by hand.
+- **Music and audiobooks each keep their own place.** Playing a book no longer throws away your music queue: Home has a *Resume music* and a *Resume audiobook* card, and each continues at the same second, also after closing Halo.
+- **Jumping in a book asks first:** *Temporary listening* leaves your progress where it is (with a *Back to file …* button on the book's page), *Regular progress* moves it. The next file never asks.
+- **Halo Tagsmith is one click away** for bigger tag work: *Open in Halo Tagsmith* in the right-click menu of songs and albums, a link in *Edit tags…* and a card in Settings → General. It opens the right folder there, and Halo shows the new tags when you come back. Not installed: it opens the download page.
+
+### Changed
+- **Audiobook buttons follow the book:** Previous always goes to the previous file or chapter and Next continues where you left it a moment ago; the mini player, tray and media keys do the same. Starting a book at file 30 counts the files before it as completed, and a book's page shows the percentage.
+
+### Fixed
+- Renamed files ("Ep 7" → "Ep 0007") keep their progress, playlists and ratings after a rescan, and a file that can't be found says so and offers one.
+- Ctrl+← / → change the song again after a click on the seek bar.
+- A maximised window with rounded corners is no longer see-through.
+- Searching lyrics by hand: the Artist box is no longer empty when the singer is also the composer.
+- Beside a pinned side panel, *Shuffle Play* and *Sort* on album, folder and Library pages are no longer squeezed.
+- The smallest app icon (in menus and lists) shows the pink note too, like the bigger ones.
+- The first Play after opening Halo continues at the place you stopped, not at the start of the song.
+
 ## 0.1.9
 
 ### Fixed

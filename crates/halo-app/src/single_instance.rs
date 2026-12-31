@@ -17,6 +17,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use halo_backend::commands::updater::RESTARTED;
 use halo_backend::{Backend, APP_IDENTIFIER};
 use interprocess::local_socket::{
     prelude::*, GenericNamespaced, Listener, ListenerNonblockingMode, ListenerOptions, Name,
@@ -27,6 +28,8 @@ use serde::{Deserialize, Serialize};
 /// How long a second launch keeps trying to reach a Halo that is still
 /// starting (owns the name but isn't accepting yet) before giving up.
 const WAIT_FOR_PRIMARY: Duration = Duration::from_secs(5);
+/// How long a Halo started after an update waits for the old one to end.
+const WAIT_FOR_OLD: Duration = Duration::from_secs(15);
 const RETRY_EVERY: Duration = Duration::from_millis(50);
 
 #[derive(Serialize, Deserialize, Debug, PartialEq)]
@@ -64,10 +67,33 @@ impl Primary {
 /// Call before starting the backend, and before any window exists.
 pub fn claim() -> Claim {
     match name() {
-        Ok(name) => claim_name(&name),
+        Ok(name) => {
+            // Started by a Halo that is ending after an update: wait for its
+            // name instead of handing over to it (both would be gone).
+            if std::env::var_os(RESTARTED).is_some() {
+                // Not for programs this Halo starts (no other thread runs yet).
+                std::env::remove_var(RESTARTED);
+                if let Some(p) = take_over(&name, WAIT_FOR_OLD) {
+                    return Claim::Primary(p);
+                }
+            }
+            claim_name(&name)
+        }
         Err(e) => {
             eprintln!("single-instance: bad socket name: {e}");
             Claim::Unguarded
+        }
+    }
+}
+
+/// Claim the name as soon as its owner has ended.
+fn take_over(name: &Name<'_>, wait: Duration) -> Option<Primary> {
+    let deadline = Instant::now() + wait;
+    loop {
+        match create_listener(name) {
+            Ok(listener) => return Some(spawn_acceptor(listener)),
+            Err(e) if e.kind() == ErrorKind::AddrInUse && Instant::now() < deadline => std::thread::sleep(RETRY_EVERY),
+            Err(_) => return None,
         }
     }
 }

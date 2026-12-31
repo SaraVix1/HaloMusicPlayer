@@ -4,6 +4,7 @@
 
 use halo_backend::commands::folders::{self, Suggestion};
 use halo_backend::commands::library::{self, Album, HomeShelves};
+use halo_backend::commands::sessions::{self, Sessions};
 use iced::widget::{button, column, container, responsive, row, text};
 use iced::{Alignment, Element, Padding, Task};
 
@@ -16,6 +17,7 @@ use crate::icons::{icon, Icon};
 use crate::route::Route;
 use crate::theme::{self, t};
 use crate::ui;
+use crate::widgets::line;
 
 /// Albums fetched per row; a row shows as many as fit the window.
 const SHELF_LIMIT: usize = 12;
@@ -30,6 +32,8 @@ const RECENTLY_ADDED_PLAYLIST: i64 = 1;
 #[derive(Default)]
 pub struct HomeState {
     pub shelves: HomeShelves,
+    /// What the resume cards offer.
+    pub sessions: Sessions,
     pub loading: bool,
     pub loaded: bool,
     pub error: Option<String>,
@@ -62,7 +66,103 @@ pub fn load(app: &mut Halo) -> Task<Message> {
             |r| Message::Page(Msg::HomeLoaded(r)),
         )
     };
-    Task::batch([shelves, load_suggestion(app)])
+    Task::batch([shelves, load_sessions(app), load_suggestion(app)])
+}
+
+pub fn load_sessions(app: &Halo) -> Task<Message> {
+    if !matches!(app.route(), Route::Home) {
+        return Task::none();
+    }
+    bg(&app.backend, |b| sessions::get_sessions(&b), |r| Message::Page(Msg::Sessions(r)))
+}
+
+pub fn on_sessions(app: &mut Halo, r: Result<Sessions, String>) {
+    match r {
+        Ok(s) => app.pages.home.sessions = s,
+        Err(e) => eprintln!("resume cards: {e}"),
+    }
+}
+
+/// A resume card's play button.
+#[derive(Debug, Clone)]
+pub enum Resume {
+    Music,
+    Book(String),
+}
+
+pub fn resume(app: &Halo, r: Resume) -> Task<Message> {
+    crate::app::fire(&app.backend, move |b| match r {
+        Resume::Music => sessions::resume_music(&b),
+        Resume::Book(key) => sessions::resume_book(&b, key),
+    })
+}
+
+/// "Resume music" and "Resume audiobook", beside each other: a cover, what it
+/// is, and one play button. Only what can be resumed is shown.
+fn resume_cards(app: &Halo) -> Option<Element<'_, Message>> {
+    let s = &app.pages.home.sessions;
+    let mut cards = row![].spacing(GAP);
+    // The active one follows the player, so it is never a step behind.
+    let cur = app.player.current_track.as_ref();
+    if let Some(m) = &s.music {
+        let live = cur.filter(|_| app.player.book.is_none());
+        let title = live.map_or(&m.title, |t| &t.title).clone();
+        let path = live.map_or(m.file_path.as_str(), |t| t.file_path.as_str());
+        let title = title.unwrap_or_else(|| file_name(path));
+        let artists = live.map_or(&m.artists, |t| &t.artists).join(", ");
+        let art = live.map_or(m.album_art_path.as_deref(), |t| t.album_art_path.as_deref());
+        cards = cards.push(resume_card("Resume music", title, artists, art, live.is_some() && app.is_playing(), Resume::Music));
+    }
+    if let Some(b) = &s.book {
+        let active = app.player.book.as_ref() == Some(&b.key) && !app.player.temporary;
+        let file = cur.filter(|_| active).and_then(|t| t.title.clone()).unwrap_or_else(|| b.file.clone());
+        cards = cards.push(resume_card(
+            "Resume audiobook",
+            b.title.clone(),
+            file,
+            b.album_art_path.as_deref(),
+            active && app.is_playing(),
+            Resume::Book(b.key.clone()),
+        ));
+    }
+    (s.music.is_some() || s.book.is_some()).then(|| cards.into())
+}
+
+/// The file's name, for a song without a title.
+fn file_name(path: &str) -> String {
+    path.rsplit(['/', '\\']).next().unwrap_or(path).to_string()
+}
+
+fn resume_card<'a>(
+    label: &'static str,
+    title: String,
+    detail: String,
+    art: Option<&str>,
+    playing: bool,
+    resume: Resume,
+) -> Element<'a, Message> {
+    let k = t();
+    let glyph: Element<'a, Message> = if playing {
+        icon(Icon::Pause, 16.0).into()
+    } else {
+        container(icon(Icon::Play, 16.0)).padding(Padding::ZERO.left(2.0)).into()
+    };
+    let play = button(iced::widget::center(glyph).width(40).height(40))
+        .padding(0)
+        .style(theme::btn_play)
+        .on_press(Message::Page(Msg::Resume(resume)));
+    let texts = column![
+        text(label).size(theme::SMALL).color(k.primary).font(theme::MEDIUM),
+        line(title).size(theme::BODY).font(theme::SEMIBOLD).width(iced::Length::Fill),
+        line(detail).size(theme::SMALL).color(k.muted_fg).width(iced::Length::Fill),
+    ]
+    .spacing(4)
+    .width(iced::Length::Fill);
+    container(row![ui::art(art, 64.0, theme::R_MD), texts, play].spacing(16).align_y(Alignment::Center))
+        .width(iced::Length::Fill)
+        .padding(12)
+        .style(theme::muted_box(0.5, theme::R_LG))
+        .into()
 }
 
 /// Ask whether to nudge about a folder (the first time after launch with the lower threshold).
@@ -79,7 +179,7 @@ pub fn load_suggestion(app: &mut Halo) -> Task<Message> {
 /// A song finished: it may have been the third from an outside folder.
 pub fn on_track_changed(app: &mut Halo) -> Task<Message> {
     if matches!(app.route(), Route::Home) {
-        load_suggestion(app)
+        Task::batch([load_sessions(app), load_suggestion(app)])
     } else {
         Task::none()
     }
@@ -196,6 +296,9 @@ pub fn view(app: &Halo) -> Element<'_, Message> {
         let mut col = column![header].spacing(40);
         if let Some(sug) = &st.suggestion {
             col = col.push(suggestion_note(sug));
+        }
+        if let Some(cards) = resume_cards(app) {
+            col = col.push(cards);
         }
         if st.loading {
             col = col.push(note("Loading…"));

@@ -431,7 +431,7 @@ Saves multiply by the same scale and clamp again; a window dropped outside the w
 
 **Cause.** iced can't clip children to a rounded rectangle, and a transparent wgpu surface can leave a Windows window blank (same reason as the mini player). A rounded window must also be created transparent, so the choice (`ui.window.corners`) is read from the DB at the start of `main` (`chrome::apply_saved`) and only applies from the next launch.
 
-**Fix.** [crates/halo-app/src/chrome.rs](../crates/halo-app/src/chrome.rs): on Linux / macOS the window is `transparent`, the daemon style drops the theme background, the outer shell container is `theme::clear` (and the page container paints the background itself; a square window leaves both to the window clear), and only the two bars that touch the corners (title bar, now-playing bar) draw rounded corners (`Halo::corner_radius`, 12 px). It is 0 while maximised (`window::is_maximized` after every `Resized`) and in full-screen now playing. On Windows the window stays opaque and DWM rounds it (`platform::set_corner_rounding`, `DWMWA_WINDOW_CORNER_PREFERENCE`; Windows 11 only). Known: dialog scrims dim the transparent corners a little. The Windows and macOS paths are untested (no hardware).
+**Fix.** [crates/halo-app/src/chrome.rs](../crates/halo-app/src/chrome.rs): on Linux / macOS the window is `transparent`, the daemon style drops the theme background, the outer shell container is `theme::clear` (and the page container paints the background itself; a square window leaves both to the window clear; decide this by `chrome::paints_corners`, never by `corner_radius`, which is 0 while maximised although the window is still see-through), and only the two bars that touch the corners (title bar, now-playing bar) draw rounded corners (`Halo::corner_radius`, 12 px). It is 0 while maximised (`window::is_maximized` after every `Resized`) and in full-screen now playing. On Windows the window stays opaque and DWM rounds it (`platform::set_corner_rounding`, `DWMWA_WINDOW_CORNER_PREFERENCE`; Windows 11 only). Known: dialog scrims dim the transparent corners a little. The Windows and macOS paths are untested (no hardware).
 
 ---
 
@@ -444,6 +444,18 @@ Saves multiply by the same scale and clamp again; a window dropped outside the w
 A book is a folder: `reclassify` also sets `tracks.book_key` (the folder; folder + album for `.m4b`s that share one) and moves `audiobook_state` along when a key changes, so never group books by album and call it after any path change.
 
 **Fix / rule.** Any new user-facing listing of songs, albums, artists, genres … must add `t.kind = 'music'` (`library::MUSIC`); junction joins use `AND x.track_id IN (SELECT id FROM tracks WHERE kind = 'music')`. Lookups by track id (player, lyrics, covers) stay unfiltered; the tag editor shows books too. `reclassify` runs after migration 016, every scan, `import_paths` and tag-editor save / undo — call it after any new code path that changes genres or adds files. The test `music_views_do_not_see_books` covers the main views. Only scanned songs can be books, so an audiobook folder outside the library gets a `folders` row with `audiobooks_only = 1` (`audiobooks::sync_folders`): scanned and watched like the others, not listed under Settings → Library, removed (songs `missing`) with the audiobook folder; the scanner takes `.opus` / `.wma`, but no decoder plays them.
+
+---
+
+## Music and the book share `queue`: check who owns it before writing
+
+**Symptom.** Songs end up inside a book, the music queue is lost after listening to a book, or a book's progress jumps.
+
+**Cause.** `queue` always holds what the player plays. While a book is active (`app_state['player.book']` = its key) the music queue waits in `music_queue`, with its index, position, shuffle order and repeat as JSON in `app_state['music.session']`.
+
+**Fix / rule.** [sessions.rs](../crates/halo-backend/src/commands/sessions.rs) is the only place that moves queues between the two. Code that adds songs checks `sessions::active_book` and uses `add_to_music`; code that replaces the queue calls `audiobooks::leave` (saves the book's place) and then `begin_book` / `end_book`. Anything that deletes songs "not in the queue" must also look in `music_queue`. A book's progress is written only through `audiobooks.rs`, and nothing is written while `is_temporary()`; lock the DB before `SAVER` / `LISTENING`, never after. Load the file first (`player::load_track`) and switch the queue after: a file that can't be opened must not leave the book's bar over a playing song. `finished` is only taken away by a regular jump or "Mark as unplayed".
+
+**Reference.** `commands/audiobooks.rs` (`play_book`, `step_book`, `decide`), tests in both files.
 
 ---
 
@@ -479,7 +491,7 @@ A book is a folder: `reclassify` also sets `tracks.book_key` (the folder; folder
 
 **Symptom.** A whole folder of songs vanishes after a rescan (drive not mounted), or deleted files linger in the library.
 
-**Rule.** [crates/halo-backend/src/scanner/reconcile.rs](../crates/halo-backend/src/scanner/reconcile.rs): after walking a folder the scan marks its songs whose file is gone `missing` (hidden by the same `kind = 'music'` filters as audiobooks, `missing_since` = epoch seconds) and restores `missing` songs whose path was found. **Nothing is marked** when the folder isn't a readable directory, when the walk hit unreadable places (`walker::walk_checked` → `clean = false`), or when the scan found no files although the folder had songs; a song is only marked if its file really doesn't exist (a switched-off extension must not hide songs) and never the playing one. Deleted for good after 30 days / "Clean up now", but never rows in the queue (queue positions must stay contiguous) or a playlist. `reclassify` leaves `missing` (and later `temp`) alone. `release_folder` (folder removed in Settings) hides its songs and clears `folder_id`, which also lets the folder row be deleted with foreign keys on.
+**Rule.** [crates/halo-backend/src/scanner/reconcile.rs](../crates/halo-backend/src/scanner/reconcile.rs): before importing, `follow_renames` points songs whose file is gone at the one new file in that folder with the same name but for case, spaces, punctuation and leading zeros; after walking a folder the scan marks its songs whose file is gone `missing` (hidden by the same `kind = 'music'` filters as audiobooks, `missing_since` = epoch seconds) and restores `missing` songs whose path was found. **Nothing is marked** when the folder isn't a readable directory, when the walk hit unreadable places (`walker::walk_checked` → `clean = false`), or when the scan found no files although the folder had songs; a song is only marked if its file really doesn't exist (a switched-off extension must not hide songs) and never the playing one. Deleted for good after 30 days / "Clean up now", but never rows in the queue (queue positions must stay contiguous) or a playlist. `reclassify` leaves `missing` (and later `temp`) alone. `release_folder` (folder removed in Settings) hides its songs and clears `folder_id`, which also lets the folder row be deleted with foreign keys on.
 
 ---
 
@@ -503,7 +515,7 @@ A book is a folder: `reclassify` also sets `tracks.book_key` (the folder; folder
 
 **Symptom.** Lyrics lookups for film songs fail or find the wrong song: the providers credit the composer (music director) as the artist, while the tags list the singers.
 
-**Rule.** [commands/lyrics.rs](../crates/halo-backend/src/commands/lyrics.rs): queries send the title plus the song's artists minus its composers (`search_artists`, tag order; title only when nothing is left), and fall back to the title alone. A result is taken automatically only if `is_match`: same normalised title (brackets, " - Remastered"-style suffixes and "feat." dropped), duration within 3 s, and one of the song's artists **or composers** inside the provider's artist credit (letters and digits only, so "D.Imman" = "D. Imman"). The two sources (LRCLIB and lrc.red, both documented open APIs) are asked in parallel; the pick is synced before plain, then the closest length (services list radio edits and remixes beside the original), then LRCLIB before lrc.red. Version words (live, remix, acoustic, instrumental, karaoke, cover, unplugged, demo) must agree on both sides: lyrics of another recording are worse than none. NetEase and JioSaavn were dropped (unofficial APIs with no terms for apps). If none of them can be reached the fetch returns an error and nothing is remembered as "not found" (`''`). Live check: `cargo test -p halo-backend live_providers -- --ignored --nocapture` (set `HALO_LYRICS_CONTACT` or lrc.red is skipped). Locally, synced beats plain (library copy first, then the `.lrc` beside the song), and the online fetch runs only while the lyrics are shown (`lyrics::on_shown`).
+**Rule.** [commands/lyrics.rs](../crates/halo-backend/src/commands/lyrics.rs): queries send the title plus the song's artists minus its composers (`search_artists`, tag order; title only when nothing is left — the manual search form then starts with the artists anyway, `search_artist_text`), and fall back to the title alone. A result is taken automatically only if `is_match`: same normalised title (brackets, " - Remastered"-style suffixes and "feat." dropped), duration within 3 s, and one of the song's artists **or composers** inside the provider's artist credit (letters and digits only, so "D.Imman" = "D. Imman"). The two sources (LRCLIB and lrc.red, both documented open APIs) are asked in parallel; the pick is synced before plain, then the closest length (services list radio edits and remixes beside the original), then LRCLIB before lrc.red. Version words (live, remix, acoustic, instrumental, karaoke, cover, unplugged, demo) must agree on both sides: lyrics of another recording are worse than none. NetEase and JioSaavn were dropped (unofficial APIs with no terms for apps). If none of them can be reached the fetch returns an error and nothing is remembered as "not found" (`''`). Live check: `cargo test -p halo-backend live_providers -- --ignored --nocapture` (set `HALO_LYRICS_CONTACT` or lrc.red is skipped). Locally, synced beats plain (library copy first, then the `.lrc` beside the song), and the online fetch runs only while the lyrics are shown (`lyrics::on_shown`).
 
 **lrc.red's terms** (lrc.red/api): send a `User-Agent` naming the app with a link **and a contact email** (`LRCRED_CONTACT`: a SimpleLogin alias that forwards to the maintainer, never a personal address; it is **not in the source** but compiled in from `HALO_LYRICS_CONTACT` — an env var or a line in the gitignored `build.env` (build.rs), a repo secret in `release.yml`. Empty = lrc.red is never contacted; after first creating the file, `touch crates/halo-backend/build.rs`), and **link back to lrc.red wherever its lyrics show** (the panel's status line and full screen use `lyrics::lrcred_link`). Its `.lrc` carries word tags (`<00:36.04>vaa`): `strip_word_tags` / `clean_lrc` remove them, or the timestamps show up in the text. A fetched text is stored as `[re:Halo; source=lrcred]` + LRC (`with_header` / `split_header`), which is how the credit survives a restart without a migration; a user's edit saves without the header. A source that answers 429 / 503 is left alone until its `Retry-After` (5–300 s) so track skipping doesn't hammer it. Per-source switches are the prefs `lyrics.source.lrclib` / `lyrics.source.lrcred` (on unless `false`); with none active the automatic fetch returns `source: "off"` and does **not** mark the song as searched.
 
@@ -512,6 +524,26 @@ A book is a folder: `reclassify` also sets `tracks.book_key` (the folder; folder
 ## Profiling: `HALO_PROFILE=1`
 
 `HALO_PROFILE=1` prints startup marks (`profile::mark`), every 5 s the number of messages per kind (`app::profile_count`; printed when the **next** message arrives, so a quiet stretch shows up late, not as zeros) and which player-state fields changed. [scripts/perf-measure.py](../scripts/perf-measure.py) measures startup / memory / CPU on a sandboxed copy of the library (volume 0, Last.fm signed out). The ticker sends `PlayerState` only when it changed; something that redraws 4×/s while paused is a regression.
+
+---
+
+## Updating itself: the next Halo must wait for the old one, with a clean environment
+
+**Symptom.** After "Update and restart" Halo closes and doesn't come back. Or it comes back ignoring the Renderer setting, or as a Wayland window. Or a program started from the AppImage crashes on wrong libraries.
+
+**Cause.**
+- The new Halo finds the old one's single-instance socket, hands over its arguments and exits; then the old one ends too.
+- `main` changes its own environment (`prefer_x11` removes `WAYLAND_DISPLAY`, `WGPU_BACKEND`, `ICED_BACKEND` from the Renderer setting), and children inherit it.
+- On Linux `current_exe()` ends in ` (deleted)` once the package manager has replaced the file.
+- An AppImage's runtime puts its own folders into `LD_LIBRARY_PATH` and others.
+
+**Fix / rule.** All in [updater.rs](../crates/halo-backend/src/commands/updater.rs):
+- `remember_start()` stays the **first line of `main`**: it keeps the original environment and program path. Programs the updater starts go through `as_started`.
+- `restart_if_asked()` runs last in `main` and starts the new Halo with `HALO_RESTARTED=1`; `single_instance::claim` then waits (up to 15 s) for the socket instead of handing over, and removes the variable, so a Halo started later from Halo's browser doesn't wait.
+- A package is used only if its size and SHA-256 are those GitHub lists (`digest`), found by the **end of its file name** (`Package::ending`): renaming the release files breaks updating for every installed Halo.
+- The setup .exe gets `/P /R` (progress only, then start Halo). cargo-packager's MSI can't start the program after `/passive`, so a hidden PowerShell waits for Halo to end, runs `msiexec` and starts Halo.
+- Preview and branch builds carry the plain version (`0.1.11`), so they are not offered the regular release of the same number, only the one after it.
+- To try it: `HALO_RELEASES=http://127.0.0.1:8765/latest cargo build -p halo`, with a server that answers like GitHub's `releases/latest`. Other debug builds never look by themselves.
 
 ---
 

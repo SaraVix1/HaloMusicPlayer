@@ -47,6 +47,7 @@ pub fn purge_temp(conn: &Connection, playing: Option<i64>) -> Result<usize, Stri
          WHERE kind = 'temp'
            AND id IS NOT ?1
            AND id NOT IN (SELECT track_id FROM queue)
+           AND id NOT IN (SELECT track_id FROM music_queue)
            AND id NOT IN (SELECT track_id FROM playlist_tracks)",
         params![playing],
     )

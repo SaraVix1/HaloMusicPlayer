@@ -44,6 +44,8 @@ pub enum BackendEvent {
     /// Full player snapshot — emitted by the 250 ms ticker and after every
     /// player command (formerly `player-state`).
     PlayerState(Box<FullPlayerState>),
+    /// Files of a book were completed, or it moved to another file.
+    BookProgress,
     /// Library contents changed (scan, metadata save, file import, clear DB).
     LibraryChanged,
     ScanProgress(ScanProgress),

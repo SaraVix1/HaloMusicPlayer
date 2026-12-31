@@ -4,8 +4,8 @@
 //!
 //! | Target | Items |
 //! |---|---|
-//! | Song | Play · Play Next · Add to Queue · Add to Playlist… · Go to Album · Go to Artist (≤3) · Edit Tags… · (in a playlist) Remove from Playlist |
-//! | Album | Play · Play Next · Add to Queue · Add to Playlist… · Go to Artist (≤3) |
+//! | Song | Play · Play Next · Add to Queue · Add to Playlist… · Go to Album · Go to Artist (≤3) · Edit Tags… · Open in Halo Tagsmith · (in a playlist) Remove from Playlist |
+//! | Album | Play · Play Next · Add to Queue · Add to Playlist… · Go to Artist (≤3) · Edit Tags… · Open in Halo Tagsmith |
 //! | Artist | Play · Play Next · Add to Queue · Add to Playlist… · Go to Artist |
 
 use halo_backend::commands::library::{self, TracksQuery};
@@ -15,6 +15,7 @@ use iced::widget::{button, column, container, mouse_area, row, stack, text, Spac
 use iced::{Alignment, Element, Length, Padding, Point, Size, Task};
 
 use crate::app::{bg, fire, Halo, Message};
+use crate::components::tagsmith;
 use crate::icons::{icon, Icon};
 use crate::pages::albums::album_route;
 
@@ -61,6 +62,8 @@ pub enum Item {
     SongInfo(i64),
     /// "Edit tags…" on this album.
     EditAlbum(String),
+    /// Their folder in Halo Tagsmith (its download page when not installed).
+    Tagsmith,
     /// playlist_track id (in the open playlist)
     RemoveFromPlaylist(i64),
 }
@@ -108,7 +111,7 @@ pub fn close(app: &mut Halo) {
 }
 
 /// Menu rows: `None` is a separator.
-fn items(target: &Target) -> Vec<Option<(Icon, String, Item)>> {
+fn items(target: &Target, tagsmith: bool) -> Vec<Option<(Icon, String, Item)>> {
     let mut v: Vec<Option<(Icon, String, Item)>> = vec![
         Some((Icon::Play, "Play".into(), Item::Play)),
         Some((Icon::ListOrdered, "Play Next".into(), Item::PlayNext)),
@@ -117,6 +120,8 @@ fn items(target: &Target) -> Vec<Option<(Icon, String, Item)>> {
         None,
     ];
     let artist = |name: &str, aa: bool| Some((Icon::Mic2, format!("Go to {name}"), Item::GoToArtist(name.to_string(), aa)));
+    let label = if tagsmith { "Open in Halo Tagsmith" } else { "Get Halo Tagsmith" };
+    let tagsmith = Some((Icon::ExternalLink, label.to_string(), Item::Tagsmith));
     match target {
         Target::Track { id, album, artists, playlist } => {
             if let Some(al) = album.as_ref().filter(|s| !s.is_empty()) {
@@ -126,6 +131,7 @@ fn items(target: &Target) -> Vec<Option<(Icon, String, Item)>> {
             v.push(None);
             v.push(Some((Icon::Info, "Song info".into(), Item::SongInfo(*id))));
             v.push(Some((Icon::Pencil, "Edit Tags…".into(), Item::EditTags(*id))));
+            v.push(tagsmith);
             if let Some(pt) = playlist {
                 v.push(Some((Icon::X, "Remove from Playlist".into(), Item::RemoveFromPlaylist(*pt))));
             }
@@ -136,6 +142,7 @@ fn items(target: &Target) -> Vec<Option<(Icon, String, Item)>> {
                 v.push(None);
             }
             v.push(Some((Icon::Pencil, "Edit Tags…".into(), Item::EditAlbum(name.clone()))));
+            v.push(tagsmith);
         }
         Target::Artist { name, album_artist } => {
             v.push(Some((Icon::Mic2, "Go to Artist".into(), Item::GoToArtist(name.clone(), *album_artist))));
@@ -170,7 +177,7 @@ pub fn update(app: &mut Halo, m: Msg) -> Task<Message> {
         // same click: each uses / updates the other's half.
         Msg::Open(target) => {
             app.context.open = Some((app.context.last_right, target));
-            Task::none()
+            tagsmith::look(app)
         }
         Msg::RightAt(p) => {
             app.context.last_right = p;
@@ -255,6 +262,11 @@ fn run(app: &mut Halo, target: Target, item: Item) -> Task<Message> {
         Item::EditTags(id) => crate::components::tag_editor::open_song(app, id),
         Item::SongInfo(id) => app.update(Message::Page(crate::pages::Msg::ShowInfo(id))),
         Item::EditAlbum(name) => crate::components::tag_editor::open_album(app, name),
+        Item::Tagsmith => bg(&app.backend, move |b| track_ids(&b, &target), |r| match r {
+            Ok(ids) if !ids.is_empty() => tagsmith::msg(tagsmith::Msg::Open(ids)),
+            Ok(_) => Message::Noop,
+            Err(e) => Message::Error(e),
+        }),
         Item::RemoveFromPlaylist(pt) => app.update(Message::Page(crate::pages::Msg::PlaylistDetail(
             crate::pages::playlist_detail::DMsg::Remove(pt),
         ))),
@@ -264,7 +276,7 @@ fn run(app: &mut Halo, target: Target, item: Item) -> Task<Message> {
 /// The menu layer (over everything in the main window).
 pub fn view(app: &Halo) -> Option<Element<'_, Message>> {
     let (at, target) = app.context.open.as_ref()?;
-    let rows = items(target);
+    let rows = items(target, app.tagsmith.installed);
     let size = Size::new(WIDTH, menu_height(&rows));
     let pos = place(*at, size, app.main_size);
 
@@ -337,7 +349,7 @@ mod tests {
 
     #[test]
     fn items_per_target() {
-        let labels = |t: &Target| -> Vec<String> { items(t).into_iter().map(|r| r.map(|(_, l, _)| l).unwrap_or("—".into())).collect() };
+        let labels = |t: &Target| -> Vec<String> { items(t, true).into_iter().map(|r| r.map(|(_, l, _)| l).unwrap_or("—".into())).collect() };
         let song = Target::Track {
             id: 1,
             album: Some("Roja".into()),
@@ -348,12 +360,13 @@ mod tests {
             labels(&song),
             [
                 "Play", "Play Next", "Add to Queue", "Add to Playlist…", "—", "Go to Album", "Go to A", "Go to B",
-                "Go to C", "—", "Song info", "Edit Tags…", "Remove from Playlist"
+                "Go to C", "—", "Song info", "Edit Tags…", "Open in Halo Tagsmith", "Remove from Playlist"
             ]
         );
         // Album without artists: no dangling separator.
         let album = Target::Album { name: "X".into(), artists: vec![] };
-        assert_eq!(labels(&album), ["Play", "Play Next", "Add to Queue", "Add to Playlist…", "—", "Edit Tags…"]);
+        assert_eq!(labels(&album), ["Play", "Play Next", "Add to Queue", "Add to Playlist…", "—", "Edit Tags…", "Open in Halo Tagsmith"]);
+        assert_eq!(items(&album, false).pop().unwrap().unwrap().1, "Get Halo Tagsmith");
         let artist = Target::Artist { name: "A".into(), album_artist: false };
         // Tags are edited per song or album, not per artist.
         assert_eq!(labels(&artist)[4..], ["—", "Go to Artist"]);

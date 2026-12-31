@@ -114,6 +114,16 @@ pub fn run_scan_folders(app: Backend, options: ScanOptions, only: Option<&[i64]>
         }
     }
 
+    // Renamed files keep their song (progress, playlists, ratings) instead of
+    // being added as new ones while the old ones go missing.
+    if let Ok(conn) = state.lock() {
+        for (_, _, walked, _) in &walks {
+            if let Err(e) = reconcile::follow_renames(&conn, walked) {
+                eprintln!("scan: following renamed files failed: {e}");
+            }
+        }
+    }
+
     let total = files.len();
     let mut counts = Counts::default();
 
@@ -211,7 +221,7 @@ pub fn run_scan_folders(app: Backend, options: ScanOptions, only: Option<&[i64]>
 }
 
 /// The managed library folders as `(id, path)`.
-fn managed_folders(conn: &Connection) -> Result<Vec<(i64, PathBuf)>, String> {
+pub(crate) fn managed_folders(conn: &Connection) -> Result<Vec<(i64, PathBuf)>, String> {
     let mut stmt = conn
         .prepare("SELECT id, path FROM folders")
         .map_err(|e| e.to_string())?;
@@ -594,6 +604,7 @@ pub fn clear_database(conn: &Connection) -> Result<(), String> {
          DELETE FROM track_genres;
          DELETE FROM playlist_tracks;
          DELETE FROM queue;
+         DELETE FROM music_queue;
          DELETE FROM tracks;
          DELETE FROM artists;
          DELETE FROM album_artists;

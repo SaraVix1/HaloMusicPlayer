@@ -15,6 +15,7 @@ use super::library::Coll;
 use super::tracks::{self, TrackList, Variant};
 use super::Msg;
 use crate::app::{bg, Halo, Message};
+use crate::components::side_panel;
 use crate::format::plural;
 use crate::icons::{icon, Icon};
 use crate::route::Route;
@@ -276,18 +277,24 @@ fn folder_page<'a>(app: &'a Halo, chain: Vec<&'a FolderNode>) -> Element<'a, Mes
         crumbs = crumbs.push(crumb(&n.name, (!last).then_some(target)));
     }
 
+    let narrow = side_panel::narrow_page(app);
     let play_btn = |label: &'static str, ic: Icon, primary: bool, shuffle: bool| {
-        button(row![icon(ic, 13.0), text(label).size(theme::BODY).font(theme::MEDIUM)].spacing(6).align_y(Alignment::Center))
+        let label = (!(narrow && shuffle)).then(|| text(label).size(theme::BODY).font(theme::MEDIUM));
+        button(row![icon(ic, 13.0)].push(label).spacing(6).align_y(Alignment::Center))
             .padding(Padding::from([6.0, 12.0]))
             .style(if primary { theme::btn_primary } else { theme::btn_outline })
             .on_press_maybe((node.songs > 0).then(|| Message::Page(Msg::PlayDir(node.path.clone(), shuffle))))
     };
     let header = row![
-        crumbs,
-        ui::fill(),
+        // The buttons get their room first, the path what is left.
+        container(crumbs.wrap()).width(Length::Fill),
         ui::muted(format!("{} · {}", plural(node.songs as i64, "song", "songs"), long_duration(node.duration_ms)), theme::BODY),
         play_btn("Play", Icon::Play, true, false),
-        play_btn("Shuffle", Icon::Shuffle, false, true),
+        if narrow {
+            ui::tip(play_btn("Shuffle", Icon::Shuffle, false, true), "Shuffle", iced::widget::tooltip::Position::Bottom)
+        } else {
+            play_btn("Shuffle", Icon::Shuffle, false, true).into()
+        },
     ]
     .spacing(12)
     .align_y(Alignment::Center);

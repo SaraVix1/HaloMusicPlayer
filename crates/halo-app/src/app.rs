@@ -10,7 +10,7 @@ use iced::keyboard::{self, key, Key, Modifiers};
 use iced::widget::{column, container, mouse_area, row, stack};
 use iced::{event, mouse, window, Element, Length, Point, Size, Subscription, Task, Theme};
 
-use crate::components::{context_menu, drop, fullscreen, lyrics, mini, now_playing, palette, sidebar, tag_editor, title_bar, side_panel};
+use crate::components::{context_menu, drop, fullscreen, lyrics, mini, now_playing, palette, sidebar, tag_editor, title_bar, side_panel, tagsmith, updater};
 use crate::pages;
 use crate::route::{History, Route};
 use crate::theme;
@@ -99,6 +99,8 @@ pub enum Message {
     Lyrics(lyrics::Msg),
     Palette(palette::Msg),
     TagEditor(tag_editor::Msg),
+    Updater(updater::Msg),
+    Tagsmith(tagsmith::Msg),
     Page(pages::Msg),
 }
 
@@ -149,6 +151,9 @@ pub struct Halo {
     pub drop: drop::State,
     pub palette: palette::State,
     pub tag_editor: tag_editor::State,
+    /// A newer version of Halo (sidebar button, dialog, Settings → General).
+    pub updater: updater::State,
+    pub tagsmith: tagsmith::State,
     /// Composer photos by folded name (`None`: none found / removed).
     pub composer_images: std::collections::HashMap<String, Option<String>>,
     pub pages: pages::Pages,
@@ -170,6 +175,8 @@ fn empty_state() -> FullPlayerState {
             remaining_secs: None,
             fade: false,
         },
+        book: None,
+        temporary: false,
     }
 }
 
@@ -238,6 +245,8 @@ impl Halo {
             drop: drop::State::default(),
             palette: palette::State::default(),
             tag_editor: tag_editor::State::default(),
+            updater: updater::State::default(),
+            tagsmith: tagsmith::State::default(),
             composer_images: Default::default(),
             pages: pages::Pages {
                 library: pages::library::LibraryState::new(&backend),
@@ -253,12 +262,18 @@ impl Halo {
         let track_task = app.on_track_changed();
         let page_task = Task::batch([pages::on_enter(&mut app), pages::load_library_count(&app)]);
         let panel_task = side_panel::on_player_changed(&app);
+        let tagsmith_task = tagsmith::look(&app);
         (
             app,
             Task::batch([
                 open.map(Message::WindowOpened),
                 iced::system::theme().map(Message::SystemTheme),
                 bg(&backend, |b| commands::composer_images::all(b.db()).unwrap_or_default(), Message::ComposerImages),
+                // What the last update downloaded.
+                fire(&backend, |b| {
+                    commands::updater::tidy(&b);
+                    Ok(())
+                }),
                 // The cover optimiser starts itself five minutes later, slowly.
                 fire(&backend, |b| {
                     commands::cover_optimizer::start(&b);
@@ -267,6 +282,7 @@ impl Halo {
                 track_task,
                 page_task,
                 panel_task,
+                tagsmith_task,
             ]),
         )
     }
@@ -393,6 +409,11 @@ impl Halo {
             }
             Message::Error(e) => {
                 eprintln!("error: {e}");
+                use halo_backend::commands::player::{BOOK_GONE, SONG_GONE};
+                let book = e.starts_with(BOOK_GONE);
+                if book || e.starts_with(SONG_GONE) {
+                    return pages::dialogs::file_gone(self, e, book);
+                }
                 Task::none()
             }
             Message::Backend(ev) => self.on_backend_event(ev),
@@ -518,6 +539,8 @@ impl Halo {
             Message::Lyrics(m) => lyrics::update(self, m),
             Message::Palette(m) => palette::update(self, m),
             Message::TagEditor(m) => tag_editor::update(self, m),
+            Message::Updater(m) => updater::update(self, m),
+            Message::Tagsmith(m) => tagsmith::update(self, m),
             Message::Page(m) => pages::update(self, m),
         }
     }
@@ -528,6 +551,7 @@ impl Halo {
                 let prev_track = self.player.current_track.as_ref().map(|t| t.track_id);
                 let prev_len = self.player.queue_length;
                 let prev_shuffle = self.player.shuffle;
+                let prev_book = self.player.book.clone();
                 self.player = *s;
                 let mut tasks = vec![];
                 // Up next depends on the track, the queue and the shuffle order.
@@ -540,6 +564,9 @@ impl Halo {
                 if self.player.current_track.as_ref().map(|t| t.track_id) != prev_track {
                     tasks.push(self.on_track_changed());
                 }
+                if self.player.book != prev_book {
+                    tasks.push(pages::home::load_sessions(self));
+                }
                 tasks.push(lyrics::on_position(self));
                 Task::batch(tasks)
             }
@@ -548,6 +575,7 @@ impl Halo {
                 self.apply_theme();
                 Task::none()
             }
+            BackendEvent::BookProgress => pages::on_book_progress(self),
             BackendEvent::RaiseMain => self.show_main(),
             // Files opened from the OS: bring Halo forward, keeping the mini
             // player if that's what's showing (one window at a time).
@@ -722,6 +750,7 @@ impl Halo {
                 Task::none()
             }
             window::Event::Closed if Some(id) == self.main_id => iced::exit(),
+            window::Event::Focused if Some(id) == self.main_id => tagsmith::on_focus(self),
             window::Event::FileHovered(_) if Some(id) == self.main_id => drop::update(self, drop::Msg::Hovered),
             window::Event::FilesHoveredLeft if Some(id) == self.main_id => drop::update(self, drop::Msg::Left),
             window::Event::FileDropped(p) if Some(id) == self.main_id => drop::update(self, drop::Msg::Dropped(p)),
@@ -818,13 +847,14 @@ impl Halo {
         // A square window is cleared with the theme background every frame
         // (`main.rs` style), so the page and shell need no background of
         // their own: in software rendering each full-size fill costs a few ms
-        // per frame (scrolling). A rounded window is cleared transparent, so
-        // the page paints its own.
-        let rounded = self.corner_radius() > 0.0;
+        // per frame (scrolling). A window with rounded corners is cleared
+        // transparent, so the page paints its own — also while maximised,
+        // when the corners are square but the window still see-through.
+        let see_through = crate::chrome::paints_corners();
         let page = container(pages::view(self))
             .width(Length::Fill)
             .height(Length::Fill)
-            .style(if rounded { theme::page } else { theme::clear });
+            .style(if see_through { theme::page } else { theme::clear });
         // The side panel slides in over the page at its right edge, or,
         // pinned, sits beside it.
         let page: Element<'_, Message> = match side_panel::floating(self) {
@@ -868,6 +898,7 @@ impl Halo {
             Subscription::run_with(BackendStream(self.backend.clone()), backend_events)
                 .map(Message::Backend),
             window::close_requests().map(Message::CloseRequested),
+            updater::subscription(self),
             Subscription::run(crate::thumbs::events).map(|()| Message::ThumbsReady),
             window::events().map(|(id, e)| Message::WindowEvent(id, e)),
             iced::system::theme_changes().map(Message::SystemTheme),

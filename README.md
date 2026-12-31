@@ -81,6 +81,10 @@ Halo currently runs on **Windows, macOS, and Linux**. On Linux the target is **D
 
 Beta installers for Windows (setup `.exe` and `.msi`), macOS (universal `.dmg`), and Linux (`.AppImage`, `.deb`, `.rpm`) are published on the [Releases](https://github.com/SaraVix1/HaloMusicPlayer/releases) page; the newest regular release is marked "Latest". You can also build Halo from source — see [Building from source](#building-from-source) below.
 
+### Updates
+
+When a new version is out, Halo shows a button above Settings; nothing is downloaded or installed before you say so. To know, it asks GitHub for the newest release, once a day; nothing about you or your music is sent. Turn it off in Settings → General → Updates. On macOS the button opens the download page.
+
 ### Code signing
 
 Windows installers are signed with a free certificate from the SignPath Foundation once the project is approved: free code signing provided by [SignPath.io](https://signpath.io), certificate by [SignPath Foundation](https://signpath.org). Details, and what Halo contacts online, are in the [code signing policy](CODE_SIGNING_POLICY.md).

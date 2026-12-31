@@ -416,13 +416,12 @@ pub fn view(app: &Halo) -> Element<'_, Message> {
     };
     // An audiobook: previous / next chapter instead of shuffle / repeat.
     let (outer_left, outer_right): (Element<'_, Message>, Element<'_, Message>) = if book_key.is_some() {
-        use crate::pages::audiobooks::{am, AMsg};
-        let chapter = |ic: Icon, m: AMsg, label: &'static str| {
-            tip(button(icon(ic, 15.0)).padding(0).style(theme::btn_icon).on_press(am(m)), label, Position::Top)
+        let chapter = |ic: Icon, c: PlayerCmd, label: &'static str| {
+            tip(button(icon(ic, 15.0)).padding(0).style(theme::btn_icon).on_press(Message::Player(c)), label, Position::Top)
         };
         (
-            chapter(Icon::SkipBack, AMsg::PrevChapter, "Previous chapter"),
-            chapter(Icon::SkipForward, AMsg::NextChapter, "Next chapter"),
+            chapter(Icon::SkipBack, PlayerCmd::Previous, "Previous (Ctrl+←)"),
+            chapter(Icon::SkipForward, PlayerCmd::Next, "Next (Ctrl+→)"),
         )
     } else {
         (

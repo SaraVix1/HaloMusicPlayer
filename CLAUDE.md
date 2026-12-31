@@ -56,7 +56,7 @@ crates/
 ├── halo-core/                  # Pure domain logic — no I/O, no UI, no rodio (queue/shuffle/repeat, play &
 │                               # scrobble thresholds, NowPlayingController trait, RemoteCommand) + tests
 ├── halo-backend/               # Everything except the UI (lib crate)
-│   ├── migrations/*.sql        # 001–022, wired by hand in db/migrations.rs
+│   ├── migrations/*.sql        # 001–024, wired by hand in db/migrations.rs
 │   └── src/
 │       ├── backend.rs          # Backend service container (Arc<Inner>): DB, PlayerHandle, ShuffleState,
 │       │                       # SleepTimer, LastFmState, OpenFilesState, FolderWatcher, media controls,
@@ -76,11 +76,13 @@ crates/
 │       │                       # reconcile (missing songs on rescan), temporary (played-from-outside songs),
 │       │                       # suggestions ("add this folder?") — HAZARDS
 │       └── commands/           # Plain functions the UI calls (formerly Tauri commands):
-│                               # library, player, playlists, smart_playlists, search, eq,
+│                               # library, player, sessions (music and the book each keep their place, HAZARDS),
+│                               # audiobooks, playlists, smart_playlists, search, eq,
 │                               # lyrics (local synced-first; LRCLIB + lrc.red, each switchable, HAZARDS),
 │                               # metadata_editor, tag_editor (one song / album: load, save, undo; tags via halo-tags),
+│                               # tagsmith (Halo Tagsmith: find it, open a folder in it, re-read changed files after),
 │                               # musicbrainz (rate limit, User-Agent, name_key), composer_images, cover_optimizer, lastfm, scan, folders, stats, sleep_timer, ui (prefs),
-│                               # mini (mini-player prefs)
+│                               # mini (mini-player prefs), updater (newer releases: look, download, check, install; HAZARDS)
 ├── halo-tags/                  # Reading / writing music + audiobook tags (lofty only: no DB, no UI):
 │                               # Field / Value / Tags, read, write, set_items (multi-value forms), covers,
 │                               # book (narrator, series, description); shared with Halo Tagsmith later
@@ -128,11 +130,13 @@ crates/
         │                       # online fetch only while shown), mini (mini-player window),
         │                       # tag_editor/ ("Edit tags…" dialog for one song, one album or one book:
         │                       # shared fields + each song's # / title, cover swap, save → undo;
-        │                       # backend commands/tag_editor.rs, files via halo-tags)
+        │                       # backend commands/tag_editor.rs, files via halo-tags),
+        │                       # tagsmith (link to Halo Tagsmith: menu item, Settings card, refresh when the window gets the focus),
+        │                       # updater (new-version button in the sidebar, dialog, Settings → General rows)
         └── pages/              # ONE FILE PER PAGE / TAB
             ├── mod.rs          # Pages state, page Msg, route dispatch, load-on-enter, refresh hooks
             ├── common.rs       # virtual list/grid, scroll memory, page header helpers
-            ├── home.rs         # start page: greeting + album rows (recently played / most played /
+            ├── home.rs         # start page: greeting + resume cards (music, audiobook) + album rows (recently played / most played /
             │                   # recently added, `get_home_shelves`)
             ├── tracks.rs       # shared track table (Songs / Recently Played / Most Played)
             ├── songs.rs  recently_played.rs  most_played.rs  albums.rs
