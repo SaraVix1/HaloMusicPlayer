@@ -14,9 +14,11 @@ use rusqlite::{params, Connection};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use crate::backend::{Backend, BackendEvent};
 use crate::commands::library::{norm_path, track_row, Track, TRACK_COLUMNS};
+use crate::commands::{player, sessions};
 use crate::scanner::{self, ScanSummary};
 
 pub const ENABLED_PREF: &str = "audiobooks.enabled";
@@ -268,6 +270,7 @@ pub fn set_enabled(app: &Backend, enabled: bool) -> Result<Settings, String> {
         reclassify(&conn)?;
         read_settings(&conn)
     };
+    sessions::drop_lost_book(app);
     app.emit(BackendEvent::LibraryChanged);
     Ok(settings)
 }
@@ -288,6 +291,7 @@ pub fn set_folders(app: &Backend, folders: Vec<String>) -> Result<Settings, Stri
         reclassify(&conn)?;
         read_settings(&conn)
     };
+    sessions::drop_lost_book(app);
     crate::watcher::reconfigure(app);
     app.emit(BackendEvent::LibraryChanged);
     Ok(settings)
@@ -552,6 +556,10 @@ pub fn name_order(path: &str) -> Vec<NamePart> {
 /// track number and path for names that compare equal.
 pub fn get_book_tracks(key: String, db: &Mutex<Connection>) -> Result<Vec<Track>, String> {
     let conn = db.lock().map_err(|e| e.to_string())?;
+    book_tracks(&conn, &key)
+}
+
+fn book_tracks(conn: &Connection, key: &str) -> Result<Vec<Track>, String> {
     let sql = format!(
         "SELECT {TRACK_COLUMNS} FROM tracks t
          WHERE t.kind = 'audiobook' AND {BOOK_KEY} = ?1"
@@ -573,6 +581,10 @@ pub fn get_book_tracks(key: String, db: &Mutex<Connection>) -> Result<Vec<Track>
 /// Per-file progress of one book (files without progress are absent).
 pub fn get_book_progress(key: String, db: &Mutex<Connection>) -> Result<HashMap<i64, Progress>, String> {
     let conn = db.lock().map_err(|e| e.to_string())?;
+    book_progress(&conn, &key)
+}
+
+fn book_progress(conn: &Connection, key: &str) -> Result<HashMap<i64, Progress>, String> {
     let sql = format!(
         "SELECT p.track_id, p.position_ms, p.finished FROM audiobook_progress p
          JOIN tracks t ON t.id = p.track_id
@@ -585,10 +597,11 @@ pub fn get_book_progress(key: String, db: &Mutex<Connection>) -> Result<HashMap<
     rows.collect::<Result<HashMap<_, _>, _>>().map_err(|e| e.to_string())
 }
 
-/// Where "Resume" on a book starts: `(file index, position in ms)`.
-/// `from` picks the file explicitly (a click on a chapter); otherwise it is
-/// the file you were last in, else the first unfinished one, else the first.
-/// Finished files start over; others rewind `rewind_s` seconds.
+/// Where a book starts to play: `(file index, position in ms)`.
+/// `from` picks the file explicitly; otherwise it is the file you were last in
+/// (the next one when that is completed), else the first unfinished one, else
+/// the first. Only the file you were last in continues at its place (rewound
+/// `rewind_s` seconds); any other starts at its beginning.
 pub fn resume_point(
     files: &[i64],
     progress: &HashMap<i64, Progress>,
@@ -596,45 +609,411 @@ pub fn resume_point(
     from: Option<i64>,
     rewind_s: i64,
 ) -> (usize, i64) {
-    let pick = from
-        .and_then(|id| files.iter().position(|f| *f == id))
-        .or_else(|| last_track.and_then(|id| files.iter().position(|f| *f == id)))
-        .or_else(|| files.iter().position(|f| !progress.get(f).is_some_and(|p| p.finished)))
-        .unwrap_or(0);
-    let pos = match progress.get(&files[pick]) {
-        Some(p) if !p.finished => (p.position_ms - rewind_s * 1000).max(0),
-        _ => 0,
-    };
-    (pick, pos)
+    let index = |id: i64| files.iter().position(|f| *f == id);
+    let place = |i: usize| progress.get(&files[i]).map_or(0, |p| (p.position_ms - rewind_s * 1000).max(0));
+    if let Some(i) = from.and_then(index) {
+        return (i, if last_track == from { place(i) } else { 0 });
+    }
+    if let Some(i) = last_track.and_then(index) {
+        let completed = progress.get(&files[i]).is_some_and(|p| p.finished && p.position_ms == 0);
+        return if completed && i + 1 < files.len() { (i + 1, 0) } else { (i, place(i)) };
+    }
+    match files.iter().position(|f| !progress.get(f).is_some_and(|p| p.finished)) {
+        Some(i) => (i, place(i)),
+        None => (0, 0),
+    }
 }
 
-/// Play a book from where you left off (or from the file `from`), as the queue.
-pub fn play_book(app: Backend, key: String, from: Option<i64>, at_ms: Option<i64>) -> Result<(), String> {
-    let (ids, progress, last, rewind) = {
-        let db = app.db();
-        let tracks = get_book_tracks(key.clone(), db)?;
-        if tracks.is_empty() {
+/// How a file of a book is played.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    /// The book's progress follows.
+    Progress,
+    /// "Temporary listening": progress and the resume place stay as they are,
+    /// also for the files that follow.
+    Temporary,
+}
+
+/// May `target` just be played, or does the user have to say how?
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Decision {
+    Play(Mode),
+    /// File indices: where the progress is, and the one picked.
+    Ask { at: usize, to: usize },
+}
+
+/// A jump to another file asks, except to the next one (that is progress).
+/// `place`: the file the progress is at (`None`: a book not really started);
+/// `temporary`: the file playing in temporary listening.
+pub fn decide(files: &[i64], place: Option<i64>, temporary: Option<i64>, target: i64) -> Decision {
+    let index = |id: i64| files.iter().position(|f| *f == id);
+    let (Some(at), Some(to)) = (place.and_then(index), index(target)) else {
+        return Decision::Play(Mode::Progress);
+    };
+    if to == at {
+        return Decision::Play(Mode::Progress);
+    }
+    if temporary.and_then(index).is_some_and(|t| to == t || to == t + 1) {
+        return Decision::Play(Mode::Temporary);
+    }
+    if to == at + 1 {
+        return Decision::Play(Mode::Progress);
+    }
+    Decision::Ask { at, to }
+}
+
+/// The question to show before a jump: "You are at file `at`. Play file `to`?" (from 1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Question {
+    pub key: String,
+    pub track_id: i64,
+    pub at_ms: Option<i64>,
+    pub at: usize,
+    pub to: usize,
+}
+
+fn last_track(conn: &Connection, key: &str) -> Option<i64> {
+    conn.query_row("SELECT last_track_id FROM audiobook_state WHERE book_key = ?1", [key], |r| r.get(0)).unwrap_or(None)
+}
+
+/// The file the book's progress is at, once it counts as started: something
+/// is completed, or 30 seconds were heard.
+fn place_of(conn: &Connection, key: &str) -> Result<Option<i64>, String> {
+    let progress = book_progress(conn, key)?;
+    let started = progress.values().any(|p| p.finished || p.position_ms >= i64::from(MARK_AFTER_S) * 1000);
+    Ok(last_track(conn, key).filter(|_| started))
+}
+
+fn decision(conn: &Connection, key: &str, target: i64) -> Result<Decision, String> {
+    let files: Vec<i64> = book_tracks(conn, key)?.iter().map(|t| t.id).collect();
+    let temporary = if is_temporary() && sessions::active_book(conn).as_deref() == Some(key) { current(conn).map(|c| c.1) } else { None };
+    Ok(decide(&files, place_of(conn, key)?, temporary, target))
+}
+
+/// Play the picked file (at `at_ms`: a chapter or bookmark), or return the
+/// question to ask first.
+pub fn play_or_ask(app: &Backend, key: String, track_id: i64, at_ms: Option<i64>) -> Result<Option<Question>, String> {
+    let decision = {
+        let conn = app.db().lock().map_err(|e| e.to_string())?;
+        decision(&conn, &key, track_id)?
+    };
+    match decision {
+        Decision::Play(mode) => play_book(app.clone(), key, Some(track_id), at_ms, mode).map(|()| None),
+        Decision::Ask { at, to } => Ok(Some(Question { key, track_id, at_ms, at: at + 1, to: to + 1 })),
+    }
+}
+
+/// Play one file where no question can be asked ("Open with Halo", a
+/// playlist): a jump leaves the progress alone.
+pub(crate) fn play_file(app: Backend, key: String, track_id: i64) -> Result<(), String> {
+    let mode = {
+        let conn = app.db().lock().map_err(|e| e.to_string())?;
+        match decision(&conn, &key, track_id)? {
+            Decision::Play(mode) => mode,
+            Decision::Ask { .. } => Mode::Temporary,
+        }
+    };
+    play_book(app, key, Some(track_id), None, mode)
+}
+
+/// The book all of these files belong to.
+pub(crate) fn one_book(conn: &Connection, ids: &[i64]) -> Option<String> {
+    let book = |id: &i64| -> Option<String> {
+        conn.query_row("SELECT book_key FROM tracks WHERE id = ?1 AND kind = 'audiobook'", [id], |r| r.get(0)).ok().flatten()
+    };
+    let first = book(ids.first()?)?;
+    ids[1..].iter().all(|id| book(id).as_ref() == Some(&first)).then_some(first)
+}
+
+/// Play a book from where you left off, or from the file `from` (at `at_ms`),
+/// as the queue. The music queue waits (`sessions`).
+pub fn play_book(app: Backend, key: String, from: Option<i64>, at_ms: Option<i64>, mode: Mode) -> Result<(), String> {
+    let handle = app.player();
+    {
+        let conn = app.db().lock().map_err(|e| e.to_string())?;
+        let tracks = book_tracks(&conn, &key)?;
+        let files: Vec<i64> = tracks.iter().map(|t| t.id).collect();
+        if files.is_empty() {
             return Err(format!("no audiobook named {key}"));
         }
-        let progress = get_book_progress(key.clone(), db)?;
-        let conn = db.lock().map_err(|e| e.to_string())?;
-        let last: Option<i64> = conn
-            .query_row("SELECT last_track_id FROM audiobook_state WHERE book_key = ?1", [&key], |r| r.get(0))
-            .unwrap_or(None);
-        let rewind = read_settings(&conn).rewind_s;
-        (tracks.iter().map(|t| t.id).collect::<Vec<_>>(), progress, last, rewind)
-    };
-    let (index, mut pos) = resume_point(&ids, &progress, last, from, rewind);
-    if let Some(at) = at_ms {
-        // An explicit place (a chapter or bookmark) wins over the saved position.
-        pos = at.max(0);
+        let was_book = sessions::active_book(&conn).is_some();
+        let music_at = match (current(&conn), handle.snapshot()) {
+            (Some((_, id, _)), snap) if snap.track_id == Some(id) => snap.position_ms as i64,
+            _ => player::read_int(&conn, player::KEY_POSITION_MS).unwrap_or(0),
+        };
+        let was_temporary = is_temporary();
+        leave(&conn, handle);
+        let place = place_of(&conn, &key)?;
+        let progress = book_progress(&conn, &key)?;
+        let last = last_track(&conn, &key);
+        let (index, mut pos) = resume_point(&files, &progress, last, from, read_settings(&conn).rewind_s);
+        let id = files[index];
+        if let Some(at) = at_ms {
+            // An explicit place (a chapter or bookmark) wins over the saved position.
+            pos = at.max(0);
+        } else if from.is_some() && last != from {
+            pos = recall(id, 0, i64::MAX).unwrap_or(0);
+        }
+
+        // First the file: if it can't be opened, nothing was switched.
+        player::load_track(handle, &conn, id, &tracks[index].file_path).inspect_err(|_| set_temporary(was_temporary))?;
+        sessions::begin_book(&conn, &key, if was_book { 0 } else { music_at })?;
+        player::clear_shuffle(&app, &conn)?;
+        player::replace_queue(&conn, &files)?;
+        player::write_string(&conn, player::KEY_CURRENT_INDEX, &index.to_string())?;
+        player::write_string(&conn, player::KEY_POSITION_MS, "0")?;
+        if pos > 0 {
+            handle.seek(pos as u64)?;
+        }
+
+        set_temporary(mode == Mode::Temporary);
+        if mode == Mode::Progress {
+            match place {
+                // A regular jump moves the progress: done before it, not from it on.
+                Some(at) if from.is_some() && at != id && files.get(index.wrapping_sub(1)) != Some(&at) => {
+                    move_place(&conn, &files, index)?;
+                }
+                // The next file: the ones before it are done.
+                Some(at) if from.is_some() && at != id => mark_done(&conn, &files[..index])?,
+                Some(_) => {}
+                // Not really started: forget a wrong first click.
+                None => move_place(&conn, &files[index..], 0)?,
+            }
+            set_last(&conn, id)?;
+        }
     }
-    crate::commands::player::set_shuffle(app.clone(), false)?;
-    crate::commands::player::set_queue_and_play(app.clone(), ids, index as i64)?;
-    if pos > 0 {
-        crate::commands::player::seek_to(app, pos as u64)?;
-    }
+    player::emit_state(&app);
+    app.emit(BackendEvent::BookProgress);
     Ok(())
+}
+
+// ── Listening session ─────────────────────────────────────────────────────────
+
+/// Where files were left, for Previous / Next: the last few, only while Halo
+/// runs, and only for a while (Halo can stay in the tray for days).
+const PLACES: usize = 3;
+const PLACE_KEPT: Duration = Duration::from_secs(4 * 3600);
+
+#[derive(Debug, Clone, Copy)]
+struct Place {
+    track_id: i64,
+    position_ms: i64,
+    left: Instant,
+}
+
+/// Oldest first.
+#[derive(Debug, Default)]
+struct Places(Vec<Place>);
+
+impl Places {
+    /// `start..end`: the chapter (or whole file) the position is in; one place each.
+    fn forget(&mut self, track_id: i64, start: i64, end: i64) {
+        self.0.retain(|p| p.track_id != track_id || !(start..end).contains(&p.position_ms));
+    }
+
+    fn remember(&mut self, place: Place, start: i64, end: i64) {
+        self.forget(place.track_id, start, end);
+        self.0.push(place);
+        let extra = self.0.len().saturating_sub(PLACES);
+        self.0.drain(..extra);
+    }
+
+    fn recall(&self, track_id: i64, start: i64, end: i64, now: Instant) -> Option<i64> {
+        self.0
+            .iter()
+            .rev()
+            .find(|p| p.track_id == track_id && (start..end).contains(&p.position_ms))
+            .filter(|p| now.saturating_duration_since(p.left) < PLACE_KEPT)
+            .map(|p| p.position_ms)
+    }
+}
+
+struct Listening {
+    places: Places,
+    temporary: bool,
+}
+
+static LISTENING: Mutex<Listening> = Mutex::new(Listening { places: Places(Vec::new()), temporary: false });
+
+fn listening() -> std::sync::MutexGuard<'static, Listening> {
+    LISTENING.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// "Temporary listening" is on: nothing is saved for the playing book.
+pub fn is_temporary() -> bool {
+    listening().temporary
+}
+
+pub(crate) fn set_temporary(on: bool) {
+    listening().temporary = on;
+}
+
+fn recall(track_id: i64, start: i64, end: i64) -> Option<i64> {
+    listening().places.recall(track_id, start, end, Instant::now())
+}
+
+/// Remember where a file (or chapter `start..end` of it) was left; one left at its end has no place.
+fn remember(track_id: i64, position_ms: i64, start: i64, end: i64) {
+    let places = &mut listening().places;
+    if is_finished(position_ms - start, Some(end - start)) {
+        places.forget(track_id, start, end);
+    } else {
+        places.remember(Place { track_id, position_ms, left: Instant::now() }, start, end);
+    }
+}
+
+/// The queue's current entry: `(index, track, path)`.
+fn current(conn: &Connection) -> Option<(i64, i64, String)> {
+    let index = player::read_int(conn, player::KEY_CURRENT_INDEX)?;
+    player::track_at_index(conn, index).ok().flatten().map(|(id, path)| (index, id, path))
+}
+
+fn duration_of(conn: &Connection, track_id: i64) -> i64 {
+    conn.query_row("SELECT duration_ms FROM tracks WHERE id = ?1", [track_id], |r| r.get::<_, Option<i64>>(0))
+        .ok()
+        .flatten()
+        .unwrap_or(0)
+}
+
+/// Where the chapters of a file start (`[0]`: the file is one chapter).
+fn chapter_starts(path: &str) -> Vec<i64> {
+    let marks = read_mp4_chapters(std::path::Path::new(path));
+    if marks.len() < 2 {
+        return vec![0];
+    }
+    marks.into_iter().map(|m| m.0).collect()
+}
+
+/// The chapter `position_ms` is in: `(index, start, end)`.
+fn chapter_range(starts: &[i64], position_ms: i64, duration_ms: i64) -> (usize, i64, i64) {
+    let i = starts.iter().rposition(|s| *s <= position_ms).unwrap_or(0);
+    let start = if i == 0 { 0 } else { starts[i] };
+    (i, start, starts.get(i + 1).copied().unwrap_or(duration_ms.max(position_ms + 1)))
+}
+
+/// Something else is about to be loaded: save the playing book file's place.
+/// Ends temporary listening.
+pub(crate) fn leave(conn: &Connection, handle: &crate::audio::PlayerHandle) {
+    if sessions::active_book(conn).is_some() {
+        if let (Some((_, id, path)), snap) = (current(conn), handle.snapshot()) {
+            if snap.track_id == Some(id) {
+                let pos = snap.position_ms as i64;
+                let (_, start, end) = chapter_range(&chapter_starts(&path), pos, duration_of(conn, id));
+                remember(id, pos, start, end);
+                if !is_temporary() {
+                    if let Err(e) = store_progress(conn, id, pos) {
+                        eprintln!("audiobooks: saving progress failed: {e}");
+                    }
+                }
+            }
+        }
+    }
+    set_temporary(false);
+}
+
+/// Previous / Next in a book: the chapter or file before / after, always (no
+/// restart of the current one), at the place it was left a moment ago.
+pub(crate) fn step_book(app: &Backend, forward: bool) -> Result<(), String> {
+    let handle = app.player();
+    let mut scrobble = None;
+    let resume = {
+        let conn = app.db().lock().map_err(|e| e.to_string())?;
+        let snap = handle.snapshot();
+        match current(&conn) {
+            Some((index, id, path)) if snap.track_id == Some(id) => {
+                let pos = snap.position_ms as i64;
+                let starts = chapter_starts(&path);
+                let duration = duration_of(&conn, id);
+                let (chapter, start, end) = chapter_range(&starts, pos, duration);
+                let other = if forward { chapter + 1 } else { chapter.wrapping_sub(1) };
+                if let Some(&to) = starts.get(other) {
+                    // Another chapter of this file.
+                    remember(id, pos, start, end);
+                    let (_, to, to_end) = chapter_range(&starts, to, duration);
+                    handle.seek(recall(id, to, to_end).unwrap_or(to).max(0) as u64)?;
+                } else if let Some((next, next_path)) = player::track_at_index(&conn, if forward { index + 1 } else { index - 1 })? {
+                    remember(id, pos, start, end);
+                    scrobble = player::count_leaving(&conn, &snap);
+                    let place = place_target(&conn, next);
+                    let starts = chapter_starts(&next_path);
+                    let first = if forward { 0 } else { *starts.last().unwrap_or(&0) };
+                    let (_, first, last) = chapter_range(&starts, first, duration_of(&conn, next));
+                    let at = place.or_else(|| recall(next, first, last)).unwrap_or(first);
+                    player::load_index(handle, &conn, if forward { index + 1 } else { index - 1 })?;
+                    if !is_temporary() {
+                        store_progress(&conn, id, pos)?;
+                        if forward {
+                            mark_done(&conn, &[id])?;
+                        }
+                    }
+                    if at > 0 {
+                        handle.seek(at as u64)?;
+                    }
+                    arrived(&conn);
+                } else if !forward {
+                    handle.seek(0)?;
+                }
+                None
+            }
+            // Nothing loaded yet: continue the book.
+            _ => sessions::active_book(&conn),
+        }
+    };
+    if let Some(key) = resume {
+        return play_book(app.clone(), key, None, None, Mode::Progress);
+    }
+    if let Some(id) = scrobble {
+        crate::commands::lastfm::on_track_scrobble(app, id);
+    }
+    player::emit_state(app);
+    app.emit(BackendEvent::BookProgress);
+    Ok(())
+}
+
+/// Temporary listening came back to the file the progress is at: its saved place.
+fn place_target(conn: &Connection, next: i64) -> Option<i64> {
+    if !is_temporary() || last_track(conn, &sessions::active_book(conn)?) != Some(next) {
+        return None;
+    }
+    conn.query_row("SELECT position_ms FROM audiobook_progress WHERE track_id = ?1", [next], |r| r.get(0)).ok()
+}
+
+/// A book file played to its end: completed, and it has no place any more.
+pub(crate) fn file_ended(conn: &Connection, track_id: i64) {
+    listening().places.forget(track_id, 0, i64::MAX);
+    if is_temporary() || one_book(conn, &[track_id]).is_none() {
+        return;
+    }
+    if let Err(e) = mark_done(conn, &[track_id]) {
+        eprintln!("audiobooks: saving progress failed: {e}");
+    }
+}
+
+/// The next / previous file of the active book was loaded: it is the file to
+/// continue in. Temporary listening ends when it reaches that file.
+pub(crate) fn arrived(conn: &Connection) {
+    let Some(key) = sessions::active_book(conn) else { return };
+    let Some((_, id, _)) = current(conn) else { return };
+    if is_temporary() {
+        if last_track(conn, &key) == Some(id) {
+            set_temporary(false);
+        }
+    } else if let Err(e) = set_last(conn, id) {
+        eprintln!("audiobooks: saving progress failed: {e}");
+    }
+}
+
+/// After launch: the stopped player shows the file the book continues in
+/// (temporary listening may have been elsewhere).
+pub(crate) fn show_place(app: &Backend) {
+    let Ok(conn) = app.db().lock() else { return };
+    let Some(key) = sessions::active_book(&conn) else { return };
+    let Some(last) = last_track(&conn, &key) else { return };
+    let index: Option<i64> =
+        conn.query_row("SELECT position FROM queue WHERE track_id = ?1 LIMIT 1", [last], |r| r.get(0)).ok();
+    if let Some(i) = index {
+        let _ = player::write_string(&conn, player::KEY_CURRENT_INDEX, &i.to_string());
+    }
 }
 
 // ── Progress ──────────────────────────────────────────────────────────────────
@@ -658,30 +1037,85 @@ pub fn is_finished(position_ms: i64, duration_ms: Option<i64>) -> bool {
 /// Meant to be called every few seconds while a book plays, and on pause.
 pub fn save_progress(track_id: i64, position_ms: i64, db: &Mutex<Connection>) -> Result<Progress, String> {
     let conn = db.lock().map_err(|e| e.to_string())?;
+    store_progress(&conn, track_id, position_ms)
+}
+
+/// Reaching the tail completes a file; listening to it again never takes that
+/// away. A completed file left at its end has no place (position 0).
+fn store_progress(conn: &Connection, track_id: i64, position_ms: i64) -> Result<Progress, String> {
     let duration: Option<i64> = conn
         .query_row("SELECT duration_ms FROM tracks WHERE id = ?1 AND kind = 'audiobook'", [track_id], |r| r.get(0))
         .map_err(|e| e.to_string())?;
-    let position_ms = position_ms.max(0);
-    let finished = is_finished(position_ms, duration);
-    conn.execute(
-        "INSERT INTO audiobook_progress (track_id, position_ms, finished, updated_at)
-         VALUES (?1, ?2, ?3, CURRENT_TIMESTAMP)
-         ON CONFLICT(track_id) DO UPDATE SET position_ms = excluded.position_ms,
-             finished = excluded.finished, updated_at = CURRENT_TIMESTAMP",
-        params![track_id, position_ms, finished],
-    )
-    .map_err(|e| e.to_string())?;
+    let at_end = is_finished(position_ms, duration);
+    let position_ms = if at_end { 0 } else { position_ms.max(0) };
+    let finished = conn
+        .query_row(
+            "INSERT INTO audiobook_progress (track_id, position_ms, finished, updated_at)
+             VALUES (?1, ?2, ?3, CURRENT_TIMESTAMP)
+             ON CONFLICT(track_id) DO UPDATE SET position_ms = excluded.position_ms,
+                 finished = MAX(finished, excluded.finished), updated_at = CURRENT_TIMESTAMP
+             RETURNING finished",
+            params![track_id, position_ms, at_end],
+            |r| r.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    set_last(conn, track_id)?;
+    Ok(Progress { position_ms, finished })
+}
+
+/// Make `track_id` the file its book continues in, and drop the places of
+/// half-heard files but the last few.
+pub(crate) fn set_last(conn: &Connection, track_id: i64) -> Result<(), String> {
     conn.execute(
         &format!(
-            "INSERT INTO audiobook_state (book_key, last_track_id, updated_at)
-             SELECT {BOOK_KEY}, t.id, CURRENT_TIMESTAMP FROM tracks t WHERE t.id = ?1
+            "INSERT INTO audiobook_state (book_key, last_track_id, speed, updated_at)
+             SELECT {BOOK_KEY}, t.id, ?2, CURRENT_TIMESTAMP FROM tracks t WHERE t.id = ?1 AND t.book_key IS NOT NULL
              ON CONFLICT(book_key) DO UPDATE SET last_track_id = excluded.last_track_id,
                  updated_at = CURRENT_TIMESTAMP"
         ),
-        [track_id],
+        params![track_id, read_settings(conn).default_speed as f64],
     )
     .map_err(|e| e.to_string())?;
-    Ok(Progress { position_ms, finished })
+    conn.execute(
+        "WITH half AS (SELECT p.track_id, p.updated_at FROM audiobook_progress p JOIN tracks t ON t.id = p.track_id
+                       WHERE p.finished = 0 AND t.book_key = (SELECT book_key FROM tracks WHERE id = ?1))
+         DELETE FROM audiobook_progress WHERE track_id <> ?1 AND track_id IN (SELECT track_id FROM half)
+           AND track_id NOT IN (SELECT track_id FROM half ORDER BY updated_at DESC LIMIT ?2)",
+        params![track_id, PLACES as i64],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Count files as completed (one transaction).
+fn mark_done(conn: &Connection, ids: &[i64]) -> Result<(), String> {
+    let err = |e: rusqlite::Error| e.to_string();
+    let tx = conn.unchecked_transaction().map_err(err)?;
+    {
+        let mut stmt = tx
+            .prepare(
+                "INSERT INTO audiobook_progress (track_id, position_ms, finished, updated_at)
+                 VALUES (?1, 0, 1, CURRENT_TIMESTAMP)
+                 ON CONFLICT(track_id) DO UPDATE SET finished = 1, position_ms = 0, updated_at = CURRENT_TIMESTAMP",
+            )
+            .map_err(err)?;
+        for id in ids {
+            stmt.execute([id]).map_err(err)?;
+        }
+    }
+    tx.commit().map_err(err)
+}
+
+/// "Regular progress": the book is now at `files[index]`. The files before it
+/// are completed, it and the ones after are not.
+fn move_place(conn: &Connection, files: &[i64], index: usize) -> Result<(), String> {
+    mark_done(conn, &files[..index])?;
+    let err = |e: rusqlite::Error| e.to_string();
+    let tx = conn.unchecked_transaction().map_err(err)?;
+    for id in &files[index..] {
+        tx.execute("DELETE FROM audiobook_progress WHERE track_id = ?1", [id]).map_err(err)?;
+    }
+    tx.commit().map_err(err)
 }
 
 pub fn get_progress(track_id: i64, db: &Mutex<Connection>) -> Result<Option<Progress>, String> {
@@ -710,6 +1144,9 @@ pub fn reset_book(key: String, db: &Mutex<Connection>) -> Result<(), String> {
     .map_err(|e| e.to_string())?;
     conn.execute("UPDATE audiobook_state SET last_track_id = NULL WHERE book_key = ?1", [&key])
         .map_err(|e| e.to_string())?;
+    let mut listening = listening();
+    listening.places.0.clear();
+    listening.temporary = false;
     Ok(())
 }
 
@@ -785,88 +1222,97 @@ pub fn get_book_speed(key: String, db: &Mutex<Connection>) -> Result<f32, String
 
 /// Seconds between saves while playing.
 const SAVE_EVERY_S: u32 = 5;
+/// Seconds heard of a file before the ones before it count as completed (a
+/// wrong click changes nothing).
+const MARK_AFTER_S: u32 = 30;
 
 #[derive(Default)]
 struct Saver {
     track_id: Option<i64>,
-    is_book: bool,
-    last_pos_ms: u64,
     was_playing: bool,
     secs: u32,
+    /// Seconds heard of this file.
+    heard: u32,
 }
 
-static SAVER: Mutex<Saver> = Mutex::new(Saver { track_id: None, is_book: false, last_pos_ms: 0, was_playing: false, secs: 0 });
+static SAVER: Mutex<Saver> = Mutex::new(Saver { track_id: None, was_playing: false, secs: 0, heard: 0 });
 
 /// What to do on this tick; pure so it can be tested.
-#[derive(Debug, PartialEq, Eq)]
-enum SaveAction {
-    Nothing,
-    /// Save this file at this position.
-    Save(i64, u64),
+#[derive(Debug, Default, PartialEq, Eq)]
+struct SaveAction {
+    save: bool,
+    /// The files before this one are completed.
+    mark_before: bool,
 }
 
-/// One ~1 s step of the saver: `now` is the player's track and position,
-/// `playing` whether it is playing. Returns what to save (a track change saves
-/// the file that was playing; a pause saves once; playing saves every few seconds).
-fn step(s: &mut Saver, now_track: Option<i64>, now_is_book: bool, pos_ms: u64, playing: bool) -> SaveAction {
-    let mut action = SaveAction::Nothing;
-    if s.track_id != now_track {
-        if let (true, Some(prev)) = (s.is_book, s.track_id) {
-            action = SaveAction::Save(prev, s.last_pos_ms);
-        }
-        s.track_id = now_track;
-        s.is_book = now_is_book;
+/// One ~1 s step of the saver for the playing book file: saves every few
+/// seconds, and once on pause. Leaving a file saves it at once (`leave`, `step_book`).
+fn step(s: &mut Saver, track: i64, playing: bool) -> SaveAction {
+    let mut action = SaveAction::default();
+    if s.track_id != Some(track) {
+        *s = Saver { track_id: Some(track), ..Saver::default() };
+    }
+    if playing {
+        s.heard = s.heard.saturating_add(1);
+        action.mark_before = s.heard == MARK_AFTER_S;
+        s.secs += 1;
+    }
+    if s.secs >= SAVE_EVERY_S || (!playing && s.was_playing) || action.mark_before {
         s.secs = 0;
-        s.was_playing = false;
-        s.last_pos_ms = pos_ms;
-        if action != SaveAction::Nothing {
-            // The new file's own progress is saved from the next tick on.
-            return action;
-        }
+        action.save = true;
     }
-    if let (true, Some(id)) = (s.is_book, s.track_id) {
-        s.last_pos_ms = pos_ms;
-        if playing {
-            s.secs += 1;
-            if s.secs >= SAVE_EVERY_S {
-                s.secs = 0;
-                action = SaveAction::Save(id, pos_ms);
-            }
-        } else if s.was_playing {
-            s.secs = 0;
-            action = SaveAction::Save(id, pos_ms);
-        }
-        s.was_playing = playing;
-    }
+    s.was_playing = playing;
     action
 }
 
 /// Called by the state ticker about once a second: keep the progress of the
-/// playing book file up to date (every few seconds, on pause, when the file
-/// changes or ends).
+/// playing book file up to date.
 pub fn tick(app: &Backend) {
     use crate::audio::PlaybackStatus;
-    let snap = app.state::<crate::audio::PlayerHandle>().snapshot();
-    let db = app.db();
-    let action = {
-        let Ok(mut s) = SAVER.lock() else { return };
-        let is_book = if s.track_id == snap.track_id {
-            s.is_book
-        } else {
-            match (snap.track_id, db.lock()) {
-                (Some(id), Ok(conn)) => conn
-                    .query_row("SELECT kind = 'audiobook' FROM tracks WHERE id = ?1", [id], |r| r.get::<_, bool>(0))
-                    .unwrap_or(false),
-                _ => false,
-            }
+    let changed = {
+        // The lock first: whoever loads another file holds it meanwhile.
+        let Ok(conn) = app.db().lock() else { return };
+        let snap = app.player().snapshot();
+        let Some(id) = snap.track_id else { return };
+        if is_temporary() || current(&conn).map(|c| c.1) != Some(id) || one_book(&conn, &[id]).is_none() {
+            return;
+        }
+        let playing = snap.status == PlaybackStatus::Playing;
+        let action = match SAVER.lock() {
+            Ok(mut s) => step(&mut s, id, playing),
+            Err(_) => return,
         };
-        step(&mut s, snap.track_id, is_book, snap.position_ms, snap.status == PlaybackStatus::Playing)
-    };
-    if let SaveAction::Save(id, pos) = action {
-        if let Err(e) = save_progress(id, pos as i64, db) {
+        let mut result = Ok(());
+        if action.save {
+            result = store_progress(&conn, id, snap.position_ms as i64).map(|_| ());
+        }
+        if action.mark_before && sessions::active_book(&conn).is_some() {
+            result = result.and_then(|()| mark_before(&conn));
+        }
+        if let Err(e) = result {
             eprintln!("audiobooks: saving progress failed: {e}");
         }
+        action.mark_before || (action.save && !playing)
+    };
+    if changed {
+        app.emit(BackendEvent::BookProgress);
     }
+}
+
+/// The files before the playing one are completed ("starting at file 30").
+fn mark_before(conn: &Connection) -> Result<(), String> {
+    let Some((index, _, _)) = current(conn) else { return Ok(()) };
+    let ids: Vec<i64> = {
+        let mut stmt = conn
+            .prepare(
+                "SELECT q.track_id FROM queue q LEFT JOIN audiobook_progress p ON p.track_id = q.track_id
+                 WHERE q.position < ?1 AND COALESCE(p.finished, 0) = 0",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt.query_map([index], |r| r.get(0)).map_err(|e| e.to_string())?;
+        rows.collect::<Result<_, _>>().map_err(|e| e.to_string())?
+    };
+    mark_done(conn, &ids)
 }
 
 // ── Chapters ──────────────────────────────────────────────────────────────────
@@ -1229,22 +1675,178 @@ mod tests {
         let mut pr: HashMap<i64, Progress> = HashMap::new();
         // Never started: first file, from the top.
         assert_eq!(resume_point(&files, &pr, None, None, 3), (0, 0));
-        // 1 finished, 2 half-way: continue in 2 (the first unfinished), rewound 3 s.
-        pr.insert(10, Progress { position_ms: 590_000, finished: true });
+        // 1 completed, 2 half-way: continue in 2 (the first unfinished), rewound 3 s.
+        pr.insert(10, Progress { position_ms: 0, finished: true });
         pr.insert(11, Progress { position_ms: 100_000, finished: false });
         assert_eq!(resume_point(&files, &pr, None, None, 3), (1, 97_000));
-        // The file you were last in wins.
+        // The file you were last in wins; a completed one leads to the next.
         assert_eq!(resume_point(&files, &pr, Some(12), None, 3), (2, 0));
-        // A click on a chapter wins over everything; a finished one starts over.
-        assert_eq!(resume_point(&files, &pr, Some(12), Some(10), 3), (0, 0));
-        assert_eq!(resume_point(&files, &pr, Some(12), Some(11), 0), (1, 100_000));
+        assert_eq!(resume_point(&files, &pr, Some(10), None, 3), (1, 0));
+        // Listening to a completed file again: its place.
+        pr.insert(10, Progress { position_ms: 50_000, finished: true });
+        assert_eq!(resume_point(&files, &pr, Some(10), None, 3), (0, 47_000));
+        // A picked file starts at its beginning, except the one you were last in.
+        assert_eq!(resume_point(&files, &pr, Some(12), Some(11), 0), (1, 0));
+        assert_eq!(resume_point(&files, &pr, Some(11), Some(11), 0), (1, 100_000));
         // Rewind never goes below zero; an unknown file id falls back.
         pr.insert(12, Progress { position_ms: 1_000, finished: false });
         assert_eq!(resume_point(&files, &pr, Some(12), Some(999), 3), (2, 0));
         // Everything finished: start the first file over.
-        pr.insert(11, Progress { position_ms: 399_000, finished: true });
-        pr.insert(12, Progress { position_ms: 399_000, finished: true });
+        for id in files {
+            pr.insert(id, Progress { position_ms: 0, finished: true });
+        }
         assert_eq!(resume_point(&files, &pr, None, None, 3), (0, 0));
+        assert_eq!(resume_point(&files, &pr, Some(12), None, 3), (2, 0));
+    }
+
+    #[test]
+    fn when_a_jump_asks() {
+        let files: Vec<i64> = (101..=140).collect(); // file n = 100 + n
+        let progress = Decision::Play(Mode::Progress);
+        // Not started: any file, no question.
+        assert_eq!(decide(&files, None, None, 130), progress);
+        // At file 30: itself and the next one are progress; the rest asks.
+        assert_eq!(decide(&files, Some(130), None, 130), progress);
+        assert_eq!(decide(&files, Some(130), None, 131), progress);
+        assert_eq!(decide(&files, Some(130), None, 110), Decision::Ask { at: 29, to: 9 });
+        assert_eq!(decide(&files, Some(130), None, 129), Decision::Ask { at: 29, to: 28 });
+        assert_eq!(decide(&files, Some(130), None, 135), Decision::Ask { at: 29, to: 34 });
+        // Temporary listening at file 10: 11 follows on; file 30 is the progress again.
+        assert_eq!(decide(&files, Some(130), Some(110), 111), Decision::Play(Mode::Temporary));
+        assert_eq!(decide(&files, Some(130), Some(110), 130), progress);
+        assert_eq!(decide(&files, Some(130), Some(110), 105), Decision::Ask { at: 29, to: 4 });
+    }
+
+    #[test]
+    fn only_the_last_places_are_kept_for_a_while() {
+        let now = Instant::now();
+        let end = 600_000;
+        let mut p = Places::default();
+        let leave = |p: &mut Places, id, pos, left| p.remember(Place { track_id: id, position_ms: pos, left }, 0, end);
+        leave(&mut p, 30, 12_000, now);
+        assert_eq!(p.recall(30, 0, end, now), Some(12_000));
+        // Left again: the newer place.
+        leave(&mut p, 30, 20_000, now);
+        assert_eq!(p.recall(30, 0, end, now), Some(20_000));
+        for id in 31..=33 {
+            leave(&mut p, id, 5_000, now);
+        }
+        assert_eq!(p.recall(30, 0, end, now), None, "only the last three");
+        assert_eq!(p.recall(31, 0, end, now), Some(5_000));
+        // Hours later it is another session.
+        assert_eq!(p.recall(33, 0, end, now + PLACE_KEPT), None);
+        // Chapters of one file have a place each.
+        let mut p = Places::default();
+        p.remember(Place { track_id: 1, position_ms: 10_000, left: now }, 0, 60_000);
+        p.remember(Place { track_id: 1, position_ms: 70_000, left: now }, 60_000, 120_000);
+        assert_eq!(p.recall(1, 0, 60_000, now), Some(10_000));
+        assert_eq!(p.recall(1, 60_000, 120_000, now), Some(70_000));
+        assert_eq!(p.recall(1, 120_000, 180_000, now), None);
+    }
+
+    #[test]
+    fn chapters_of_a_file_by_position() {
+        let starts = [0, 60_000, 120_000];
+        assert_eq!(chapter_range(&starts, 10_000, 180_000), (0, 0, 60_000));
+        assert_eq!(chapter_range(&starts, 60_000, 180_000), (1, 60_000, 120_000));
+        assert_eq!(chapter_range(&starts, 170_000, 180_000), (2, 120_000, 180_000));
+        assert_eq!(chapter_range(&[0], 5_000, 0), (0, 0, 5_001), "unknown length");
+    }
+
+    /// A 40-file book as the queue, at file `n` (track 100 + n).
+    fn book_at(n: i64) -> Connection {
+        let conn = db();
+        for i in 1..=40 {
+            add(&conn, 100 + i, &format!("/b/Long/{i:03}.mp3"), "Long", Some("Audiobook"), 600_000);
+        }
+        reclassify(&conn).unwrap();
+        sessions::begin_book(&conn, "/b/Long", 0).unwrap();
+        player::replace_queue(&conn, &(101..=140).collect::<Vec<_>>()).unwrap();
+        player::write_string(&conn, player::KEY_CURRENT_INDEX, &(n - 1).to_string()).unwrap();
+        conn
+    }
+
+    fn done(conn: &Connection) -> Vec<i64> {
+        let mut v: Vec<i64> = book_progress(conn, "/b/Long").unwrap().into_iter().filter(|p| p.1.finished).map(|p| p.0 - 100).collect();
+        v.sort_unstable();
+        v
+    }
+
+    #[test]
+    fn starting_at_file_30_completes_the_ones_before() {
+        let conn = book_at(30);
+        store_progress(&conn, 130, 10_000).unwrap();
+        assert_eq!(place_of(&conn, "/b/Long").unwrap(), None, "10 seconds may be a wrong click");
+        mark_before(&conn).unwrap();
+        assert_eq!(done(&conn), (1..=29).collect::<Vec<_>>());
+        assert_eq!(place_of(&conn, "/b/Long").unwrap(), Some(130));
+        let db = Mutex::new(conn);
+        let b = &get_books(&db).unwrap()[0];
+        assert_eq!(b.listened_ms, 29 * 600_000 + 10_000);
+    }
+
+    #[test]
+    fn regular_progress_moves_both_ways() {
+        let conn = book_at(30);
+        mark_before(&conn).unwrap();
+        store_progress(&conn, 130, 100_000).unwrap();
+        let files: Vec<i64> = (101..=140).collect();
+        move_place(&conn, &files, 9).unwrap(); // file 10
+        assert_eq!(done(&conn), (1..=9).collect::<Vec<_>>());
+        assert_eq!(book_progress(&conn, "/b/Long").unwrap().get(&130), None);
+        move_place(&conn, &files, 34).unwrap(); // file 35
+        assert_eq!(done(&conn), (1..=34).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn listening_again_keeps_a_file_completed() {
+        let conn = book_at(1);
+        assert!(store_progress(&conn, 101, 595_000).unwrap().finished);
+        assert_eq!(store_progress(&conn, 101, 50_000).unwrap(), Progress { position_ms: 50_000, finished: true });
+        assert_eq!(done(&conn), [1]);
+    }
+
+    #[test]
+    fn half_heard_files_beyond_the_last_three_are_forgotten() {
+        let conn = book_at(5);
+        for (n, minute) in [(1, 1), (2, 2), (3, 3), (4, 4)] {
+            conn.execute(
+                "INSERT INTO audiobook_progress (track_id, position_ms, finished, updated_at) VALUES (?1, 9000, 0, ?2)",
+                params![100 + n, format!("2026-01-01 10:0{minute}:00")],
+            )
+            .unwrap();
+        }
+        store_progress(&conn, 105, 40_000).unwrap();
+        let mut left: Vec<i64> = book_progress(&conn, "/b/Long").unwrap().into_keys().collect();
+        left.sort_unstable();
+        assert_eq!(left, [103, 104, 105]);
+    }
+
+    #[test]
+    fn a_file_that_ends_is_completed_a_song_is_not() {
+        let conn = book_at(1);
+        add(&conn, 1, "/m/a.mp3", "Album", None, 1000);
+        store_progress(&conn, 101, 100_000).unwrap();
+        file_ended(&conn, 101);
+        file_ended(&conn, 1);
+        let rows: Vec<(i64, i64, bool)> = conn
+            .prepare("SELECT track_id, position_ms, finished FROM audiobook_progress")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(rows, [(101, 0, true)]);
+    }
+
+    #[test]
+    fn files_of_one_book_are_recognised() {
+        let conn = book_at(1);
+        add(&conn, 1, "/m/a.mp3", "Album", None, 1000);
+        assert_eq!(one_book(&conn, &[103, 101]).as_deref(), Some("/b/Long"));
+        assert_eq!(one_book(&conn, &[103, 1]), None);
+        assert_eq!(one_book(&conn, &[1]), None);
+        assert_eq!(one_book(&conn, &[]), None);
     }
 
     #[test]
@@ -1261,33 +1863,28 @@ mod tests {
     }
 
     #[test]
-    fn saver_saves_every_few_seconds_on_pause_and_on_track_change() {
+    fn saver_saves_every_few_seconds_and_on_pause() {
+        let save = SaveAction { save: true, mark_before: false };
         let mut s = Saver::default();
-        // A book file starts playing at 10 s.
-        assert_eq!(step(&mut s, Some(1), true, 10_000, true), SaveAction::Nothing);
-        for i in 1..SAVE_EVERY_S - 1 {
-            assert_eq!(step(&mut s, Some(1), true, 10_000 + i as u64 * 1000, true), SaveAction::Nothing);
+        for _ in 1..SAVE_EVERY_S {
+            assert_eq!(step(&mut s, 1, true), SaveAction::default());
         }
-        // The fifth second saves.
-        assert_eq!(step(&mut s, Some(1), true, 14_000, true), SaveAction::Save(1, 14_000));
+        assert_eq!(step(&mut s, 1, true), save);
         // Pause saves once, then nothing while paused.
-        assert_eq!(step(&mut s, Some(1), true, 15_000, true), SaveAction::Nothing);
-        assert_eq!(step(&mut s, Some(1), true, 16_000, false), SaveAction::Save(1, 16_000));
-        assert_eq!(step(&mut s, Some(1), true, 16_000, false), SaveAction::Nothing);
-        // Track change saves the file that was playing (at its last position).
-        assert_eq!(step(&mut s, Some(2), true, 0, true), SaveAction::Save(1, 16_000));
-        // Playback stops (track becomes None): the last book file is saved too.
-        assert_eq!(step(&mut s, Some(2), true, 1_000, true), SaveAction::Nothing);
-        assert_eq!(step(&mut s, None, false, 0, false), SaveAction::Save(2, 1_000));
+        assert_eq!(step(&mut s, 1, true), SaveAction::default());
+        assert_eq!(step(&mut s, 1, false), save);
+        assert_eq!(step(&mut s, 1, false), SaveAction::default());
     }
 
     #[test]
-    fn saver_ignores_music() {
+    fn thirty_seconds_heard_count_the_files_before() {
         let mut s = Saver::default();
-        for i in 0..20 {
-            assert_eq!(step(&mut s, Some(7), false, i * 1000, true), SaveAction::Nothing);
-        }
-        assert_eq!(step(&mut s, Some(8), false, 0, true), SaveAction::Nothing);
+        let marks = |s: &mut Saver, id, n: u32, playing| (0..n).filter(|_| step(s, id, playing).mark_before).count();
+        assert_eq!(marks(&mut s, 1, 29, true), 0);
+        assert_eq!(marks(&mut s, 1, 60, false), 0, "a pause doesn't count");
+        assert_eq!(marks(&mut s, 1, 1, true), 1);
+        assert_eq!(marks(&mut s, 1, 100, true), 0, "once per file");
+        assert_eq!(marks(&mut s, 2, 29, true), 0, "another file starts over");
     }
 
     fn chpl(entries: &[(u64, &str)]) -> Vec<u8> {

@@ -1,5 +1,5 @@
 use crate::audio::{PlaybackStatus, PlayerHandle, PlayerState};
-use crate::commands::stats;
+use crate::commands::{audiobooks, sessions, stats};
 use halo_core::audio_event::AudioEvent;
 use halo_core::playback::{is_played, should_scrobble};
 use halo_core::queue::{next_index, should_crossfade, RepeatMode, ShuffleOrder};
@@ -9,17 +9,17 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use crate::backend::{Backend, BackendEvent};
 
-const KEY_CURRENT_INDEX: &str = "player.current_index";
-const KEY_SHUFFLE: &str = "player.shuffle";
+pub(crate) const KEY_CURRENT_INDEX: &str = "player.current_index";
+pub(crate) const KEY_SHUFFLE: &str = "player.shuffle";
 /// Shuffled play order (JSON array of queue indices) — written only when the
 /// permutation changes.
-const KEY_SHUFFLE_ORDER: &str = "player.shuffle_order";
+pub(crate) const KEY_SHUFFLE_ORDER: &str = "player.shuffle_order";
 /// Cursor into the shuffle order — written on every Next / Previous.
 const KEY_SHUFFLE_POS: &str = "player.shuffle_pos";
-const KEY_REPEAT: &str = "player.repeat";
+pub(crate) const KEY_REPEAT: &str = "player.repeat";
 const KEY_VOLUME: &str = "player.volume";
 const KEY_CROSSFADE_MS: &str = "player.crossfade_ms";
-const KEY_POSITION_MS: &str = "player.position_ms";
+pub(crate) const KEY_POSITION_MS: &str = "player.position_ms";
 const KEY_STATUS: &str = "player.status";
 const KEY_RESUME_ON_LAUNCH: &str = "playback.resume_on_launch";
 
@@ -61,9 +61,13 @@ pub struct FullPlayerState {
     pub crossfade_ms: i64,
     pub current_track: Option<CurrentTrack>,
     pub sleep_timer: crate::commands::sleep_timer::SleepTimerInfo,
+    /// The queue is a book (its key), see `commands::sessions`.
+    pub book: Option<String>,
+    /// "Temporary listening": the book's progress stays where it is.
+    pub temporary: bool,
 }
 
-fn read_int(conn: &Connection, key: &str) -> Option<i64> {
+pub(crate) fn read_int(conn: &Connection, key: &str) -> Option<i64> {
     conn.query_row(
         "SELECT value FROM app_state WHERE key = ?1",
         [key],
@@ -73,7 +77,7 @@ fn read_int(conn: &Connection, key: &str) -> Option<i64> {
     .and_then(|s| s.parse::<i64>().ok())
 }
 
-fn read_string(conn: &Connection, key: &str) -> Option<String> {
+pub(crate) fn read_string(conn: &Connection, key: &str) -> Option<String> {
     conn.query_row(
         "SELECT value FROM app_state WHERE key = ?1",
         [key],
@@ -82,7 +86,7 @@ fn read_string(conn: &Connection, key: &str) -> Option<String> {
     .ok()
 }
 
-fn write_string(conn: &Connection, key: &str, value: &str) -> Result<(), String> {
+pub(crate) fn write_string(conn: &Connection, key: &str, value: &str) -> Result<(), String> {
     conn.execute(
         "INSERT INTO app_state (key, value) VALUES (?1, ?2)
          ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -92,18 +96,21 @@ fn write_string(conn: &Connection, key: &str, value: &str) -> Result<(), String>
     Ok(())
 }
 
-fn delete_key(conn: &Connection, key: &str) -> Result<(), String> {
+pub(crate) fn delete_key(conn: &Connection, key: &str) -> Result<(), String> {
     conn.execute("DELETE FROM app_state WHERE key = ?1", [key])
         .map_err(|e| e.to_string())?;
     Ok(())
 }
 
-fn queue_length(conn: &Connection) -> Result<i64, String> {
+pub(crate) fn queue_length(conn: &Connection) -> Result<i64, String> {
     conn.query_row("SELECT COUNT(*) FROM queue", [], |row| row.get(0))
         .map_err(|e| e.to_string())
 }
 
-fn track_at_index(conn: &Connection, index: i64) -> Result<Option<(i64, String)>, String> {
+pub(crate) fn track_at_index(conn: &Connection, index: i64) -> Result<Option<(i64, String)>, String> {
+    if index < 0 {
+        return Ok(None); // SQLite reads a negative OFFSET as 0
+    }
     let row = |sql: &str| {
         conn.query_row(sql, [index], |row| {
             Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
@@ -153,23 +160,23 @@ fn track_at_index(conn: &Connection, index: i64) -> Result<Option<(i64, String)>
 #[derive(Default)]
 pub struct ShuffleState(Mutex<Option<ShuffleOrder>>);
 
-fn shuffle_enabled(conn: &Connection) -> bool {
+pub(crate) fn shuffle_enabled(conn: &Connection) -> bool {
     read_int(conn, KEY_SHUFFLE).unwrap_or(0) != 0
 }
 
-fn read_repeat(conn: &Connection) -> RepeatMode {
+pub(crate) fn read_repeat(conn: &Connection) -> RepeatMode {
     RepeatMode::parse(read_string(conn, KEY_REPEAT).as_deref().unwrap_or("off"))
 }
 
 /// The order persisted by a previous session, fully validated against the
 /// queue. Only read on a cache miss (startup / after the queue changed size).
-fn read_saved_shuffle(conn: &Connection, length: i64) -> Option<ShuffleOrder> {
+pub(crate) fn read_saved_shuffle(conn: &Connection, length: i64) -> Option<ShuffleOrder> {
     let order: Vec<i64> = serde_json::from_str(&read_string(conn, KEY_SHUFFLE_ORDER)?).ok()?;
     let pos = read_int(conn, KEY_SHUFFLE_POS).unwrap_or(0).max(0) as usize;
     Some(ShuffleOrder { order, pos }).filter(|o| o.is_consistent(length))
 }
 
-fn write_shuffle_order(conn: &Connection, order: &ShuffleOrder) -> Result<(), String> {
+pub(crate) fn write_shuffle_order(conn: &Connection, order: &ShuffleOrder) -> Result<(), String> {
     let json = serde_json::to_string(&order.order).map_err(|e| e.to_string())?;
     write_string(conn, KEY_SHUFFLE_ORDER, &json)?;
     write_string(conn, KEY_SHUFFLE_POS, &order.pos.to_string())
@@ -180,7 +187,7 @@ fn write_shuffle_order(conn: &Connection, order: &ShuffleOrder) -> Result<(), St
 /// length no longer matches — an O(1) check) it is loaded from the DB, or
 /// regenerated and persisted. Callers mutate the copy and hand it to
 /// `commit_shuffle` once the change has actually taken effect.
-fn load_shuffle(app: &Backend, conn: &Connection, length: i64, current: i64) -> ShuffleOrder {
+pub(crate) fn load_shuffle(app: &Backend, conn: &Connection, length: i64, current: i64) -> ShuffleOrder {
     let state = app.state::<ShuffleState>();
     let mut cached = state.0.lock().unwrap_or_else(|e| e.into_inner());
     if cached.as_ref().map(|o| o.order.len() as i64) != Some(length) {
@@ -202,7 +209,7 @@ fn load_shuffle(app: &Backend, conn: &Connection, length: i64, current: i64) -> 
 
 /// Make `order` the live shuffle order: always persists the cursor (tiny), and
 /// the full order only if the permutation differs from the cached one.
-fn commit_shuffle(app: &Backend, conn: &Connection, order: &ShuffleOrder) -> Result<(), String> {
+pub(crate) fn commit_shuffle(app: &Backend, conn: &Connection, order: &ShuffleOrder) -> Result<(), String> {
     let state = app.state::<ShuffleState>();
     let mut cached = state.0.lock().unwrap_or_else(|e| e.into_inner());
     if cached.as_ref().map(|c| &c.order) != Some(&order.order) {
@@ -214,8 +221,13 @@ fn commit_shuffle(app: &Backend, conn: &Connection, order: &ShuffleOrder) -> Res
     Ok(())
 }
 
-fn clear_shuffle(app: &Backend, conn: &Connection) -> Result<(), String> {
+/// Read the order from the DB again (the queue was swapped, see `sessions`).
+pub(crate) fn forget_shuffle(app: &Backend) {
     *app.state::<ShuffleState>().0.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+pub(crate) fn clear_shuffle(app: &Backend, conn: &Connection) -> Result<(), String> {
+    forget_shuffle(app);
     delete_key(conn, KEY_SHUFFLE_ORDER)?;
     delete_key(conn, KEY_SHUFFLE_POS)
 }
@@ -333,10 +345,34 @@ fn build_full_state(app: &Backend) -> Result<FullPlayerState, String> {
         crossfade_ms,
         current_track,
         sleep_timer,
+        book: sessions::active_book(&conn),
+        temporary: audiobooks::is_temporary(),
     })
 }
 
-fn load_index(
+/// How the error for a file that isn't there starts (the UI offers a rescan).
+pub const SONG_GONE: &str = "Can't find the song";
+pub const BOOK_GONE: &str = "Can't find the audiobook file";
+
+/// Load and play a file at its speed. When it can't be opened, what was
+/// playing goes on unchanged: load first, change the queue after.
+pub(crate) fn load_track(player: &PlayerHandle, conn: &Connection, track_id: i64, path: &str) -> Result<(), String> {
+    use crate::commands::audiobooks::apply_speed;
+    let path = PathBuf::from(path);
+    if !path.exists() {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let gone = if audiobooks::one_book(conn, &[track_id]).is_some() { BOOK_GONE } else { SONG_GONE };
+        return Err(format!("{gone} \"{name}\". If files were renamed or moved, a rescan finds them again."));
+    }
+    apply_speed(conn, player, track_id);
+    player.load_and_play(track_id, path).inspect_err(|_| {
+        if let Some(id) = player.snapshot().track_id {
+            apply_speed(conn, player, id);
+        }
+    })
+}
+
+pub(crate) fn load_index(
     player: &PlayerHandle,
     conn: &Connection,
     index: i64,
@@ -344,10 +380,21 @@ fn load_index(
     let Some((track_id, file_path)) = track_at_index(conn, index)? else {
         return Ok(false);
     };
-    crate::commands::audiobooks::apply_speed(conn, player, track_id);
-    player.load_and_play(track_id, PathBuf::from(file_path))?;
+    load_track(player, conn, track_id, &file_path)?;
     write_string(conn, KEY_CURRENT_INDEX, &index.to_string())?;
+    write_string(conn, KEY_POSITION_MS, "0")?;
     Ok(true)
+}
+
+/// Continue the music queue at its saved place (after opening Halo, or coming
+/// back from a book).
+pub(crate) fn load_saved(player: &PlayerHandle, conn: &Connection) -> Result<(), String> {
+    let index = read_int(conn, KEY_CURRENT_INDEX).unwrap_or(0);
+    let position = read_int(conn, KEY_POSITION_MS).unwrap_or(0);
+    if load_index(player, conn, index)? && position > 0 {
+        player.seek(position as u64)?;
+    }
+    Ok(())
 }
 
 /// Persist the live playback position + status so playback can resume across
@@ -380,9 +427,19 @@ pub fn resume_on_launch(app: &Backend) {
     let db = app.state::<Mutex<Connection>>();
     let player = app.state::<PlayerHandle>();
 
+    audiobooks::show_place(app);
     let (track, position_ms, was_playing) = {
         let Ok(conn) = db.lock() else { return };
         if read_string(&conn, KEY_RESUME_ON_LAUNCH).as_deref() != Some("true") {
+            return;
+        }
+        let was_playing = read_string(&conn, KEY_STATUS).as_deref() == Some("playing");
+        if let Some(key) = sessions::active_book(&conn) {
+            drop(conn);
+            if audiobooks::play_book(app.clone(), key, None, None, audiobooks::Mode::Progress).is_ok() && !was_playing {
+                player.pause();
+                emit_state(app);
+            }
             return;
         }
         let Some(index) = read_int(&conn, KEY_CURRENT_INDEX) else { return };
@@ -391,7 +448,6 @@ pub fn resume_on_launch(app: &Backend) {
             _ => return,
         };
         let position_ms = read_int(&conn, KEY_POSITION_MS).unwrap_or(0).max(0) as u64;
-        let was_playing = read_string(&conn, KEY_STATUS).as_deref() == Some("playing");
         (track, position_ms, was_playing)
     };
 
@@ -451,8 +507,11 @@ pub fn toggle_play_pause(app: Backend) -> Result<(), String> {
         PlaybackStatus::Stopped => {
             let db = app.state::<Mutex<Connection>>();
             let conn = db.lock().map_err(|e| e.to_string())?;
-            let index = read_int(&conn, KEY_CURRENT_INDEX).unwrap_or(0);
-            load_index(player_handle, &conn, index)?;
+            if let Some(key) = sessions::active_book(&conn) {
+                drop(conn);
+                return audiobooks::play_book(app, key, None, None, audiobooks::Mode::Progress);
+            }
+            load_saved(player_handle, &conn)?;
         }
     }
     emit_state(&app);
@@ -531,29 +590,35 @@ pub fn set_volume(app: Backend, volume: f32) -> Result<(), String> {
     Ok(())
 }
 
+/// A book is the queue: Previous / Next follow its own rules.
+fn plays_book(app: &Backend) -> bool {
+    app.db().lock().is_ok_and(|conn| sessions::active_book(&conn).is_some())
+}
+
+/// Count the play or skip of the file being left; the track to scrobble, if any.
+pub(crate) fn count_leaving(conn: &Connection, snap: &PlayerState) -> Option<i64> {
+    let tid = snap.track_id?;
+    // Local play/skip stats use the lenient 30s-or-50% rule…
+    if is_played(snap.position_ms, snap.duration_ms) {
+        stats::record_play(conn, tid);
+    } else {
+        stats::record_skip(conn, tid);
+    }
+    // …but scrobbling follows Last.fm's stricter 50%-or-4min rule.
+    should_scrobble(snap.position_ms, snap.duration_ms).then_some(tid)
+}
+
 pub fn next_track(app: Backend) -> Result<(), String> {
+    if plays_book(&app) {
+        return audiobooks::step_book(&app, true);
+    }
     let player_handle = app.state::<PlayerHandle>();
     let snap = player_handle.snapshot();
     let db = app.state::<Mutex<Connection>>();
     let scrobble_id: Option<i64>;
     {
         let conn = db.lock().map_err(|e| e.to_string())?;
-        scrobble_id = if let Some(tid) = snap.track_id {
-            // Local play/skip stats use the lenient 30s-or-50% rule…
-            if is_played(snap.position_ms, snap.duration_ms) {
-                stats::record_play(&conn, tid);
-            } else {
-                stats::record_skip(&conn, tid);
-            }
-            // …but scrobbling follows Last.fm's stricter 50%-or-4min rule.
-            if should_scrobble(snap.position_ms, snap.duration_ms) {
-                Some(tid)
-            } else {
-                None
-            }
-        } else {
-            None
-        };
+        scrobble_id = count_leaving(&conn, &snap);
         let length = queue_length(&conn)?;
         if length == 0 {
             player_handle.stop();
@@ -578,6 +643,9 @@ pub fn next_track(app: Backend) -> Result<(), String> {
 }
 
 pub fn previous_track(app: Backend) -> Result<(), String> {
+    if plays_book(&app) {
+        return audiobooks::step_book(&app, false);
+    }
     let player_handle = app.state::<PlayerHandle>();
     let snap = player_handle.snapshot();
     let db = app.state::<Mutex<Connection>>();
@@ -587,20 +655,7 @@ pub fn previous_track(app: Backend) -> Result<(), String> {
         let scrobble_id: Option<i64>;
         {
             let conn = db.lock().map_err(|e| e.to_string())?;
-            scrobble_id = if let Some(tid) = snap.track_id {
-                if is_played(snap.position_ms, snap.duration_ms) {
-                    stats::record_play(&conn, tid);
-                } else {
-                    stats::record_skip(&conn, tid);
-                }
-                if should_scrobble(snap.position_ms, snap.duration_ms) {
-                    Some(tid)
-                } else {
-                    None
-                }
-            } else {
-                None
-            };
+            scrobble_id = count_leaving(&conn, &snap);
             let length = queue_length(&conn)?;
             if length > 0 {
                 let current = read_int(&conn, KEY_CURRENT_INDEX).unwrap_or(0);
@@ -644,6 +699,11 @@ pub fn set_shuffle(app: Backend, enabled: bool) -> Result<(), String> {
     {
         let db = app.state::<Mutex<Connection>>();
         let conn = db.lock().map_err(|e| e.to_string())?;
+        if sessions::active_book(&conn).is_some() {
+            // For the waiting music (an order is made when it returns).
+            let music = sessions::Music { shuffle: enabled, order: None, ..sessions::read_music(&conn) };
+            return sessions::write_music(&conn, &music);
+        }
         write_string(&conn, KEY_SHUFFLE, if enabled { "1" } else { "0" })?;
         // Fresh order starting from the current track, or drop it.
         if enabled {
@@ -679,6 +739,10 @@ pub fn set_repeat(app: Backend, mode: RepeatMode) -> Result<(), String> {
     {
         let db = app.state::<Mutex<Connection>>();
         let conn = db.lock().map_err(|e| e.to_string())?;
+        if sessions::active_book(&conn).is_some() {
+            let music = sessions::Music { repeat: mode.as_str().into(), ..sessions::read_music(&conn) };
+            return sessions::write_music(&conn, &music);
+        }
         write_string(&conn, KEY_REPEAT, mode.as_str())?;
     }
     emit_state(&app);
@@ -691,20 +755,31 @@ pub fn get_queue(db: &Mutex<Connection>) -> Result<Vec<QueueTrack>, String> {
 }
 
 fn query_queue(conn: &Connection) -> Result<Vec<QueueTrack>, String> {
+    queue_tracks(conn, "queue", None)
+}
+
+/// The entry at `position` of `table` (`queue` or `music_queue`).
+pub(crate) fn queue_track(conn: &Connection, table: &str, position: i64) -> Result<Option<QueueTrack>, String> {
+    Ok(queue_tracks(conn, table, Some(position))?.pop())
+}
+
+fn queue_tracks(conn: &Connection, table: &str, position: Option<i64>) -> Result<Vec<QueueTrack>, String> {
     let mut stmt = conn
-        .prepare(
+        .prepare(&format!(
             "SELECT q.id, q.position, t.id, t.title, t.album_name, t.duration_ms,
                     t.album_art_path, t.file_path,
                     (SELECT GROUP_CONCAT(name, '||') FROM (
                      SELECT a.name FROM track_artists ta JOIN artists a ON a.id = ta.artist_id
                      WHERE ta.track_id = t.id ORDER BY ta.rowid))
-             FROM queue q
+             FROM {table} q
              JOIN tracks t ON t.id = q.track_id
+             {}
              ORDER BY q.position ASC",
-        )
+            if position.is_some() { "WHERE q.position = ?1" } else { "" }
+        ))
         .map_err(|e| e.to_string())?;
     let rows = stmt
-        .query_map([], |row| {
+        .query_map(rusqlite::params_from_iter(position), |row| {
             let artists_csv: Option<String> = row.get(8)?;
             Ok(QueueTrack {
                 queue_id: row.get(0)?,
@@ -818,6 +893,9 @@ pub fn insert_next(app: Backend, track_ids: Vec<i64>) -> Result<i64, String> {
     {
         let db = app.state::<Mutex<Connection>>();
         let conn = db.lock().map_err(|e| e.to_string())?;
+        if sessions::active_book(&conn).is_some() {
+            return sessions::add_to_music(&conn, &track_ids, true);
+        }
         let len = queue_length(&conn)?;
         let current = read_int(&conn, KEY_CURRENT_INDEX).filter(|&c| (0..len).contains(&c));
         at = current.map_or(0, |c| c + 1);
@@ -835,8 +913,20 @@ pub fn insert_next(app: Backend, track_ids: Vec<i64>) -> Result<i64, String> {
 /// Play `track_id` now without losing the queue: it's inserted after the
 /// current track and started (Ctrl+K → Enter on a song).
 pub fn play_now(app: Backend, track_id: i64) -> Result<(), String> {
+    let book = {
+        let conn = app.db().lock().map_err(|e| e.to_string())?;
+        audiobooks::one_book(&conn, &[track_id])
+    };
+    if let Some(key) = book {
+        return audiobooks::play_file(app, key, track_id);
+    }
+    let waiting = plays_book(&app);
     let at = insert_next(app.clone(), vec![track_id])?;
-    play_queue_index(app, at)
+    if waiting {
+        sessions::back_to_music(&app, Some(at), true)
+    } else {
+        play_queue_index(app, at)
+    }
 }
 
 /// Insert `track_ids` at queue position `at` (later ones shift up),
@@ -892,7 +982,7 @@ fn keep_only_position(conn: &Connection, pos: i64) -> Result<(), String> {
 /// Replace the whole queue in one transaction. Row-by-row autocommit took ~7 s
 /// for a 50k-track queue (one WAL commit per row) while holding the DB lock;
 /// a single transaction with a prepared insert takes well under 100 ms.
-fn replace_queue(conn: &Connection, track_ids: &[i64]) -> Result<(), String> {
+pub(crate) fn replace_queue(conn: &Connection, track_ids: &[i64]) -> Result<(), String> {
     let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
     tx.execute("DELETE FROM queue", []).map_err(|e| e.to_string())?;
     {
@@ -918,11 +1008,25 @@ pub fn set_queue_and_play(
     }
     let player_handle = app.state::<PlayerHandle>();
     let db = app.state::<Mutex<Connection>>();
+    let idx = start_index.clamp(0, track_ids.len() as i64 - 1);
     {
         let conn = db.lock().map_err(|e| e.to_string())?;
+        if let Some(key) = audiobooks::one_book(&conn, &track_ids) {
+            // Files of a book ("Open with Halo", a playlist): its own rules.
+            drop(conn);
+            return audiobooks::play_file(app, key, track_ids[idx as usize]);
+        }
+        let id = track_ids[idx as usize];
+        let path: String = conn
+            .query_row("SELECT file_path FROM tracks WHERE id = ?1", [id], |r| r.get(0))
+            .map_err(|e| e.to_string())?;
+        let temporary = audiobooks::is_temporary();
+        audiobooks::leave(&conn, player_handle);
+        load_track(player_handle, &conn, id, &path).inspect_err(|_| audiobooks::set_temporary(temporary))?;
+        sessions::end_book(&conn)?;
         replace_queue(&conn, &track_ids)?;
-        let idx = start_index.clamp(0, track_ids.len() as i64 - 1);
-        load_index(player_handle, &conn, idx)?;
+        write_string(&conn, KEY_CURRENT_INDEX, &idx.to_string())?;
+        write_string(&conn, KEY_POSITION_MS, "0")?;
         // New queue → new shuffle pass starting from the chosen track.
         if shuffle_enabled(&conn) {
             let order = ShuffleOrder::new(track_ids.len() as i64, idx, &mut fastrand::Rng::new());
@@ -941,6 +1045,9 @@ pub fn add_to_queue(app: Backend, track_id: i64) -> Result<(), String> {
     {
         let db = app.state::<Mutex<Connection>>();
         let conn = db.lock().map_err(|e| e.to_string())?;
+        if sessions::active_book(&conn).is_some() {
+            return sessions::add_to_music(&conn, &[track_id], false).map(|_| ());
+        }
         let next_pos: i64 = conn
             .query_row(
                 "SELECT COALESCE(MAX(position), -1) + 1 FROM queue",
@@ -976,6 +1083,9 @@ pub fn add_tracks_to_queue(app: Backend, track_ids: Vec<i64>) -> Result<(), Stri
     {
         let db = app.state::<Mutex<Connection>>();
         let conn = db.lock().map_err(|e| e.to_string())?;
+        if sessions::active_book(&conn).is_some() {
+            return sessions::add_to_music(&conn, &track_ids, false).map(|_| ());
+        }
         let len = queue_length(&conn)?;
         insert_at(&conn, len, &track_ids)?;
         if shuffle_enabled(&conn) && len > 0 {
@@ -1067,8 +1177,10 @@ pub fn clear_queue(app: Backend) -> Result<(), String> {
         conn.execute("DELETE FROM queue", [])
             .map_err(|e| e.to_string())?;
         delete_key(&conn, KEY_CURRENT_INDEX)?;
+        delete_key(&conn, KEY_POSITION_MS)?;
         clear_shuffle(&app, &conn)?;
     }
+    sessions::drop_lost_book(&app);
     emit_state(&app);
     // Temporary songs that were only in the old queue go.
     crate::scanner::purge_temporary(&app);
@@ -1108,6 +1220,7 @@ fn on_track_finished(app: &Backend, finished_track_id: i64) -> bool {
         let db = app.state::<Mutex<Connection>>();
         if let Ok(conn) = db.lock() {
             stats::record_play(&conn, finished_track_id);
+            audiobooks::file_ended(&conn, finished_track_id);
         }
         crate::commands::lastfm::on_track_scrobble(app, finished_track_id);
     }
@@ -1139,7 +1252,11 @@ fn on_track_finished(app: &Backend, finished_track_id: i64) -> bool {
             if let Some(order) = order {
                 let _ = commit_shuffle(app, &conn, &order);
             }
+            audiobooks::arrived(&conn);
         }
+    } else {
+        // The end of the queue: Play starts this song again, not its last second.
+        let _ = write_string(&conn, KEY_POSITION_MS, "0");
     }
     drop(conn);
     emit_state(app);
@@ -1148,7 +1265,7 @@ fn on_track_finished(app: &Backend, finished_track_id: i64) -> bool {
 
 /// React to a `NearEnd` event: if crossfade is configured and the remaining
 /// time falls within the crossfade window, start crossfading the next track.
-fn on_near_end(app: &Backend, _track_id: i64, remaining_ms: u64) -> bool {
+fn on_near_end(app: &Backend, track_id: i64, remaining_ms: u64) -> bool {
     let player_handle = app.state::<PlayerHandle>();
 
     // Only crossfade when actively playing.
@@ -1188,7 +1305,9 @@ fn on_near_end(app: &Backend, _track_id: i64, remaining_ms: u64) -> bool {
         .load_and_crossfade(next_track_id, PathBuf::from(file_path), crossfade_ms)
         .is_ok()
     {
+        audiobooks::file_ended(&conn, track_id);
         let _ = write_string(&conn, KEY_CURRENT_INDEX, &next_idx.to_string());
+        audiobooks::arrived(&conn);
         if let Some(order) = order {
             let _ = commit_shuffle(app, &conn, &order);
         }
@@ -1236,6 +1355,7 @@ mod tests {
             assert_eq!(path, format!("/music/{tid}.flac"));
         }
         assert_eq!(track_at_index(&conn, 100).unwrap(), None);
+        assert_eq!(track_at_index(&conn, -1).unwrap(), None);
         // Replacing again fully swaps the contents.
         replace_queue(&conn, &[7, 8]).unwrap();
         assert_eq!(queue_length(&conn).unwrap(), 2);

@@ -13,7 +13,7 @@
 //! absent, and the song playing right now is never touched.
 
 use rusqlite::{params, Connection};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 /// Days a missing song is kept before it is deleted for good.
@@ -109,6 +109,7 @@ pub fn purge_missing(conn: &Connection, older_than_days: i64) -> Result<usize, S
          WHERE kind = 'missing'
            AND COALESCE(missing_since, 0) <= CAST(strftime('%s', 'now') AS INTEGER) - ?1 * 86400
            AND id NOT IN (SELECT track_id FROM queue)
+           AND id NOT IN (SELECT track_id FROM music_queue)
            AND id NOT IN (SELECT track_id FROM playlist_tracks)",
         [older_than_days],
     )
@@ -134,8 +135,98 @@ pub fn release_folder(conn: &Connection, folder_id: i64) -> Result<usize, String
     Ok(n)
 }
 
+/// A file name without what a tidy-up changes: case, spaces, punctuation and
+/// the leading zeros of numbers ("Ep 7 .mp3" = "EP 0007.mp3"). The folder is part of it.
+fn rename_key(path: &str) -> (String, String) {
+    let cut = path.rfind(['/', '\\']).map_or(0, |i| i + 1);
+    let mut key = String::new();
+    let mut chars = path[cut..].chars().peekable();
+    while let Some(c) = chars.next() {
+        if c.is_ascii_digit() {
+            let mut n = String::from(c);
+            while let Some(d) = chars.next_if(char::is_ascii_digit) {
+                n.push(d);
+            }
+            // `#` keeps "1 2" apart from "12".
+            key.push('#');
+            key.push_str(n.trim_start_matches('0'));
+            key.push('#');
+        } else if !c.is_ascii() || c.is_ascii_alphabetic() {
+            key.extend(c.to_lowercase());
+        }
+    }
+    (path[..cut].to_string(), key)
+}
+
+/// Point songs whose file is gone at the renamed file in the same folder, when
+/// exactly one new file there has the same name but for `rename_key`.
+/// Runs before the walked files are imported. Returns how many were followed.
+pub fn follow_renames(conn: &Connection, walked: &HashSet<String>) -> Result<usize, String> {
+    let known: HashMap<String, (i64, bool)> = {
+        let mut st = conn.prepare("SELECT file_path, id, kind IN ('music', 'audiobook', 'missing') FROM tracks").map_err(err)?;
+        let rows = st.query_map([], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?)))).map_err(err)?;
+        rows.collect::<Result<_, _>>().map_err(err)?
+    };
+    let mut new: HashMap<(String, String), Vec<&String>> = HashMap::new();
+    for path in walked.iter().filter(|p| !known.contains_key(*p)) {
+        new.entry(rename_key(path)).or_default().push(path);
+    }
+    if new.is_empty() {
+        return Ok(0);
+    }
+    let mut gone: HashMap<(String, String), Vec<i64>> = HashMap::new();
+    for (path, (id, follow)) in &known {
+        if *follow && !walked.contains(path) {
+            let key = rename_key(path);
+            if new.contains_key(&key) && !Path::new(path).exists() {
+                gone.entry(key).or_default().push(*id);
+            }
+        }
+    }
+    let tx = conn.unchecked_transaction().map_err(err)?;
+    let mut n = 0;
+    for (key, ids) in gone {
+        if let ([id], [path]) = (ids.as_slice(), new[&key].as_slice()) {
+            tx.execute("UPDATE tracks SET file_path = ?2 WHERE id = ?1", params![id, path]).map_err(err)?;
+            n += 1;
+        }
+    }
+    tx.commit().map_err(err)?;
+    Ok(n)
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn renamed_files_keep_their_song() {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::db::migrations::run(&conn).unwrap();
+        for (id, path, kind) in [
+            (1, "/nope/Ep 569.mp3", "audiobook"),
+            (2, "/nope/Ep 1539 .mp3", "missing"),
+            (3, "/nope/a 1.mp3", "music"),
+            (4, "/nope/a 01.mp3", "music"),
+            (5, "/nope/kept.mp3", "music"),
+            (6, "/nope/Ep 7.mp3", "temp"),
+        ] {
+            conn.execute("INSERT INTO tracks (id, file_path, kind) VALUES (?1, ?2, ?3)", params![id, path, kind]).unwrap();
+        }
+        let walked: HashSet<String> = [
+            "/nope/Ep 0569.mp3", "/nope/Ep 1539.mp3", "/nope/a 001.mp3", "/nope/kept.mp3", "/nope/Ep 0007.mp3", "/other/Ep 0569.mp3",
+        ]
+        .map(String::from)
+        .into();
+        assert_eq!(follow_renames(&conn, &walked).unwrap(), 2);
+        let path = |id: i64| -> String { conn.query_row("SELECT file_path FROM tracks WHERE id = ?1", [id], |r| r.get(0)).unwrap() };
+        assert_eq!(path(1), "/nope/Ep 0569.mp3");
+        assert_eq!(path(2), "/nope/Ep 1539.mp3");
+        assert_eq!((path(3), path(4)), ("/nope/a 1.mp3".into(), "/nope/a 01.mp3".into()), "two could be it: leave both");
+        assert_eq!(path(6), "/nope/Ep 7.mp3");
+        assert_ne!(rename_key("/a/Ep 1 2.mp3"), rename_key("/a/Ep 12.mp3"));
+        assert_eq!(follow_renames(&conn, &walked).unwrap(), 0);
+    }
+
+
     use super::*;
 
     fn db() -> Connection {

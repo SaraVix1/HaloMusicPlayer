@@ -173,6 +173,8 @@ fn empty_state() -> FullPlayerState {
             remaining_secs: None,
             fade: false,
         },
+        book: None,
+        temporary: false,
     }
 }
 
@@ -402,6 +404,11 @@ impl Halo {
             }
             Message::Error(e) => {
                 eprintln!("error: {e}");
+                use halo_backend::commands::player::{BOOK_GONE, SONG_GONE};
+                let book = e.starts_with(BOOK_GONE);
+                if book || e.starts_with(SONG_GONE) {
+                    return pages::dialogs::file_gone(self, e, book);
+                }
                 Task::none()
             }
             Message::Backend(ev) => self.on_backend_event(ev),
@@ -538,6 +545,7 @@ impl Halo {
                 let prev_track = self.player.current_track.as_ref().map(|t| t.track_id);
                 let prev_len = self.player.queue_length;
                 let prev_shuffle = self.player.shuffle;
+                let prev_book = self.player.book.clone();
                 self.player = *s;
                 let mut tasks = vec![];
                 // Up next depends on the track, the queue and the shuffle order.
@@ -550,6 +558,9 @@ impl Halo {
                 if self.player.current_track.as_ref().map(|t| t.track_id) != prev_track {
                     tasks.push(self.on_track_changed());
                 }
+                if self.player.book != prev_book {
+                    tasks.push(pages::home::load_sessions(self));
+                }
                 tasks.push(lyrics::on_position(self));
                 Task::batch(tasks)
             }
@@ -558,6 +569,7 @@ impl Halo {
                 self.apply_theme();
                 Task::none()
             }
+            BackendEvent::BookProgress => pages::on_book_progress(self),
             BackendEvent::RaiseMain => self.show_main(),
             // Files opened from the OS: bring Halo forward, keeping the mini
             // player if that's what's showing (one window at a time).
