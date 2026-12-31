@@ -64,6 +64,8 @@ crates/
 │       │                       # start_media_controls(hwnd); handle_launch_files / handle_forwarded_args
 │       ├── mem.rs              # glibc arena cap + malloc_trim (Linux)
 │       ├── profile.rs          # HALO_PROFILE=1 startup marks / counters (scripts/perf-measure.py)
+│       ├── library_sort.rs     # the Library tabs' sort orders and their saved choice (desktop + phone)
+│       ├── looks.rs            # cover colour (desktop accent too); the phone's look, light / dark, colours
 │       ├── busy.rs             # "writing to the library" guard (scans, tag saves) background jobs wait on
 │       ├── platform.rs         # Windows AUMID + Start-menu shortcut (SMTC name); call before any window
 │       ├── open_files.rs       # "Open with Halo": argv → playable paths, 300ms-coalesced enqueue
@@ -157,7 +159,7 @@ crates/
 
 ### Android
 
-`android/` (Kotlin, Compose, Media3) is **UI only**: it draws, and passes on what Android and the user do. Every rule, default and text, however small, goes in Rust: `crates/halo-ffi`, `halo-backend/src/phone.rs` (calls, other players, unplugging), `audio/output.rs` (the phone's output). Gradle builds the Rust library and the Kotlin bindings itself. Stages are in docs/ACTIVE_WORK.md, traps in HAZARDS.
+`android/` (Kotlin, Compose, Media3) is **UI only**: it draws, and passes on what Android and the user do. Every rule, default and text, however small, goes in Rust: `crates/halo-ffi` (`screens.rs`: what each screen shows), `halo-backend/src/looks.rs` (which look, its colours), `halo-backend/src/phone.rs` (calls, other players, unplugging), `audio/output.rs` (the phone's output). Gradle builds the Rust library and the Kotlin bindings itself. Stages are in docs/ACTIVE_WORK.md, traps in HAZARDS.
 
 ```bash
 cd android && ./gradlew :app:assembleDebug -Pabis=x86_64   # emulator; needs the SDK, the NDK in app/build.gradle.kts, cargo-ndk

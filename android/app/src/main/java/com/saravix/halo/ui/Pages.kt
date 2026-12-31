@@ -1,0 +1,485 @@
+package com.saravix.halo.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.delay
+import uniffi.halo_ffi.Action
+import uniffi.halo_ffi.Found
+import uniffi.halo_ffi.Group
+import uniffi.halo_ffi.Hit
+import uniffi.halo_ffi.Resume
+import uniffi.halo_ffi.SortView
+import uniffi.halo_ffi.Tab
+import uniffi.halo_ffi.Tile
+
+/** Where a page can lead. */
+interface Go {
+    fun list(group: Group)
+    fun settings()
+    fun appearance()
+    fun back()
+    fun menu(song: Long)
+}
+
+// ── Home ─────────────────────────────────────────────────────────────────────
+
+@Composable
+fun HomePage(go: Go, room: PaddingValues, playing: Boolean, song: Long?) {
+    val app = app
+    val changes by app.changes.collectAsStateWithLifecycle()
+    val scanning by app.scanning.collectAsStateWithLifecycle()
+    val home = asked(changes, song) { it.home() } ?: return
+    val material = look.material
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = room) {
+        item {
+            BigTitle(home.greeting) {
+                if (!look.material && !home.empty) IconBtn(Ic.Shuffle, "Shuffle all songs") { app.send(Action.ShuffleList(Group.All)) }
+                IconBtn(Ic.Settings, "Settings", onClick = go::settings)
+            }
+        }
+        if (home.empty) {
+            item { Nothing("No music yet", scanning ?: "Copy songs to the Music or Download folder of this phone, then look again.") }
+            if (scanning == null) item { Box(Modifier.fillMaxWidth().padding(16.dp), Alignment.Center) { Pill("Look again", Ic.Refresh, strong = true) { app.send(Action.Scan) } } }
+        }
+        scanning?.takeIf { !home.empty }?.let { item { Words("Looking for new songs: $it", 13.sp, color = paint.quiet, modifier = Modifier.padding(20.dp, 0.dp, 20.dp, 10.dp)) } }
+        home.resume?.let { r -> item { if (look.material) ResumeCard(r, playing) else ResumeHero(r, playing) } }
+        if (material && !home.empty) item {
+            Row(Modifier.padding(16.dp, 12.dp, 16.dp, 0.dp), Arrangement.spacedBy(8.dp)) {
+                Pill("Shuffle all", Ic.Shuffle, Modifier.weight(1f), strong = true) { app.send(Action.ShuffleList(Group.All)) }
+                Pill("Most played", Ic.Star, Modifier.weight(1f)) { go.list(Group.MostPlayed) }
+            }
+        }
+        items(home.shelves) { shelf ->
+            Column(Modifier.padding(top = 10.dp)) {
+                Heading(shelf.title) { go.list(shelf.all) }
+                val large = look.material
+                LazyRow(contentPadding = PaddingValues(horizontal = if (large) 16.dp else 20.dp), horizontalArrangement = Arrangement.spacedBy(if (large) 8.dp else 12.dp)) {
+                    items(shelf.tiles) { AlbumTile(it, Modifier.width(if (large) 148.dp else 132.dp)) { go.list(it.list) } }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ResumeHero(r: Resume, playing: Boolean) {
+    val app = app
+    Box(Modifier.padding(horizontal = 20.dp).fillMaxWidth().height(226.dp).clip(RoundedCornerShape(24.dp)).clickable { app.send(Action.Resume) }) {
+        Cover(r.cover, 360.dp, RoundedCornerShape(0.dp), Modifier.fillMaxSize())
+        Row(
+            Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Color(0xe6101010)).padding(18.dp, 12.dp, 14.dp, 12.dp),
+            Arrangement.spacedBy(12.dp), Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Words(if (playing) "Playing now" else "Resume music", 13.sp, color = Color(0xffc8c8c8))
+                Words(r.title, 18.sp, FontWeight.SemiBold, Color(0xfffafafa))
+                Words(r.about, 13.sp, color = Color(0xffc8c8c8))
+            }
+            PlayButton(playing, 52.dp, paint.main, paint.onMain) { app.send(Action.Resume) }
+        }
+    }
+}
+
+@Composable
+private fun ResumeCard(r: Resume, playing: Boolean) {
+    val app = app
+    Row(
+        Modifier.padding(horizontal = 16.dp).fillMaxWidth().clip(cardShape).background(paint.soft).clickable { app.send(Action.Resume) }.padding(14.dp),
+        Arrangement.spacedBy(14.dp), Alignment.CenterVertically,
+    ) {
+        Cover(r.cover, 84.dp, RoundedCornerShape(18.dp))
+        Column(Modifier.weight(1f)) {
+            Words(if (playing) "Playing now" else "Resume music", 13.sp, color = paint.onSoft)
+            Words(r.title, 18.sp, FontWeight.SemiBold, paint.onSoft, lines = 2)
+            Words(r.about, 14.sp, color = paint.onSoft)
+        }
+        PlayButton(playing, 56.dp, paint.onSoft, paint.soft) { app.send(Action.Resume) }
+    }
+}
+
+@Composable
+fun AlbumTile(t: Tile, modifier: Modifier, onClick: () -> Unit) {
+    val round = t.list is Group.Artist
+    Column(modifier.clip(RoundedCornerShape(if (look.material) 24.dp else 12.dp)).clickable(onClick = onClick)) {
+        Cover(t.cover, 180.dp, if (round) CircleShape else RoundedCornerShape(if (look.material) 24.dp else 12.dp), Modifier.fillMaxWidth().aspectRatio(1f), if (round) Ic.Artist else Ic.Album)
+        Column(Modifier.fillMaxWidth().padding(4.dp, 8.dp, 4.dp, 6.dp), horizontalAlignment = if (round) Alignment.CenterHorizontally else Alignment.Start) {
+            Words(t.title, 15.sp, FontWeight.Medium)
+            Words(t.about, 13.sp, color = paint.quiet)
+        }
+    }
+}
+
+@Composable
+fun Nothing(title: String, about: String) {
+    Column(Modifier.fillMaxWidth().padding(32.dp, 48.dp, 32.dp, 8.dp), Arrangement.spacedBy(8.dp), Alignment.CenterHorizontally) {
+        Pic(Ic.Note, 40.dp, paint.quiet)
+        Words(title, 20.sp, FontWeight.SemiBold)
+        Words(about, 15.sp, color = paint.quiet, lines = 4, align = TextAlign.Center)
+    }
+}
+
+// ── Library ──────────────────────────────────────────────────────────────────
+
+private val TABS = listOf(Tab.SONGS to "Songs", Tab.ALBUMS to "Albums", Tab.ARTISTS to "Artists", Tab.GENRES to "Genres")
+
+@Composable
+fun LibraryPage(go: Go, room: PaddingValues, song: Long?) {
+    val app = app
+    var at by rememberSaveable { mutableIntStateOf(0) }
+    val tab = TABS[at].first
+    Box(Modifier.fillMaxSize()) {
+        Column(Modifier.padding(top = room.calculateTopPadding())) {
+            BigTitle("Library") {
+                if (!look.material) IconBtn(Ic.Shuffle, "Shuffle all songs") { app.send(Action.ShuffleList(Group.All)) }
+                IconBtn(Ic.Settings, "Settings", onClick = go::settings)
+            }
+            Chips(TABS.map { it.second }, at) { at = it }
+            val below = PaddingValues(bottom = room.calculateBottomPadding() + if (look.material) 72.dp else 0.dp)
+            when (tab) {
+                Tab.SONGS -> Songs(go, below, song)
+                Tab.GENRES -> Genres(go, below)
+                // (Keyed: albums must not show under Artists while those load.)
+                else -> key(tab) { Tiles(tab, go, below) }
+            }
+        }
+        if (look.material && tab == Tab.SONGS) {
+            Row(
+                Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = room.calculateBottomPadding() + 8.dp)
+                    .clip(RoundedCornerShape(16.dp)).background(paint.main)
+                    .clickable(role = Role.Button) { app.send(Action.ShuffleList(Group.All)) }.height(56.dp).padding(horizontal = 18.dp),
+                Arrangement.spacedBy(10.dp), Alignment.CenterVertically,
+            ) {
+                Pic(Ic.Shuffle, 24.dp, paint.onMain)
+                Words("Shuffle", 16.sp, FontWeight.SemiBold, paint.onMain)
+            }
+        }
+    }
+}
+
+@Composable
+private fun Songs(go: Go, room: PaddingValues, song: Long?) {
+    val app = app
+    val changes by app.changes.collectAsStateWithLifecycle()
+    val list = asked(changes) { it.songs(Group.All) } ?: return
+    if (list.songs.isEmpty()) return Nothing("No songs yet", "Copy songs to the Music or Download folder of this phone.")
+    SortLine(list.about, list.sort, Tab.SONGS)
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = room) {
+        items(list.songs, key = { it.id }) { s ->
+            ListSong(s, s.id == song, { go.menu(s.id) }) { app.send(Action.PlayList(Group.All, s.id)) }
+        }
+    }
+}
+
+@Composable
+private fun Tiles(tab: Tab, go: Go, room: PaddingValues) {
+    val changes by app.changes.collectAsStateWithLifecycle()
+    val all = asked(changes) { it.tiles(tab) } ?: return
+    SortLine(all.about, all.sort, tab)
+    LazyVerticalGrid(
+        GridCells.Adaptive(150.dp), Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp, 0.dp, 16.dp, room.calculateBottomPadding()),
+        horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) { items(all.tiles) { AlbumTile(it, Modifier) { go.list(it.list) } } }
+}
+
+@Composable
+private fun Genres(go: Go, room: PaddingValues) {
+    val changes by app.changes.collectAsStateWithLifecycle()
+    val all = asked(changes) { it.tiles(Tab.GENRES) } ?: return
+    SortLine(all.about, all.sort, Tab.GENRES)
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = room) {
+        items(all.tiles) { t ->
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 8.dp).clip(RoundedCornerShape(16.dp)).clickable { go.list(t.list) }
+                    .heightIn(min = 64.dp).padding(horizontal = 12.dp),
+                Arrangement.spacedBy(14.dp), Alignment.CenterVertically,
+            ) {
+                Box(Modifier.size(48.dp).clip(coverShape).background(paint.soft), Alignment.Center) { Pic(Ic.Note, 22.dp, paint.onSoft) }
+                Column(Modifier.weight(1f)) {
+                    Words(t.title, 16.sp, FontWeight.Medium)
+                    Words(t.about, 13.sp, color = paint.quiet)
+                }
+                Pic(Ic.Right, 20.dp, paint.quiet)
+            }
+        }
+    }
+}
+
+@Composable
+private fun SortLine(about: String, sort: SortView?, tab: Tab) {
+    val app = app
+    var open by remember { mutableStateOf(false) }
+    Row(Modifier.fillMaxWidth().height(48.dp).padding(start = if (look.material) 16.dp else 20.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Words(about, 14.sp, color = paint.quiet, modifier = Modifier.weight(1f))
+        if (sort != null) Box {
+            Row(
+                Modifier.height(48.dp).clip(CircleShape).clickable(role = Role.Button) { open = true }.padding(horizontal = 12.dp),
+                Arrangement.spacedBy(6.dp), Alignment.CenterVertically,
+            ) {
+                Pic(Ic.Sort, 18.dp, label = "Sort by")
+                Words(sort.options.getOrElse(sort.chosen.toInt()) { "" }, 14.sp, FontWeight.Medium)
+            }
+            DropdownMenu(open, { open = false }, containerColor = paint.high, shape = RoundedCornerShape(16.dp)) {
+                sort.options.forEachIndexed { i, name ->
+                    val on = i == sort.chosen.toInt()
+                    DropdownMenuItem(
+                        { Words(name, 15.sp, if (on) FontWeight.SemiBold else FontWeight.Normal) },
+                        { app.send(Action.SortBy(tab, i.toUInt())); open = false },
+                        trailingIcon = { if (on) Pic(if (sort.descending) Ic.ArrowDown else Ic.Up, 18.dp, label = if (sort.descending) "Descending" else "Ascending") },
+                    )
+                }
+            }
+        }
+    }
+}
+
+// ── An album, an artist, a genre … ───────────────────────────────────────────
+
+@Composable
+fun ListPage(group: Group, go: Go, room: PaddingValues, song: Long?) {
+    val app = app
+    val changes by app.changes.collectAsStateWithLifecycle()
+    val list = asked(changes, group) { it.songs(group) } ?: return
+    val rich = group is Group.Album || group is Group.Artist || group is Group.Genre
+    val hero = group is Group.Album && !look.material && list.cover != null && !lowScreen
+    val buttons: @Composable () -> Unit = {
+        if (list.songs.isNotEmpty()) Row(Modifier.fillMaxWidth().padding(if (look.material) 16.dp else 20.dp, 16.dp, if (look.material) 16.dp else 20.dp, 10.dp), Arrangement.spacedBy(8.dp)) {
+            Pill("Play", Ic.Play, Modifier.weight(1f), strong = true) { app.send(Action.PlayList(group, null)) }
+            Pill("Shuffle", Ic.Shuffle, Modifier.weight(1f)) { app.send(Action.ShuffleList(group)) }
+        }
+    }
+    Box(Modifier.fillMaxSize()) {
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = room.calculateBottomPadding())) {
+            item {
+                if (hero) {
+                    Box {
+                        Cover(list.cover, 400.dp, RoundedCornerShape(0.dp), Modifier.fillMaxWidth().height(330.dp))
+                        Column(
+                            Modifier.padding(top = 290.dp).fillMaxWidth().clip(RoundedCornerShape(28.dp, 28.dp, 0.dp, 0.dp)).background(paint.back)
+                                .padding(20.dp, 22.dp, 20.dp, 0.dp),
+                        ) {
+                            Words(list.title, 28.sp, FontWeight.SemiBold, lines = 3, modifier = Modifier.semantics { heading() })
+                            Words(list.about, 14.sp, color = paint.quiet, lines = 2, modifier = Modifier.padding(top = 4.dp))
+                        }
+                    }
+                } else Column(Modifier.statusBarsPadding()) {
+                    if (rich) {
+                        Gap(64.dp)
+                        Row(Modifier.padding(horizontal = 16.dp), Arrangement.spacedBy(16.dp), Alignment.Bottom) {
+                            val round = group is Group.Artist
+                            Cover(list.cover, 148.dp, if (round) CircleShape else cardShape, empty = if (round) Ic.Artist else Ic.Album)
+                            Column(Modifier.padding(bottom = 4.dp)) {
+                                Words(list.title, 26.sp, FontWeight.SemiBold, lines = 4, modifier = Modifier.semantics { heading() })
+                                Words(list.about, 14.sp, color = paint.quiet, lines = 3, modifier = Modifier.padding(top = 6.dp))
+                            }
+                        }
+                    } else {
+                        BackBar(list.title, go::back)
+                        Words(list.about, 14.sp, color = paint.quiet, modifier = Modifier.padding(horizontal = 20.dp))
+                    }
+                }
+            }
+            item { buttons() }
+            if (list.songs.isEmpty()) item { Nothing("Nothing here yet", "Songs show up here once you play them.") }
+            itemsIndexed(list.songs) { _, s ->
+                ListSong(s, s.id == song, { go.menu(s.id) }) { app.send(Action.PlayList(group, s.id)) }
+            }
+        }
+        if (rich) IconBtn(
+            Ic.Back, "Back", Modifier.statusBarsPadding().padding(if (hero) 12.dp else 4.dp, 8.dp),
+            back = if (hero) Color(0xbf0a0a0a) else Color.Transparent, color = if (hero) Color.White else paint.onBack, onClick = go::back,
+        )
+    }
+}
+
+// ── Search ───────────────────────────────────────────────────────────────────
+
+@Composable
+fun SearchPage(go: Go, room: PaddingValues, song: Long?) {
+    val app = app
+    val focus = LocalFocusManager.current
+    var text by rememberSaveable { mutableStateOf("") }
+    var only by rememberSaveable { mutableIntStateOf(0) }
+    // Not on every letter.
+    var settled by rememberSaveable { mutableStateOf("") }
+    LaunchedEffect(text) { delay(150); settled = text }
+    fun use(hit: Hit) {
+        focus.clearFocus()
+        app.send(Action.Searched(text))
+        when (val f = hit.found) {
+            is Found.Song -> app.send(Action.PlaySong(f.id))
+            is Found.Songs -> go.list(f.list)
+        }
+    }
+    Column(Modifier.padding(top = room.calculateTopPadding())) {
+        Row(
+            Modifier.padding(16.dp, 12.dp).fillMaxWidth().height(56.dp).clip(if (look.material) CircleShape else RoundedCornerShape(16.dp))
+                .background(if (look.material) paint.high else paint.card).padding(start = 18.dp, end = 4.dp),
+            Arrangement.spacedBy(12.dp), Alignment.CenterVertically,
+        ) {
+            Pic(Ic.Search, 22.dp, paint.quiet)
+            BasicTextField(
+                text, { text = it }, Modifier.weight(1f).semantics { contentDescription = "Search your music" },
+                textStyle = TextStyle(paint.onBack, 17.sp, FontWeight.Medium, fontFamily = face), singleLine = true,
+                cursorBrush = SolidColor(paint.main), keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { focus.clearFocus() }),
+                decorationBox = { field -> Box { if (text.isEmpty()) Words("Songs, albums, artists", 17.sp, color = paint.quiet); field() } },
+            )
+            if (text.isNotEmpty()) IconBtn(Ic.Close, "Clear", pic = 20.dp, color = paint.quiet) { text = "" }
+        }
+        // Above the bar, or the keyboard.
+        val keys = WindowInsets.ime.asPaddingValues().calculateBottomPadding()
+        val below = PaddingValues(bottom = maxOf(room.calculateBottomPadding(), keys))
+        if (settled.isBlank()) Recent(below) { text = it }
+        else {
+            Chips(listOf("All", "Songs", "Albums", "Artists"), only) { only = it }
+            Results(settled, KINDS[only], below, song, ::use) { focus.clearFocus(); go.menu(it) }
+        }
+    }
+}
+
+private val KINDS = listOf(null, Tab.SONGS, Tab.ALBUMS, Tab.ARTISTS)
+
+@Composable
+private fun Recent(room: PaddingValues, onPick: (String) -> Unit) {
+    val recent = asked { it.recentSearches() }.orEmpty()
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = room) {
+        if (recent.isNotEmpty()) item { Label("Recent searches") }
+        items(recent) { r ->
+            Row(
+                Modifier.fillMaxWidth().clickable { onPick(r) }.heightIn(min = 52.dp).padding(horizontal = 20.dp),
+                Arrangement.spacedBy(14.dp), Alignment.CenterVertically,
+            ) { Pic(Ic.Recent, 20.dp, paint.quiet); Words(r) }
+        }
+    }
+}
+
+@Composable
+private fun Results(text: String, only: Tab?, room: PaddingValues, song: Long?, onUse: (Hit) -> Unit, onMenu: (Long) -> Unit) {
+    val changes by app.changes.collectAsStateWithLifecycle()
+    val found = asked(text, only, changes) { it.find(text, only) } ?: return
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = room) {
+        val top = found.top
+        if (top == null && found.more.isEmpty()) item { Nothing("Nothing found", "Check the spelling, or try fewer words.") }
+        if (top != null) {
+            item { Label("Top result") }
+            item { TopHit(top) { onUse(top) } }
+        }
+        if (found.more.isNotEmpty()) item { Label(if (top != null) "More matches" else "Matches") }
+        items(found.more) { hit ->
+            val id = (hit.found as? Found.Song)?.id
+            val artist = (hit.found as? Found.Songs)?.list is Group.Artist
+            SongRow(hit.title, hit.about, hit.cover, active = id != null && id == song, round = artist, onHold = id?.let { { onMenu(it) } }, onClick = { onUse(hit) }) {
+                if (id != null) IconBtn(Ic.More, "More for ${hit.title}", pic = 20.dp, color = paint.quiet) { onMenu(id) }
+                else Box(Modifier.size(48.dp), Alignment.Center) { Pic(Ic.Right, 20.dp, paint.quiet) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Label(text: String) =
+    Words(text, 14.sp, FontWeight.SemiBold, paint.quiet, Modifier.padding(20.dp, 18.dp, 20.dp, 8.dp).semantics { heading() })
+
+@Composable
+private fun TopHit(hit: Hit, onUse: () -> Unit) {
+    val app = app
+    val back = if (look.material) paint.soft else paint.card
+    val color = if (look.material) paint.onSoft else paint.onBack
+    Row(
+        Modifier.padding(horizontal = 16.dp).fillMaxWidth().clip(cardShape).background(back).clickable(onClick = onUse).padding(14.dp),
+        Arrangement.spacedBy(14.dp), Alignment.CenterVertically,
+    ) {
+        Cover(hit.cover, 84.dp, RoundedCornerShape(if (look.material) 18.dp else 10.dp))
+        Column(Modifier.weight(1f)) {
+            Words(hit.title, 19.sp, FontWeight.SemiBold, color, lines = 2)
+            Words(hit.about, 14.sp, color = color, lines = 2)
+        }
+        IconBtn(
+            Ic.Play, "Play ${hit.title}", size = 52.dp, back = paint.main, color = paint.onMain, filled = true,
+            shape = if (look.material) RoundedCornerShape(18.dp) else CircleShape,
+        ) {
+            when (val f = hit.found) {
+                is Found.Song -> onUse()
+                is Found.Songs -> app.send(Action.PlayList(f.list, null))
+            }
+        }
+    }
+}
+
+// ── Settings ─────────────────────────────────────────────────────────────────
+
+@Composable
+fun SettingsPage(go: Go, room: PaddingValues, version: String) {
+    val app = app
+    val scanning by app.scanning.collectAsStateWithLifecycle()
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(room)) {
+        BackBar("Settings", go::back)
+        Gap(8.dp)
+        Together(
+            { SettingRow(Ic.Palette, "Appearance", "Look, dark mode, colours", go::appearance) { Pic(Ic.Right, 20.dp, paint.quiet) } },
+            { SettingRow(Ic.Refresh, "Look for new songs", scanning ?: "In the Music and Download folders", { app.send(Action.Scan) }) },
+        )
+        Words("Halo $version", 13.sp, color = paint.quiet, modifier = Modifier.padding(20.dp, 20.dp))
+    }
+}

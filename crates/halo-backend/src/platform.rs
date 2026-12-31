@@ -174,3 +174,29 @@ pub fn local_hour() -> Option<u8> {
 pub fn local_hour() -> Option<u8> {
     None
 }
+
+/// "Good morning" 5–11, "Good afternoon" 12–16, otherwise "Good evening".
+pub fn greeting(hour: Option<u8>) -> &'static str {
+    match hour {
+        Some(5..=11) => "Good morning",
+        Some(12..=16) => "Good afternoon",
+        Some(_) => "Good evening",
+        None => "Welcome back",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn greeting_by_hour() {
+        assert_eq!(greeting(Some(5)), "Good morning");
+        assert_eq!(greeting(Some(11)), "Good morning");
+        assert_eq!(greeting(Some(12)), "Good afternoon");
+        assert_eq!(greeting(Some(16)), "Good afternoon");
+        assert_eq!(greeting(Some(17)), "Good evening");
+        assert_eq!(greeting(Some(2)), "Good evening");
+        assert_eq!(greeting(None), "Welcome back");
+    }
+}

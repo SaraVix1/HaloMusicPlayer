@@ -585,6 +585,8 @@ A book is a folder: `reclassify` also sets `tracks.book_key` (the folder; folder
 - **A lost output says nothing.** When Android takes the stream away (route change, audio service restart), nobody pulls samples any more and rodio's `Sink::try_seek` waits forever. On a phone (`audio::output::is_phone()`) seeks load the file anew at the position, and the worker reopens an output that took nothing for 2 s.
 - **Battery.** An open stream keeps the phone awake: it closes 5 s after playback stops.
 - **Files.** With `READ_MEDIA_AUDIO` Rust opens songs by path, but sees only what Android's own media index has seen, and only audio: not a file pushed with `adb` before `content call --uri content://media --method scan_volume --arg external_primary`, and never `.lrc` files or cover images beside the songs.
+- **`return@Column` and friends** (leaving an inline Compose block early) compile, then the dex step fails with "`$$$$$NON_LOCAL_RETURN$$$$$` cannot be represented". Put the block in its own function and use a plain `return`.
+- **Icons.** Not `material-icons-extended`: without shrinking it adds 60 MB for the few icons used. `ui/Icons.kt` holds the shapes.
 - **Testing.** With the screen off, `adb shell input keyevent KEYCODE_MEDIA_NEXT` waits up to 12 s for a window; `cmd media_session dispatch next` goes the way a headset does (broken on the Android 12 image: "packageName may not be empty").
 
 ---

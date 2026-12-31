@@ -7,6 +7,7 @@
 
 #[cfg(target_os = "android")]
 mod android;
+mod screens;
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Sender};
@@ -16,10 +17,13 @@ use std::time::{Duration, Instant};
 use halo_backend::audio::output::{self, Route};
 use halo_backend::audio::PlaybackStatus;
 use halo_backend::commands::player::FullPlayerState;
-use halo_backend::commands::{folders, library, player, scan};
+use halo_backend::commands::{folders, library, player, scan, search, sessions, stats};
+use halo_backend::looks::{self, Colors, Mode, Pick, Switch};
 use halo_backend::phone::{self, PhoneEvent};
 use halo_backend::{AppPaths, Backend, BackendEvent};
 use halo_core::queue::RepeatMode;
+
+use screens::{HomeView, Group, SearchView, SongList, SongMenu, Tab, TileList, UpNext};
 
 uniffi::setup_scaffolding!();
 
@@ -67,7 +71,14 @@ pub enum Repeat {
 /// What the user or Android wants.
 #[derive(uniffi::Enum)]
 pub enum Action {
-    PlaySongs { ids: Vec<i64>, start: u32 },
+    /// From `song` on, or from the start.
+    PlayList { list: Group, song: Option<i64> },
+    /// In a new random order, with shuffle on.
+    ShuffleList { list: Group },
+    /// Now, with what was up next still after it.
+    PlaySong { id: i64 },
+    /// Goes on with the music where it stopped, or pauses it.
+    Resume,
     Play,
     Pause,
     Toggle,
@@ -79,6 +90,20 @@ pub enum Action {
     ToggleShuffle,
     /// Off, all, one, off …
     NextRepeat,
+    PlayNext { id: i64 },
+    AddToQueue { id: i64 },
+    Unqueue { entry: i64 },
+    /// Places in "Up next", from 0.
+    MoveUpNext { from: u32, to: u32 },
+    ClearUpNext,
+    /// The same number again takes them away.
+    Stars { song: i64, stars: u8 },
+    SortBy { tab: Tab, option: u32 },
+    /// The search led somewhere.
+    Searched { text: String },
+    PickLook { pick: Pick },
+    PickMode { mode: Mode },
+    Turn { switch: Switch, on: bool },
     AddFolder { path: String },
     RemoveFolder { id: i64 },
     Scan,
@@ -92,6 +117,71 @@ pub enum Action {
     SoundGoesTo { output: Output },
 }
 
+#[uniffi::remote(Enum)]
+pub enum Pick {
+    Automatic,
+    Material,
+    Modern,
+}
+
+#[uniffi::remote(Enum)]
+pub enum Mode {
+    System,
+    Light,
+    Dark,
+}
+
+#[uniffi::remote(Enum)]
+pub enum Switch {
+    CoverColors,
+    WallpaperColors,
+    PureBlack,
+}
+
+type Phone = looks::Phone;
+type Look = looks::Look;
+
+#[uniffi::remote(Record)]
+pub struct Phone {
+    pub maker: String,
+    pub dark: bool,
+    pub wallpaper: Option<u32>,
+}
+
+#[uniffi::remote(Record)]
+pub struct Colors {
+    pub back: u32,
+    pub on_back: u32,
+    pub quiet: u32,
+    pub card: u32,
+    pub high: u32,
+    pub main: u32,
+    pub on_main: u32,
+    pub soft: u32,
+    pub on_soft: u32,
+    pub second: u32,
+    pub on_second: u32,
+    pub third: u32,
+    pub on_third: u32,
+    pub track: u32,
+    pub line: u32,
+    pub error: u32,
+    pub on_error: u32,
+}
+
+#[uniffi::remote(Record)]
+pub struct Look {
+    pub material: bool,
+    pub dark: bool,
+    pub pick: Pick,
+    pub mode: Mode,
+    pub why: String,
+    pub cover_colors: bool,
+    pub wallpaper_colors: bool,
+    pub pure_black: bool,
+    pub colors: Colors,
+}
+
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct Playing {
     pub song: i64,
@@ -101,6 +191,9 @@ pub struct Playing {
     /// A picture file.
     pub cover: Option<String>,
     pub length_ms: u64,
+    pub stars: u8,
+    /// "FLAC"
+    pub format: String,
 }
 
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
@@ -112,16 +205,6 @@ pub struct PlayerView {
     pub speed: f32,
     pub shuffle: bool,
     pub repeat: Repeat,
-}
-
-#[derive(uniffi::Record)]
-pub struct Song {
-    pub id: i64,
-    pub title: String,
-    /// Artist and album, for the line under the title.
-    pub about: String,
-    pub cover: Option<String>,
-    pub length_ms: u64,
 }
 
 #[derive(uniffi::Record)]
@@ -139,8 +222,14 @@ pub trait Listener: Send + Sync {
     /// themselves: only when something else changed or the position jumped.
     fn controls(&self, view: PlayerView);
     fn library(&self);
+    /// Another look, or other colours.
+    fn look(&self);
     /// `None`: done.
     fn scanning(&self, text: Option<String>);
+    /// "Up next" changed.
+    fn queue(&self);
+    /// Something was done that the screen doesn't show by itself.
+    fn done(&self, text: String);
     fn problem(&self, text: String);
 }
 
@@ -176,18 +265,43 @@ impl Halo {
         Ok(view(&player::get_player_state(self.backend.clone())?))
     }
 
-    pub fn songs(&self) -> Result<Vec<Song>, Problem> {
-        let tracks = library::get_tracks(library::TracksQuery::default(), self.backend.db())?;
-        Ok(tracks
-            .into_iter()
-            .map(|t| Song {
-                id: t.id,
-                title: title(t.title, &t.file_path),
-                about: about(&t.artists.join(", "), t.album_name.as_deref().unwrap_or_default()),
-                cover: t.album_art_path,
-                length_ms: t.duration_ms.unwrap_or(0).max(0) as u64,
-            })
-            .collect())
+    /// The look for this phone, in the colours of the playing song.
+    pub fn look(&self, phone: Phone) -> Result<Look, Problem> {
+        let cover = player::get_player_state(self.backend.clone())?.current_track.and_then(|t| t.album_art_path);
+        Ok(looks::look(&phone, cover.as_deref(), self.backend.db())?)
+    }
+
+    pub fn home(&self) -> Result<HomeView, Problem> {
+        Ok(screens::home(&self.backend)?)
+    }
+
+    pub fn songs(&self, list: Group) -> Result<SongList, Problem> {
+        Ok(screens::songs(&list, &self.backend)?)
+    }
+
+    pub fn tiles(&self, tab: Tab) -> Result<TileList, Problem> {
+        Ok(screens::tiles(tab, &self.backend)?)
+    }
+
+    pub fn find(&self, text: String, only: Option<Tab>) -> Result<SearchView, Problem> {
+        Ok(screens::find(text, only, self.backend.db())?)
+    }
+
+    pub fn recent_searches(&self) -> Vec<String> {
+        search::recent_searches(self.backend.db())
+    }
+
+    pub fn up_next(&self) -> Result<UpNext, Problem> {
+        Ok(screens::up_next(&self.backend)?)
+    }
+
+    pub fn menu(&self, song: i64) -> Result<SongMenu, Problem> {
+        Ok(screens::menu(song, self.backend.db())?)
+    }
+
+    /// Slow the first time for a song: reads all of it.
+    pub fn wave(&self, song: i64, bars: u32) -> Result<Vec<u8>, Problem> {
+        Ok(screens::wave(&player::get_waveform(self.backend.db(), song)?, bars))
     }
 
     pub fn folders(&self) -> Result<Vec<FolderView>, Problem> {
@@ -204,11 +318,18 @@ fn work(backend: &Backend, listener: Arc<dyn Listener>) -> Result<Sender<Action>
         .name("halo-todo".into())
         .spawn(move || {
             while let Ok(action) = rx.recv() {
+                let queue = matches!(
+                    action,
+                    Action::PlayNext { .. } | Action::AddToQueue { .. } | Action::Unqueue { .. } | Action::MoveUpNext { .. } | Action::ClearUpNext
+                );
                 // One bad file must not take the controls away.
                 let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| act(&app, action, &listener)));
                 let done = done.unwrap_or_else(|_| Err("Something went wrong in Halo.".into()));
                 if let Err(e) = done {
                     listener.problem(e);
+                }
+                if queue {
+                    listener.queue();
                 }
             }
         })
@@ -219,7 +340,17 @@ fn work(backend: &Backend, listener: Arc<dyn Listener>) -> Result<Sender<Action>
 fn act(app: &Backend, action: Action, listener: &Arc<dyn Listener>) -> Result<(), String> {
     let b = || app.clone();
     match action {
-        Action::PlaySongs { ids, start } => player::set_queue_and_play(b(), ids, start.into()),
+        Action::PlayList { list, song } => {
+            let (ids, start) = screens::to_play(&list, song, false, app)?;
+            player::set_queue_and_play(b(), ids, start)
+        }
+        Action::ShuffleList { list } => {
+            let (ids, start) = screens::to_play(&list, None, true, app)?;
+            player::set_shuffle(b(), true)?;
+            player::set_queue_and_play(b(), ids, start)
+        }
+        Action::PlaySong { id } => player::play_now(b(), id),
+        Action::Resume => sessions::resume_music(app),
         Action::Play => phone::play(app),
         Action::Pause => phone::pause(app),
         Action::Toggle => {
@@ -244,6 +375,27 @@ fn act(app: &Backend, action: Action, listener: &Arc<dyn Listener>) -> Result<()
             };
             player::set_repeat(b(), next)
         }
+        Action::PlayNext { id } => player::insert_next(b(), vec![id]).map(|_| listener.done("Plays next".into())),
+        Action::AddToQueue { id } => player::add_to_queue(b(), id).map(|()| listener.done("Added to the queue".into())),
+        Action::Unqueue { entry } => player::remove_from_queue(b(), entry),
+        Action::MoveUpNext { from, to } => player::move_up_next(b(), from as usize, to as usize),
+        Action::ClearUpNext => player::clear_up_next(b()),
+        Action::Stars { song, stars } => {
+            let same = library::get_track(song, app.db())?.rating == i64::from(stars);
+            stats::set_rating(b(), song, if same { 0 } else { stars.into() })?;
+            player::emit_state(app);
+            listener.library();
+            Ok(())
+        }
+        Action::SortBy { tab, option } => {
+            screens::set_sort(tab, option, app)?;
+            listener.library();
+            Ok(())
+        }
+        Action::Searched { text } => search::remember_search(&text, app.db()),
+        Action::PickLook { pick } => looks::set_pick(pick, app.db()).map(|()| listener.look()),
+        Action::PickMode { mode } => looks::set_mode(mode, app.db()).map(|()| listener.look()),
+        Action::Turn { switch, on } => looks::set_switch(switch, on, app.db()).map(|()| listener.look()),
         Action::AddFolder { path } => {
             folders::add_folder(path, b(), app.db())?;
             scan_aside(app, listener)
@@ -291,10 +443,20 @@ fn listen(backend: &Backend, listener: Arc<dyn Listener>) -> Result<(), String> 
         .name("halo-events".into())
         .spawn(move || {
             let mut shown: Option<(PlayerView, Instant)> = None;
+            let mut place = None;
             while let Some(event) = events.blocking_recv() {
                 match event {
                     BackendEvent::PlayerState(s) => {
                         let v = view(&s);
+                        let now = Some((s.current_index, s.queue_length, s.shuffle, v.now.as_ref().map(|n| n.song)));
+                        if place != now {
+                            place = now;
+                            listener.queue();
+                        }
+                        let cover = |v: &PlayerView| v.now.as_ref().and_then(|n| n.cover.clone());
+                        if shown.as_ref().map(|(old, _)| cover(old)) != Some(cover(&v)) {
+                            listener.look();
+                        }
                         if !shown.as_ref().is_some_and(|(old, at)| goes_on(old, at.elapsed(), &v)) {
                             shown = Some((v.clone(), Instant::now()));
                             listener.controls(v.clone());
@@ -329,10 +491,12 @@ fn view(s: &FullPlayerState) -> PlayerView {
         now: s.current_track.as_ref().map(|t| Playing {
             song: t.track_id,
             title: title(t.title.clone(), &t.file_path),
-            artist: t.artists.join(", "),
+            artist: screens::people(&t.artists),
             album: t.album_name.clone().unwrap_or_default(),
             cover: t.album_art_path.clone(),
-            length_ms: s.player.duration_ms.unwrap_or(0),
+            length_ms: t.duration_ms.and_then(|ms| u64::try_from(ms).ok()).filter(|ms| *ms > 0).or(s.player.duration_ms).unwrap_or(0),
+            stars: t.rating.clamp(0, 5) as u8,
+            format: Path::new(&t.file_path).extension().map(|e| e.to_string_lossy().to_uppercase()).unwrap_or_default(),
         }),
         is_playing: s.player.status == PlaybackStatus::Playing,
         position_ms: s.player.position_ms,
@@ -344,11 +508,6 @@ fn view(s: &FullPlayerState) -> PlayerView {
             RepeatMode::One => Repeat::One,
         },
     }
-}
-
-fn about(artist: &str, album: &str) -> String {
-    let parts: Vec<&str> = [artist, album].into_iter().filter(|p| !p.is_empty()).collect();
-    parts.join(" · ")
 }
 
 /// A position or length as people read it: 3:07, 1:02:45.
@@ -392,8 +551,6 @@ mod tests {
     fn texts() {
         assert_eq!(clock(187_900), "3:07");
         assert_eq!(clock(3_765_000), "1:02:45");
-        assert_eq!(about("Ilaiyaraaja", ""), "Ilaiyaraaja");
-        assert_eq!(about("A", "B"), "A · B");
     }
 
     #[test]

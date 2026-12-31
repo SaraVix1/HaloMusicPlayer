@@ -4,46 +4,7 @@
 
 use halo_backend::commands::library::TracksQuery;
 
-/// Library page tabs. Songs, Albums and Folders keep their own routes
-/// (`Route::Songs`, `Route::Albums`, `Route::Folders`) and are drawn under
-/// the Library tab bar; the others are `Route::Library(Some(tab))`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum LibraryTab {
-    #[default]
-    Songs,
-    Albums,
-    Artists,
-    AlbumArtists,
-    Composers,
-    Genres,
-    Years,
-    Folders,
-}
-
-impl LibraryTab {
-    pub const ALL: [LibraryTab; 8] = [
-        LibraryTab::Songs,
-        LibraryTab::Albums,
-        LibraryTab::Artists,
-        LibraryTab::AlbumArtists,
-        LibraryTab::Composers,
-        LibraryTab::Genres,
-        LibraryTab::Years,
-        LibraryTab::Folders,
-    ];
-    pub fn label(self) -> &'static str {
-        match self {
-            LibraryTab::Songs => "Songs",
-            LibraryTab::Albums => "Albums",
-            LibraryTab::Folders => "Folders",
-            LibraryTab::Artists => "Artists",
-            LibraryTab::AlbumArtists => "Album Artists",
-            LibraryTab::Composers => "Composers",
-            LibraryTab::Genres => "Genres",
-            LibraryTab::Years => "Years",
-        }
-    }
-}
+pub use halo_backend::library_sort::LibraryTab;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum SettingsTab {
