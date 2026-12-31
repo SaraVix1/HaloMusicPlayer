@@ -80,6 +80,7 @@ crates/
 │                               # audiobooks, playlists, smart_playlists, search, eq,
 │                               # lyrics (local synced-first; LRCLIB + lrc.red, each switchable, HAZARDS),
 │                               # metadata_editor, tag_editor (one song / album: load, save, undo; tags via halo-tags),
+│                               # tagsmith (Halo Tagsmith: find it, open a folder in it, re-read changed files after),
 │                               # musicbrainz (rate limit, User-Agent, name_key), composer_images, cover_optimizer, lastfm, scan, folders, stats, sleep_timer, ui (prefs),
 │                               # mini (mini-player prefs), updater (newer releases: look, download, check, install; HAZARDS)
 ├── halo-tags/                  # Reading / writing music + audiobook tags (lofty only: no DB, no UI):
@@ -130,6 +131,7 @@ crates/
         │                       # tag_editor/ ("Edit tags…" dialog for one song, one album or one book:
         │                       # shared fields + each song's # / title, cover swap, save → undo;
         │                       # backend commands/tag_editor.rs, files via halo-tags),
+        │                       # tagsmith (link to Halo Tagsmith: menu item, Settings card, refresh when the window gets the focus),
         │                       # updater (new-version button in the sidebar, dialog, Settings → General rows)
         └── pages/              # ONE FILE PER PAGE / TAB
             ├── mod.rs          # Pages state, page Msg, route dispatch, load-on-enter, refresh hooks

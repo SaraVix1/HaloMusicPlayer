@@ -221,7 +221,7 @@ pub fn run_scan_folders(app: Backend, options: ScanOptions, only: Option<&[i64]>
 }
 
 /// The managed library folders as `(id, path)`.
-fn managed_folders(conn: &Connection) -> Result<Vec<(i64, PathBuf)>, String> {
+pub(crate) fn managed_folders(conn: &Connection) -> Result<Vec<(i64, PathBuf)>, String> {
     let mut stmt = conn
         .prepare("SELECT id, path FROM folders")
         .map_err(|e| e.to_string())?;

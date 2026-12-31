@@ -12,10 +12,9 @@ The one place for what's planned, in flight and next. Keep entries short; when a
 - Halo looks once a day for a newer regular release and offers it (button above Settings, dialog with the notes, Settings → General → Updates); installs the setup .exe, .msi, AppImage, .deb and .rpm, opens the download page elsewhere. Same design as Halo Tagsmith's.
 - Tested: AppImage, .deb (0.1.9 test build → 0.1.10). Left to test by hand: .rpm, setup .exe and .msi. The first real update is 0.1.10 → 0.1.11.
 
-### 16. Audiobook rework (built 31 Dec, branch `feat/audiobook-rework`, not merged yet)
+### 16. Audiobook rework (merged 31 Dec, PR #28)
 - Music and the book each keep their place (`commands/sessions.rs`, `music_queue`); two resume cards on Home; the bar shows the one that plays.
 - Book rules (`commands/audiobooks.rs`): Previous / Next, "Temporary listening / Regular progress" question, files before the start completed after 30 s, percentage on the book's page.
-- Next: the Halo Tagsmith promotion (see Cross-promotion).
 
 ### 12. Lyrics in the side panel (built 16 Dec, branch `feat/lyrics-side-panel`, not merged yet)
 - The separate lyrics view goes away: the right-hand panel gets two tabs, **Up next** and **Lyrics**; it can be pinned (docked beside the page) or float over it, and its width is resizable; open / tab / pin / width are remembered.
@@ -33,7 +32,7 @@ The one place for what's planned, in flight and next. Keep entries short; when a
 - macOS signing is skipped for now (the Apple Developer Program is paid).
 
 ### 14. Later (noted 20 Dec, not started)
-- **Cross-promotion** (Tagsmith is out; after item 16): Halo keeps simple tag editing (one song, one album, one book) and points to Tagsmith for more: a line in the Edit tags dialog, a card in Settings. A small card in Halo about Halo Tagsmith and one in Tagsmith about Halo, plus "Open in Halo Tagsmith" on a song's / album's right-click menu (when Tagsmith is installed).
+- **Cross-promotion** (Halo's side built 31 Dec, branch `feat/tagsmith-promotion`, not merged yet): right-click menu, a link in the Edit tags dialog, a card in Settings → General; opens the folder in Tagsmith or its download page. Left: Windows and macOS by hand; a small card about Halo in Tagsmith (its own repository).
 - **Windows signing for Halo:** see item 8 (the SignPath setup waits on the account and secret).
 
 ### 9. Small UI tweaks

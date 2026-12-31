@@ -127,6 +127,15 @@ fn editing(st: &State) -> Element<'_, Message> {
             .into(),
         None => iced::widget::space().into(),
     };
+    let more = row![
+        ui::muted("Need more?", theme::SMALL),
+        button(text("Try Halo Tagsmith").size(theme::SMALL).font(theme::MEDIUM))
+            .padding(Padding::from([2.0, 4.0]))
+            .style(theme::btn_link)
+            .on_press(tm(Msg::Tagsmith)),
+    ]
+    .align_y(Alignment::Center);
+    let body = column![body, more].spacing(12);
     let footer = row![
         container(undo).width(Length::Fill),
         btn("Cancel".into(), theme::btn_outline, Some(tm(Msg::Close))),

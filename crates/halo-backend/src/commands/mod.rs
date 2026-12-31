@@ -7,6 +7,7 @@ pub mod library;
 pub mod metadata_editor;
 pub mod musicbrainz;
 pub mod tag_editor;
+pub mod tagsmith;
 pub mod composer_images;
 pub mod cover_optimizer;
 pub mod lyrics;
