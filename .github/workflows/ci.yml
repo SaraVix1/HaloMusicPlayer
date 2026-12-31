@@ -1,8 +1,10 @@
 name: CI
 
-# Runs on every PR into dev or main (the branches' rulesets require it to
-# pass), by hand from any branch (Run workflow), and from bump-version.yml,
-# which checks the version-bump commit before it lands on dev (`ref` input).
+# Runs on every PR into dev (its ruleset requires it to pass), by hand from any
+# branch (Run workflow), from release-stable.yml, which checks dev's commit
+# before main moves up to it, and from bump-version.yml, which checks the
+# version-bump commit before it lands on dev (`ref` input). On a PR into main it
+# only says that main takes no PRs.
 # Pushes do not start it: other branches run it by hand when needed.
 on:
   pull_request:
@@ -24,48 +26,21 @@ permissions:
   contents: read
 
 jobs:
-  # main only takes stable work: PRs from dev, or hotfix/* branches for an
-  # urgent fix to a release. Every merge into main is a release, so the version
-  # it releases needs notes in CHANGELOG.md. Required by main's ruleset.
+  # main takes no PRs: the Merge button would put a commit on main that dev
+  # lacks, and changes only ever go from dev to main. Required by main's ruleset.
   pr-source:
     name: PR source
     if: github.event_name == 'pull_request' && github.base_ref == 'main'
     runs-on: ubuntu-latest
     steps:
-      - name: Only dev or hotfix/* may merge into main
-        env:
-          HEAD: ${{ github.head_ref }}
-          SAME_REPO: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
+      - name: main takes no pull requests
         run: |
-          if [[ "$SAME_REPO" == true && ( "$HEAD" == dev || "$HEAD" == hotfix/* ) ]]; then
-            echo "$HEAD -> main: ok"
-          else
-            echo "::error::PRs into main must come from dev or a hotfix/* branch of this repo, not $HEAD. Open the PR against dev instead."
-            exit 1
-          fi
-
-      - uses: actions/checkout@v5
-
-      # A PR meant to merge with [skip release] (docs, CI) puts it in its PR
-      # title to skip this; if the merge title then lacks it, the Release
-      # workflow stops at the missing notes, before creating anything.
-      - name: Release notes in CHANGELOG.md
-        env:
-          TITLE: ${{ github.event.pull_request.title }}
-        run: |
-          if [[ "$TITLE" == *"[skip release]"* ]]; then
-            echo "PR title has [skip release]: no notes needed."
-            exit 0
-          fi
-          if ! out=$(python3 scripts/release-notes.py --check 2>&1); then
-            echo "::error::$out"
-            exit 1
-          fi
-          echo "$out"
+          echo "::error::main takes no pull requests. Open this one against dev. To release what dev has: Actions -> Release stable -> Run workflow, on dev."
+          exit 1
 
   # A reminder, never a failure: a PR into dev that doesn't touch CHANGELOG.md
   # gets a warning (docs / CI-only PRs can ignore it). The notes are enforced
-  # on the dev -> main PR. Compares the commits with git: no extra token
+  # by release-stable.yml. Compares the commits with git: no extra token
   # permission, because a job here that asks for more than `contents: read`
   # makes every workflow calling ci.yml (Release -> Bump version) fail to start.
   changelog-reminder:

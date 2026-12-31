@@ -1,8 +1,7 @@
 name: Release
 
-# - Push to main (a merged dev -> main or hotfix/* PR): the stable release
-#   v<version>, marked "Latest" — unless the commit title has [skip release].
-#   Afterwards its previews (v<version>-preview.N) that it includes are deleted and
+# - Push to main (release-stable.yml moving it up to dev): the stable release
+#   v<version>, marked "Latest". Afterwards its previews (v<version>-preview.N) that it includes are deleted and
 #   bump-version.yml moves dev to the next version.
 # - Manual run from dev: a preview, v<version>-preview.<run number>.
 # - Manual run from any other branch: a branch build (see "Create draft release").
@@ -49,33 +48,8 @@ permissions:
   contents: write
 
 jobs:
-  # A merge into main that should not publish anything (e.g. a docs-only fix)
-  # puts [skip release] in the merge commit's title. Only the title counts: a
-  # squash body lists every squashed commit and can mention it in passing.
-  gate:
-    name: Check for [skip release]
-    runs-on: ubuntu-latest
-    outputs:
-      release: ${{ steps.skip.outputs.release }}
-    steps:
-      - id: skip
-        env:
-          REF: ${{ github.ref }}
-          EVENT: ${{ github.event_name }}
-          MESSAGE: ${{ github.event.head_commit.message }}
-        run: |
-          title="${MESSAGE%%$'\n'*}"
-          if [[ "$EVENT" == push && "$REF" == refs/heads/main && "$title" == *"[skip release]"* ]]; then
-            echo "Commit title has [skip release]: no release."
-            echo "release=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "release=true" >> "$GITHUB_OUTPUT"
-          fi
-
   create-release:
     name: Prepare release
-    needs: gate
-    if: needs.gate.outputs.release == 'true'
     runs-on: ubuntu-latest
     outputs:
       release_id: ${{ steps.create-release.outputs.result && fromJSON(steps.create-release.outputs.result).id }}
@@ -192,7 +166,7 @@ jobs:
               tag = `v${readVersion()}`
               name = `${tag} (Beta)`
               if (await tagExists(tag)) {
-                core.setFailed(`Tag ${tag} already exists: ${tag} was already released. Move dev to a new version (scripts/bump-version.py, or the Bump version workflow) and merge it into main.`)
+                core.setFailed(`Tag ${tag} already exists: ${tag} was already released. Move dev to a new version (scripts/bump-version.py, or the Bump version workflow) and run Release stable.`)
                 return
               }
             } else if (context.ref === 'refs/heads/dev') {
@@ -571,9 +545,9 @@ jobs:
 
   # Once a stable release vX.Y.Z is published, its previews are superseded:
   # delete each vX.Y.Z-preview.N release (drafts too) and tag whose commit is
-  # part of the release. A preview of work the release doesn't have (dev's
-  # previews when a hotfix releases the same version) stays, and so do other
-  # versions' previews and branch builds. The commits stay on dev. A failure
+  # part of the release. A preview of work the release doesn't have (made
+  # from dev after the release was started) stays, and so do other versions'
+  # previews and branch builds. The commits stay on dev. A failure
   # here doesn't hold up the version bump.
   remove-previews:
     name: Remove previews of this release

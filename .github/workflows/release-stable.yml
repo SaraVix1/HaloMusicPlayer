@@ -1,0 +1,118 @@
+name: Release stable
+
+# Releases the version dev carries: moves main up to dev's commit, which starts
+# the stable release (release.yml). Run it by hand: Actions -> Release stable ->
+# Run workflow, on dev.
+#
+# Changes only ever go from dev to main. This is a fast-forward, not a merge:
+# GitHub's Merge button adds a merge commit on main that dev lacks, and then
+# offers a main -> dev PR. This way main never has anything that dev doesn't.
+#
+# Once the release is published, bump-version.yml moves dev, and only dev, to
+# the next version.
+#
+# The push uses the DEV_BUMP_DEPLOY_KEY secret: a write deploy key, the only one
+# main's ruleset lets update main. (A push with GITHUB_TOKEN would not start
+# release.yml either.)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-stable
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Ready to release?
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Only from dev, with the deploy key
+        env:
+          KEY: ${{ secrets.DEV_BUMP_DEPLOY_KEY }}
+        run: |
+          if [ "$GITHUB_REF" != refs/heads/dev ]; then
+            echo "::error::Stable releases come from dev only: choose dev under Run workflow."
+            exit 1
+          fi
+          if [ -z "$KEY" ]; then
+            echo "::error::The DEV_BUMP_DEPLOY_KEY secret is missing, so main can't be moved."
+            exit 1
+          fi
+
+      # dev as it was when this run was started; later commits wait for the
+      # next release.
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+
+      - name: Release notes in CHANGELOG.md
+        run: |
+          if ! out=$(python3 scripts/release-notes.py --check 2>&1); then
+            echo "::error::$out"
+            exit 1
+          fi
+          echo "$out"
+
+      # The tag only appears when a release is published, so a release still
+      # being built is looked for as well.
+      - name: Not released yet
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
+          if [ -n "$(git ls-remote --tags origin "refs/tags/v$version")" ]; then
+            echo "::error::v$version is already released. Run Bump version (released = $version) to move dev to the next version first."
+            exit 1
+          fi
+          running=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/release.yml/runs?branch=main&per_page=20" \
+            --jq '[.workflow_runs[] | select(.status != "completed")] | length')
+          if [ "$running" != 0 ]; then
+            echo "::error::A stable release is still being built. Wait until it is done and dev has the next version."
+            exit 1
+          fi
+          echo "To release: v$version" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: main has nothing that dev lacks
+        run: |
+          git fetch --no-tags origin "+refs/heads/main:refs/remotes/origin/main"
+          if [ "$(git rev-parse origin/main)" = "$GITHUB_SHA" ]; then
+            echo "::error::main is already at this commit. If its release failed, open that Release run and choose Re-run failed jobs."
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor origin/main "$GITHUB_SHA"; then
+            echo "::error::main has commits that dev lacks, so it can't move up to dev. Something was put on main directly:"
+            git log --oneline "$GITHUB_SHA..origin/main"
+            exit 1
+          fi
+
+  ci:
+    name: CI
+    needs: check
+    uses: ./.github/workflows/ci.yml
+    with:
+      ref: ${{ github.sha }}
+
+  move-main:
+    name: Move main up to dev
+    needs: ci
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+          ssh-key: ${{ secrets.DEV_BUMP_DEPLOY_KEY }}
+          fetch-depth: 0
+
+      # Never forced: git refuses it unless main only moves forward.
+      - name: Fast-forward main
+        run: |
+          git push origin "$GITHUB_SHA:refs/heads/main"
+          echo "main is now at ${GITHUB_SHA:0:7}: the Release workflow builds and publishes it." | tee -a "$GITHUB_STEP_SUMMARY"
