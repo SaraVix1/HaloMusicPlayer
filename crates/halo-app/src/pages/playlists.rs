@@ -12,12 +12,13 @@ use super::Msg;
 use crate::app::{bg, Halo, Message};
 use crate::format::plural;
 use crate::icons::{icon, Icon};
+use halo_backend::smart_rules;
+
 use crate::route::Route;
 use crate::theme::{self, a, t};
 use crate::ui::{self, small_button};
 use crate::widgets::{line, popover, surface, Placement};
 
-pub const BUILTIN_IDS: [i64; 5] = [1, 2, 3, 4, 5];
 pub const NEW_NAME_INPUT: &str = "playlists-new-name";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -163,18 +164,6 @@ fn builtin_icon(name: &str) -> Option<Icon> {
         "Recently Played" => Icon::History,
         _ => return None,
     })
-}
-
-fn smart_subtitle(name: &str, match_mode: &str) -> String {
-    match name {
-        "Recently Added" => "Added in the last 30 days".into(),
-        "Most Played" => "Top 50 by play count".into(),
-        "Top Rated" => "Rated 4 stars or above".into(),
-        "Never Played" => "Never been played".into(),
-        "Recently Played" => "Played in the last 7 days".into(),
-        _ if match_mode == "all" => "Matches all rules".into(),
-        _ => "Matches any rule".into(),
-    }
 }
 
 fn card<'a>(
@@ -380,10 +369,10 @@ fn card_grid(app: &Halo) -> Element<'_, Message> {
         for p in &st.smart {
             items.push(card(
                 &p.name,
-                smart_subtitle(&p.name, &p.match_mode),
+                smart_rules::subtitle(&p.name, &p.match_mode),
                 builtin_icon(&p.name).unwrap_or(Icon::Sparkles),
                 true,
-                BUILTIN_IDS.contains(&p.id),
+                smart_rules::BUILTIN_IDS.contains(&p.id),
                 Route::SmartPlaylist(p.id),
             ));
         }

@@ -1,0 +1,236 @@
+//! The fixed texts of the phone's screens, and the choices they offer. Kotlin
+//! asks for them once and holds none itself (`scripts/check-kotlin-texts.py`).
+//! A text that depends on something comes with that screen's data instead.
+
+use halo_backend::looks::Mode;
+
+use crate::playlists::Shown;
+use crate::screens::{Kind, Tab};
+
+macro_rules! texts {
+    ($($name:ident: $text:expr,)*) => {
+        #[derive(uniffi::Record)]
+        pub struct Texts { $(pub $name: String,)* }
+
+        #[uniffi::export]
+        pub fn texts() -> Texts {
+            Texts { $($name: $text.into(),)* }
+        }
+    };
+}
+
+texts! {
+    // Everywhere
+    back: "Back",
+    cancel: "Cancel",
+    save: "Save",
+    delete: "Delete",
+    on: "On",
+    off: "Off",
+    chosen: "Chosen",
+    play: "Play",
+    pause: "Pause",
+    next: "Next",
+    previous: "Previous",
+    shuffle: "Shuffle",
+    see_all: "See all",
+    more: "More",
+
+    // Home
+    shuffle_all: "Shuffle all",
+    shuffle_all_songs: "Shuffle all songs",
+    most_played: "Most played",
+    playing_now: "Playing now",
+    resume_music: "Resume music",
+    no_music: "No music yet",
+    no_music_about: "Copy songs to the Music or Download folder of this phone, then look again.",
+    look_again: "Look again",
+
+    // Library
+    library: "Library",
+    no_songs: "No songs yet",
+    no_songs_about: "Copy songs to the Music or Download folder of this phone.",
+    sort_by: "Sort by",
+
+    // Search
+    search_label: "Search your music",
+    search_hint: "Songs, albums, artists, playlists",
+    clear: "Clear",
+    recent_searches: "Recent searches",
+    top_result: "Top result",
+    nothing_found: "Nothing found",
+    nothing_found_about: "Check the spelling, or try fewer words.",
+
+    // Now playing, up next
+    open_player: "Open now playing",
+    close_player: "Close now playing",
+    album: "Album",
+    song_position: "Song position",
+    repeat: "Repeat",
+    up_next: "Up next",
+    no_up_next: "Nothing up next",
+    no_up_next_about: "Add songs from their menu, with Play next or Add to queue.",
+    move_up: "Move up",
+    move_down: "Move down",
+
+    // A song's menu
+    play_now: "Play now",
+    play_next: "Play next",
+    add_to_queue: "Add to queue",
+    go_to_album: "Go to album",
+    go_to_artist: "Go to artist",
+    playlist: "Playlist",
+    remove_from_playlist: "Remove from this playlist",
+
+    // Playlists
+    playlists: "Playlists",
+    add_to_playlist: "Add to playlist",
+    new_list: "New",
+    new_playlist: "New playlist",
+    new_smart_playlist: "New smart playlist",
+    create: "Create",
+    playlist_name: "Playlist name",
+    rename_playlist: "Rename playlist",
+    smart_update: "Smart playlists update themselves",
+
+    // The rule editor
+    edit_rules: "Edit rules",
+    songs_must_match: "Songs must match",
+    no_rules: "Without rules, every song is in.",
+    add_rule: "Add rule",
+    remove_rule: "Remove rule",
+    rule_field: "What to look at",
+    rule_compare: "How to compare",
+    rule_value: "Value",
+    sort_direction: "Order",
+    limit: "Limit",
+    limit_hint: "No limit",
+    pick_day: "Pick a day",
+    discard: "Discard",
+    discard_question: "Discard your changes?",
+    keep_editing: "Keep editing",
+
+    // Lyrics
+    lyrics: "Lyrics",
+    search_lyrics: "Search other lyrics",
+    edit_lyrics: "Edit lyrics",
+    edit_lyrics_hint: "Paste or write the lyrics here. Lines that start with a time, like [01:23.45], follow the song.",
+    synced: "Synced",
+    song_title: "Title",
+    song_artist: "Artist",
+    song_album: "Album (optional)",
+    search: "Search",
+    use_this: "Use this",
+    lyric_settings: "Open Settings, Lyrics",
+    try_again: "Try again",
+
+    // Settings
+    settings: "Settings",
+    appearance: "Appearance",
+    appearance_about: "Look, dark mode, colours",
+    lyrics_about: "Where Halo looks for them",
+    new_songs: "Look for new songs",
+    new_songs_about: "In the Music and Download folders",
+    version: concat!("Halo ", env!("CARGO_PKG_VERSION")),
+    what_is_sent: "What is sent",
+    what_is_sent_about: "Only while the lyrics are open and the song has none: its title, album, artist names (never composers) and length. Lyrics in the song’s tags or in a .lrc file beside it are used first.",
+
+    // Settings, Appearance
+    automatic_look: "Choose the look automatically",
+    automatic_look_about: "Fits your phone’s own style",
+    material: "Material 3",
+    modern: "Modern",
+    cover_colors: "Colours from the cover",
+    cover_colors_about: "Follows the song that plays",
+    wallpaper_colors: "Colours from the wallpaper",
+    wallpaper_colors_about: "When the cover has none",
+    pure_black: "Pure black",
+    pure_black_about: "Saves power on OLED screens",
+
+    // The first start
+    welcome: "Find the music on this phone",
+    welcome_about: "Halo needs Android’s permission to see your songs. They stay on your phone.",
+    allow: "Allow and find my music",
+}
+
+/// The pages of the bar at the bottom.
+#[derive(Clone, Copy, Debug, PartialEq, uniffi::Enum)]
+pub enum MainPage {
+    Home,
+    Library,
+    Playlists,
+    Search,
+}
+
+#[derive(uniffi::Record)]
+pub struct PageChoice {
+    pub page: MainPage,
+    pub name: String,
+}
+
+#[derive(uniffi::Record)]
+pub struct TabChoice {
+    pub tab: Tab,
+    pub name: String,
+}
+
+#[derive(uniffi::Record)]
+pub struct KindChoice {
+    /// `None`: everything.
+    pub only: Option<Kind>,
+    pub name: String,
+}
+
+#[derive(uniffi::Record)]
+pub struct ShownChoice {
+    pub shown: Shown,
+    pub name: String,
+}
+
+#[derive(uniffi::Record)]
+pub struct ModeChoice {
+    pub mode: Mode,
+    pub name: String,
+}
+
+#[derive(uniffi::Record)]
+pub struct Choices {
+    pub pages: Vec<PageChoice>,
+    pub library: Vec<TabChoice>,
+    pub search: Vec<KindChoice>,
+    pub playlists: Vec<ShownChoice>,
+    pub modes: Vec<ModeChoice>,
+    /// One name for each star that can be tapped.
+    pub stars: Vec<String>,
+    /// Search once nothing was typed for this long.
+    pub typing_pause_ms: u32,
+}
+
+#[uniffi::export]
+pub fn choices() -> Choices {
+    let page = |page, name: &str| PageChoice { page, name: name.into() };
+    let tab = |tab, name: &str| TabChoice { tab, name: name.into() };
+    let kind = |only, name: &str| KindChoice { only, name: name.into() };
+    let shown = |shown, name: &str| ShownChoice { shown, name: name.into() };
+    let mode = |mode, name: &str| ModeChoice { mode, name: name.into() };
+    Choices {
+        pages: vec![
+            page(MainPage::Home, "Home"),
+            page(MainPage::Library, "Library"),
+            page(MainPage::Playlists, "Playlists"),
+            page(MainPage::Search, "Search"),
+        ],
+        library: vec![tab(Tab::Songs, "Songs"), tab(Tab::Albums, "Albums"), tab(Tab::Artists, "Artists"), tab(Tab::Genres, "Genres")],
+        search: vec![
+            kind(None, "All"),
+            kind(Some(Kind::Songs), "Songs"),
+            kind(Some(Kind::Albums), "Albums"),
+            kind(Some(Kind::Artists), "Artists"),
+            kind(Some(Kind::Playlists), "Playlists"),
+        ],
+        playlists: vec![shown(Shown::All, "All"), shown(Shown::Manual, "Manual"), shown(Shown::Smart, "Smart")],
+        modes: vec![mode(Mode::System, "System"), mode(Mode::Light, "Light"), mode(Mode::Dark, "Dark")],
+        stars: (1..=5).map(|n| crate::screens::plural(n, "star", "stars")).collect(),
+        typing_pause_ms: 150,
+    }
+}

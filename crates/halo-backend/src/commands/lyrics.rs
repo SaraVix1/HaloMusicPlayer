@@ -31,6 +31,67 @@ pub struct LyricsResult {
     pub lines: Vec<LyricsLine>,
 }
 
+impl LyricsResult {
+    /// There is something to show.
+    pub fn found(&self) -> bool {
+        self.source != "none" && self.source != "not_found" && !self.lines.is_empty()
+    }
+
+    /// Never looked for online yet.
+    pub fn never_searched(&self) -> bool {
+        self.source == "none"
+    }
+
+    /// As text to edit: LRC when synced.
+    pub fn as_text(&self) -> String {
+        if !self.found() {
+            return String::new();
+        }
+        let line = |l: &LyricsLine| if self.synced { format!("[{}]{}", lrc_time(l.time_ms), l.text) } else { l.text.clone() };
+        self.lines.iter().map(line).collect::<Vec<_>>().join("\n")
+    }
+}
+
+/// The synced line at `ms`, of lines that start at `starts`. `None`: before the first.
+pub fn line_at(starts: impl DoubleEndedIterator<Item = u64> + ExactSizeIterator, ms: u64) -> Option<usize> {
+    starts.enumerate().rev().find(|(_, at)| *at <= ms).map(|(i, _)| i)
+}
+
+fn lrc_time(ms: u64) -> String {
+    let secs = ms / 1000;
+    format!("{:02}:{:02}.{:02}", secs / 60, secs % 60, (ms % 1000) / 10)
+}
+
+/// Where lyrics came from, for people.
+pub fn source_label(source: &str) -> &str {
+    match source {
+        "database" => "From tag / saved",
+        "lrc_file" => "From .lrc file",
+        "lrclib" => "From LRCLIB",
+        "lrcred" => "From lrc.red",
+        other => other,
+    }
+}
+
+pub fn provider_label(provider: &str) -> &str {
+    match provider {
+        "lrclib" => "LRCLIB",
+        "lrcred" => "lrc.red",
+        other => other,
+    }
+}
+
+/// What a source is, for the settings.
+pub fn source_about(id: &str) -> &'static str {
+    match id {
+        "lrclib" => "Open community database (lrclib.net), no account or key. Synced and plain lyrics.",
+        _ => "Apple Music catalogue (lrc.red), matched by title and length. Synced lyrics, shown with a link back to lrc.red.",
+    }
+}
+
+/// lrc.red's lyrics are credited with a link back to its site.
+pub const LRCRED_URL: &str = "https://lrc.red";
+
 #[derive(Debug, Clone, Serialize)]
 pub struct LyricsCandidate {
     pub provider: String,
@@ -855,6 +916,21 @@ pub fn save_lyrics(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_line_being_sung() {
+        let at = |ms| line_at([1_000, 5_000, 5_000, 9_000].into_iter(), ms);
+        assert_eq!((at(0), at(1_000), at(5_100), at(60_000)), (None, Some(0), Some(2), Some(3)));
+    }
+
+    #[test]
+    fn lyrics_to_edit() {
+        let lines = vec![LyricsLine { time_ms: 61_250, text: "Rain".into() }];
+        let l = |source: &str, synced| LyricsResult { source: source.into(), synced, lines: lines.clone() };
+        assert_eq!(l("database", true).as_text(), "[01:01.25]Rain");
+        assert_eq!(l("database", false).as_text(), "Rain");
+        assert_eq!(l("not_found", false).as_text(), "");
+    }
 
     #[test]
     fn parse_timestamp_hundredths() {

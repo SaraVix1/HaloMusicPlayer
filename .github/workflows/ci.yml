@@ -138,6 +138,10 @@ jobs:
         with:
           ref: ${{ inputs.ref }}
 
+      # Kotlin only draws: what people read comes from Rust (crates/halo-ffi/src/words.rs).
+      - name: No texts in the Kotlin files
+        run: python3 scripts/check-kotlin-texts.py
+
       - uses: ./.github/actions/android-setup
 
       - name: Build the APK

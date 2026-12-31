@@ -1,3 +1,4 @@
+pub mod edges;
 pub mod eq;
 pub mod local_input;
 pub mod media_controls;
@@ -7,6 +8,7 @@ pub mod resampler;
 pub mod spectrum;
 pub mod stretch;
 
+use edges::{Leave, SoftEdges};
 use eq::EqSource;
 use halo_core::audio_event::AudioEvent;
 use halo_core::media_input::MediaInput;
@@ -26,6 +28,10 @@ use std::time::{Duration, Instant};
 /// Must be larger than the maximum crossfade window (12 000 ms) plus the
 /// 250 ms CROSSFADE_TRIGGER_BUFFER so the app layer always has time to act.
 const NEAR_END_THRESHOLD_MS: u64 = 15_000;
+
+/// A seek starts decoding this much earlier and throws it away: an MP3 frame
+/// builds on the ones before it, so the first ones after a jump are noise.
+const RUN_UP_MS: u64 = 200;
 
 /// Phones: how long an output stays open with nothing playing (an open one
 /// keeps the audio hardware awake). The next play opens it again.
@@ -101,7 +107,9 @@ struct CrossfadeState {
 
 struct Worker {
     sink: Sink,
-    fading_out_sink: Option<Sink>,
+    /// Ends the sink's sound softly.
+    leave: Leave,
+    fading_out_sink: Option<(Sink, Leave)>,
     crossfade: Option<CrossfadeState>,
     track_id: Option<i64>,
     /// Path of the currently-loaded track, kept so the worker can re-open and
@@ -175,7 +183,7 @@ impl Worker {
             (elapsed.as_secs_f32() / cf.duration.as_secs_f32()).clamp(0.0, 1.0)
         };
         self.sink.set_volume(self.volume * progress);
-        if let Some(out) = &self.fading_out_sink {
+        if let Some((out, _)) = &self.fading_out_sink {
             out.set_volume(self.volume * (1.0 - progress));
         }
         if progress >= 1.0 {
@@ -289,6 +297,7 @@ impl PlayerHandle {
 
                 let mut worker = Worker {
                     sink,
+                    leave: Leave::default(),
                     fading_out_sink: None,
                     crossfade: None,
                     track_id: None,
@@ -331,7 +340,7 @@ impl PlayerHandle {
                         match cmd {
                             Command::Load { track_id, path, reply } => {
                                 let result = LocalFsInput::open(&path)
-                                    .and_then(|i| load_into_worker(&mut worker, &handle, track_id, i, 0));
+                                    .and_then(|i| load_into_worker(&mut worker, &handle, track_id, i, 0, false));
                                 if result.is_ok() {
                                     worker.current_path = Some(path);
                                 }
@@ -356,21 +365,21 @@ impl PlayerHandle {
                             }
                             Command::Pause => {
                                 worker.sink.pause();
-                                if let Some(out) = &worker.fading_out_sink {
+                                if let Some((out, _)) = &worker.fading_out_sink {
                                     out.pause();
                                 }
                             }
                             Command::Resume => {
                                 if worker.track_id.is_some() && stream.is_some() {
                                     worker.sink.play();
-                                    if let Some(out) = &worker.fading_out_sink {
+                                    if let Some((out, _)) = &worker.fading_out_sink {
                                         out.play();
                                     }
                                 }
                             }
                             Command::Stop => {
                                 worker.sink.stop();
-                                if let Some(out) = worker.fading_out_sink.take() {
+                                if let Some((out, _)) = worker.fading_out_sink.take() {
                                     out.stop();
                                 }
                                 worker.crossfade = None;
@@ -384,54 +393,21 @@ impl PlayerHandle {
                                     worker.seek_base_ms = position_ms;
                                     worker.position_counter = Arc::new(AtomicU64::new(0));
                                     Ok(())
-                                } else if let (true, Some(tid), Some(path)) =
-                                    (phone, worker.track_id, worker.current_path.clone())
+                                } else if let (Some(tid), Some(path)) =
+                                    (worker.track_id, worker.current_path.clone())
                                 {
-                                    // `Sink::try_seek` waits for the stream to take the next
-                                    // sample: for ever, if Android has just cut it off.
-                                    let was_paused = worker.sink.is_paused();
+                                    // Always the file anew, never `Sink::try_seek`: that cuts the
+                                    // sound mid-wave, decodes on the output's thread, and waits
+                                    // for ever if Android has just cut the output off (HAZARDS).
+                                    let near_end_sent = worker.near_end_sent;
                                     let result = load_at(&mut worker, &handle, tid, &path, position_ms);
-                                    if was_paused {
-                                        worker.sink.pause();
+                                    if let (Ok(()), Some(d)) = (&result, worker.duration_ms) {
+                                        worker.near_end_sent =
+                                            near_end_sent && d.saturating_sub(position_ms) <= NEAR_END_THRESHOLD_MS;
                                     }
                                     result.map_err(|e| format!("seek: {e}"))
                                 } else {
-                                    let was_paused = worker.sink.is_paused();
-                                    if worker.sink.try_seek(Duration::from_millis(position_ms)).is_ok() {
-                                        // Fast path: native seek (seekable formats or FLAC with SEEKTABLE).
-                                        // PositionSource::try_seek already reset the counter to 0.
-                                        worker.seek_base_ms = position_ms;
-                                        if let Some(d) = worker.duration_ms {
-                                            if d.saturating_sub(position_ms) > NEAR_END_THRESHOLD_MS {
-                                                worker.near_end_sent = false;
-                                            }
-                                        }
-                                        Ok(())
-                                    } else if let (Some(tid), Some(path)) =
-                                        (worker.track_id, worker.current_path.clone())
-                                    {
-                                        // Slow path: reload the decoder and use skip_duration to
-                                        // discard samples up to position_ms before PositionSource.
-                                        // Needed for FLAC files without a SEEKTABLE block.
-                                        // seek_base_ms = position_ms is set inside load_into_worker;
-                                        // the counter starts at 0 after the skip, so position tracking
-                                        // is correct. The audio thread stalls briefly on the first
-                                        // callback while discarding frames (typically < 0.5 s).
-                                        match LocalFsInput::open(&path)
-                                            .and_then(|i| load_into_worker(&mut worker, &handle, tid, i, position_ms))
-                                        {
-                                            Ok(_) => {
-                                                worker.current_path = Some(path);
-                                                if was_paused {
-                                                    worker.sink.pause();
-                                                }
-                                                Ok(())
-                                            }
-                                            Err(e) => Err(format!("seek: {e}")),
-                                        }
-                                    } else {
-                                        Err("seek: no current track".to_string())
-                                    }
+                                    Err("seek: no current track".to_string())
                                 };
                                 let _ = reply.send(result);
                             }
@@ -629,9 +605,8 @@ fn decode_resampled(
 ) -> Result<(SpectrumTap<eq::StereoExpander>, Option<u64>), String> {
     let duration_ms = decoder.total_duration().map(|d| d.as_millis() as u64);
     // Apply the skip BEFORE PositionSource so the counter only counts post-seek samples.
-    // skip_duration tries try_seek first (fast path); for unseekable sources like FLAC
-    // without a SEEKTABLE it falls back to decoding and discarding (brief stall on the
-    // first audio callback, but the position is exact and tracking is correct).
+    // skip_duration decodes and throws away right here, on the worker's thread: slow for
+    // a long skip, but what is playing goes on meanwhile.
     let converted: Box<dyn Source<Item = f32> + Send> = if skip_ms > 0 {
         Box::new(decoder.convert_samples::<f32>().skip_duration(Duration::from_millis(skip_ms)))
     } else {
@@ -658,7 +633,6 @@ fn rebuild_output(
     let track_id = worker.track_id;
     let path = worker.current_path.clone();
     let pos = worker.current_position_ms();
-    let was_paused = worker.sink.is_paused();
     let volume = worker.volume;
 
     // Open the new system-default device first; bail without disrupting
@@ -669,7 +643,7 @@ fn rebuild_output(
 
     // Tear down sinks bound to the old stream, which is about to be dropped.
     worker.sink.stop();
-    if let Some(out) = worker.fading_out_sink.take() {
+    if let Some((out, _)) = worker.fading_out_sink.take() {
         out.stop();
     }
     worker.crossfade = None;
@@ -682,9 +656,6 @@ fn rebuild_output(
         (Some(tid), Some(path)) => {
             if let Ok(mut buf) = worker.spectrum_buf.lock() { buf.clear(); }
             load_at(worker, handle, tid, &path, pos)?;
-            if was_paused {
-                worker.sink.pause();
-            }
         }
         _ => {
             // Idle: give the worker a fresh paused sink on the new device.
@@ -697,8 +668,8 @@ fn rebuild_output(
     Ok(())
 }
 
-/// Load a file and start it at `position_ms`. The seek happens before the
-/// output sees the file, so it never waits for the output.
+/// Load a file and start it at `position_ms`, still paused if it was. The seek
+/// happens before the output sees the file, so it never waits for the output.
 fn load_at(
     worker: &mut Worker,
     handle: &rodio::OutputStreamHandle,
@@ -706,13 +677,15 @@ fn load_at(
     path: &Path,
     position_ms: u64,
 ) -> Result<(), String> {
+    let was_paused = worker.sink.is_paused();
     let mut decoder = open_decoder(LocalFsInput::open(path)?)?;
-    if position_ms > 0 && decoder.try_seek(Duration::from_millis(position_ms)).is_ok() {
-        load_decoder(worker, handle, track_id, decoder, position_ms, 0)?;
+    let run_up = position_ms.min(RUN_UP_MS);
+    if position_ms > 0 && decoder.try_seek(Duration::from_millis(position_ms - run_up)).is_ok() {
+        load_decoder(worker, handle, track_id, decoder, position_ms, run_up, was_paused)?;
     } else {
         // Not seekable (e.g. FLAC without a SEEKTABLE): from a fresh decoder, as
         // the failed seek may have moved this one.
-        load_into_worker(worker, handle, track_id, LocalFsInput::open(path)?, position_ms)?;
+        load_into_worker(worker, handle, track_id, LocalFsInput::open(path)?, position_ms, was_paused)?;
     }
     worker.current_path = Some(path.to_path_buf());
     Ok(())
@@ -724,8 +697,19 @@ fn load_into_worker(
     track_id: i64,
     input: Box<dyn MediaInput>,
     skip_ms: u64,
+    paused: bool,
 ) -> Result<(), String> {
-    load_decoder(worker, handle, track_id, open_decoder(input)?, skip_ms, skip_ms)
+    load_decoder(worker, handle, track_id, open_decoder(input)?, skip_ms, skip_ms, paused)
+}
+
+/// Fades a sound out beside what comes next; after that it is gone.
+fn let_go(sink: Sink, leave: Leave) {
+    if sink.is_paused() {
+        sink.stop();
+    } else {
+        leave.now();
+        sink.detach();
+    }
 }
 
 /// `start_ms`: where in the file it starts; `skip_ms`: how much of that is
@@ -737,22 +721,27 @@ fn load_decoder(
     decoder: Box<dyn Source<Item = i16> + Send>,
     start_ms: u64,
     skip_ms: u64,
+    paused: bool,
 ) -> Result<(), String> {
     let counter = Arc::new(AtomicU64::new(0));
     let eq = Arc::clone(&worker.eq_state);
+    let leave = Leave::default();
     let (source, duration_ms) = decode_resampled(decoder, worker.output_sample_rate, counter.clone(), eq, Arc::clone(&worker.spectrum_buf), skip_ms, Arc::clone(&worker.speed))?;
+    let source = SoftEdges::new(source, leave.clone(), start_ms > 0);
     let channels = source.channels();
 
     let new_sink = Sink::try_new(handle).map_err(|e| e.to_string())?;
     new_sink.set_volume(worker.volume);
+    if paused {
+        new_sink.pause();
+    }
     new_sink.append(source);
 
-    worker.sink.stop();
-    if let Some(out) = worker.fading_out_sink.take() {
-        out.stop();
+    if let Some((out, leave)) = worker.fading_out_sink.take() {
+        let_go(out, leave);
     }
     worker.crossfade = None;
-    worker.sink = new_sink;
+    let_go(std::mem::replace(&mut worker.sink, new_sink), std::mem::replace(&mut worker.leave, leave));
     worker.track_id = Some(track_id);
     worker.duration_ms = duration_ms;
     worker.seek_base_ms = start_ms;
@@ -770,12 +759,14 @@ fn start_crossfade(
     fade_ms: u64,
 ) -> Result<(), String> {
     if fade_ms == 0 || worker.track_id.is_none() {
-        return load_into_worker(worker, handle, track_id, input, 0);
+        return load_into_worker(worker, handle, track_id, input, 0, false);
     }
 
     let counter = Arc::new(AtomicU64::new(0));
     let eq = Arc::clone(&worker.eq_state);
+    let leave = Leave::default();
     let (source, duration_ms) = decode_resampled(open_decoder(input)?, worker.output_sample_rate, counter.clone(), eq, Arc::clone(&worker.spectrum_buf), 0, Arc::clone(&worker.speed))?;
+    let source = SoftEdges::new(source, leave.clone(), false);
     let channels = source.channels();
 
     let new_sink = Sink::try_new(handle).map_err(|e| e.to_string())?;
@@ -786,12 +777,13 @@ fn start_crossfade(
     }
 
     // Never keep more than two sinks at once.
-    if let Some(prev_out) = worker.fading_out_sink.take() {
-        prev_out.stop();
+    if let Some((out, leave)) = worker.fading_out_sink.take() {
+        let_go(out, leave);
     }
 
     let old_sink = std::mem::replace(&mut worker.sink, new_sink);
-    worker.fading_out_sink = Some(old_sink);
+    let old_leave = std::mem::replace(&mut worker.leave, leave);
+    worker.fading_out_sink = Some((old_sink, old_leave));
 
     worker.crossfade = Some(CrossfadeState {
         started_at: Instant::now(),
@@ -804,4 +796,27 @@ fn start_crossfade(
     worker.position_counter = counter;
     worker.near_end_sent = false;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Plays HALO_CLICK_FILE and seeks about in it, for recording what comes out
+    /// (HAZARDS, "Clicks when seeking"). HALO_CLICK_PHONE=1: the way a phone does it.
+    #[test]
+    #[ignore = "needs an output that records"]
+    fn seek_about() {
+        let file = PathBuf::from(std::env::var("HALO_CLICK_FILE").unwrap());
+        if std::env::var("HALO_CLICK_PHONE").is_ok() {
+            output::set_route(output::Route { name: "test".into(), sample_rate: 48_000 });
+        }
+        let player = PlayerHandle::new(Some(1.0), Arc::new(eq::EqState::new())).unwrap();
+        player.load_and_play(1, file).unwrap();
+        for ms in [20_003, 5_001, 40_002, 10_004, 30_001, 50_003] {
+            std::thread::sleep(Duration::from_millis(700));
+            player.seek(ms).unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(900));
+    }
 }

@@ -78,18 +78,6 @@ fn lm(m: Msg) -> Message {
     Message::Lyrics(m)
 }
 
-fn source_label(s: &str) -> &str {
-    match s {
-        "database" => "From tag / saved",
-        "lrc_file" => "From .lrc file",
-        "lrclib" => "From LRCLIB",
-        "lrcred" => "From lrc.red",
-        other => other,
-    }
-}
-
-const LRCRED_URL: &str = "https://lrc.red";
-
 /// A small "lrc.red" link (credit wherever its lyrics show).
 pub fn lrcred_link<'a>() -> Element<'a, Message> {
     button(text("lrc.red").size(theme::SMALL))
@@ -104,22 +92,8 @@ pub fn is_from_lrcred(app: &Halo) -> bool {
     has_lyrics(&app.lyrics.lyrics) && app.lyrics.lyrics.as_ref().is_some_and(|l| l.source == "lrcred")
 }
 
-fn provider_label(s: &str) -> &str {
-    match s {
-        "lrclib" => "LRCLIB",
-        "lrcred" => "lrc.red",
-        other => other,
-    }
-}
-
-fn lrc_time(ms: u64) -> String {
-    let secs = ms / 1000;
-    format!("{:02}:{:02}.{:02}", secs / 60, secs % 60, (ms % 1000) / 10)
-}
-
 fn has_lyrics(l: &Option<LyricsResult>) -> bool {
-    l.as_ref()
-        .is_some_and(|l| l.source != "none" && l.source != "not_found" && !l.lines.is_empty())
+    l.as_ref().is_some_and(LyricsResult::found)
 }
 
 fn reset_search(st: &mut State) {
@@ -286,7 +260,7 @@ pub fn on_position(app: &mut Halo) -> Task<Message> {
         return Task::none();
     };
     let pos = app.player.player.position_ms;
-    let idx = l.lines.iter().rposition(|ln| ln.time_ms <= pos);
+    let idx = lyrics::line_at(l.lines.iter().map(|ln| ln.time_ms), pos);
     if idx == st.active {
         return Task::none();
     }
@@ -334,7 +308,7 @@ pub fn update(app: &mut Halo, m: Msg) -> Task<Message> {
             });
             // Fetch online only when never searched ("" sentinel = searched),
             // and only once the lyrics are shown.
-            st.needs_online = res.source == "none";
+            st.needs_online = res.never_searched();
             st.lyrics = Some(res);
             on_shown(app)
         }
@@ -426,24 +400,7 @@ pub fn update(app: &mut Halo, m: Msg) -> Task<Message> {
             )
         }
         Msg::StartEdit => {
-            let raw = st
-                .lyrics
-                .as_ref()
-                .filter(|_| has_lyrics(&st.lyrics))
-                .map(|l| {
-                    l.lines
-                        .iter()
-                        .map(|ln| {
-                            if l.synced {
-                                format!("[{}]{}", lrc_time(ln.time_ms), ln.text)
-                            } else {
-                                ln.text.clone()
-                            }
-                        })
-                        .collect::<Vec<_>>()
-                        .join("\n")
-                })
-                .unwrap_or_default();
+            let raw = st.lyrics.as_ref().map(LyricsResult::as_text).unwrap_or_default();
             st.draft = text_editor::Content::with_text(&raw);
             st.editing = true;
             Task::none()
@@ -479,7 +436,7 @@ pub fn update(app: &mut Halo, m: Msg) -> Task<Message> {
         }
         Msg::Seek(ms) => app.update(Message::Player(PlayerCmd::Seek(ms))),
         Msg::OpenLrcRed => Task::perform(
-            async { tokio::task::spawn_blocking(|| crate::open_url(LRCRED_URL)).await },
+            async { tokio::task::spawn_blocking(|| crate::open_url(lyrics::LRCRED_URL)).await },
             |_| Message::Noop,
         ),
         Msg::Scrolled(vp, content) => {
@@ -540,7 +497,7 @@ pub fn view(app: &Halo) -> Element<'_, Message> {
             .align_y(Alignment::Center)
             .into()
         } else {
-            line(format!("{} · {}", what, source_label(&l.source))).size(theme::SMALL).color(k.muted_fg).into()
+            line(format!("{} · {}", what, lyrics::source_label(&l.source))).size(theme::SMALL).color(k.muted_fg).into()
         }
     } else {
         Space::new().into()
@@ -771,7 +728,7 @@ fn search_view(app: &Halo) -> Element<'_, Message> {
         )]
         .spacing(12);
         for (i, c) in st.candidates.iter().enumerate() {
-            let mut tags = row![badge(provider_label(&c.provider).to_string())]
+            let mut tags = row![badge(lyrics::provider_label(&c.provider).to_string())]
                 .spacing(8)
                 .align_y(Alignment::Center);
             if c.synced {

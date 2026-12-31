@@ -1,5 +1,6 @@
 package com.saravix.halo.ui
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -10,9 +11,9 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
@@ -28,6 +29,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -43,26 +45,26 @@ fun AppearancePage(go: Go, room: PaddingValues) {
     val app = app
     val look = look
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(room)) {
-        BackBar("Appearance", go::back)
+        BackBar(say.appearance, go::back)
         Gap(8.dp)
         Together({
-            SwitchRow(Ic.Wand, "Choose the look automatically", "Fits your phone’s own style", look.pick == Pick.AUTOMATIC) { on ->
+            SwitchRow(Ic.Wand, say.automaticLook, say.automaticLookAbout, look.pick == Pick.AUTOMATIC) { on ->
                 app.send(Action.PickLook(if (on) Pick.AUTOMATIC else if (look.material) Pick.MATERIAL else Pick.MODERN))
             }
         })
         Row(Modifier.padding(16.dp, 18.dp, 16.dp, 0.dp), Arrangement.spacedBy(14.dp)) {
-            Sample("Material 3", look.material, Modifier.weight(1f), { app.send(Action.PickLook(Pick.MATERIAL)) }) { MaterialSample() }
-            Sample("Modern", !look.material, Modifier.weight(1f), { app.send(Action.PickLook(Pick.MODERN)) }) { ModernSample() }
+            Sample(say.material, look.material, Modifier.weight(1f), { app.send(Action.PickLook(Pick.MATERIAL)) }) { MaterialSample() }
+            Sample(say.modern, !look.material, Modifier.weight(1f), { app.send(Action.PickLook(Pick.MODERN)) }) { ModernSample() }
         }
         Words(look.why, 14.sp, color = paint.quiet, lines = 4, modifier = Modifier.padding(20.dp, 12.dp, 20.dp, 18.dp))
         Modes(look.mode) { app.send(Action.PickMode(it)) }
         Gap(16.dp)
         val cover: @Composable () -> Unit = {
-            SwitchRow(Ic.Palette, "Colours from the cover", "Follows the song that plays", look.coverColors) { app.send(Action.Turn(Switch.COVER_COLORS, it)) }
+            SwitchRow(Ic.Palette, say.coverColors, say.coverColorsAbout, look.coverColors) { app.send(Action.Turn(Switch.COVER_COLORS, it)) }
         }
         val second: @Composable () -> Unit = {
-            if (look.material) SwitchRow(Ic.Image, "Colours from the wallpaper", "When the cover has none", look.wallpaperColors) { app.send(Action.Turn(Switch.WALLPAPER_COLORS, it)) }
-            else SwitchRow(Ic.Moon, "Pure black", "Saves power on OLED screens", look.pureBlack) { app.send(Action.Turn(Switch.PURE_BLACK, it)) }
+            if (look.material) SwitchRow(Ic.Image, say.wallpaperColors, say.wallpaperColorsAbout, look.wallpaperColors) { app.send(Action.Turn(Switch.WALLPAPER_COLORS, it)) }
+            else SwitchRow(Ic.Moon, say.pureBlack, say.pureBlackAbout, look.pureBlack) { app.send(Action.Turn(Switch.PURE_BLACK, it)) }
         }
         if (look.material || look.dark) Together(cover, second) else Together(cover)
         Gap(16.dp)
@@ -72,7 +74,7 @@ fun AppearancePage(go: Go, room: PaddingValues) {
 @Composable
 private fun Modes(mode: Mode, onPick: (Mode) -> Unit) {
     val material = look.material
-    val all = listOf(Mode.SYSTEM to "System", Mode.LIGHT to "Light", Mode.DARK to "Dark")
+    val all = pick.modes
     val outer = if (material) Modifier else Modifier.clip(RoundedCornerShape(16.dp)).background(paint.card).padding(4.dp)
     Row(Modifier.padding(horizontal = 16.dp).fillMaxWidth().then(outer), Arrangement.spacedBy(if (material) 2.dp else 4.dp)) {
         all.forEachIndexed { i, (m, name) ->
@@ -81,7 +83,7 @@ private fun Modes(mode: Mode, onPick: (Mode) -> Unit) {
                 !material -> RoundedCornerShape(12.dp)
                 on -> CircleShape
                 i == 0 -> RoundedCornerShape(24.dp, 8.dp, 8.dp, 24.dp)
-                i == 2 -> RoundedCornerShape(8.dp, 24.dp, 24.dp, 8.dp)
+                i == all.lastIndex -> RoundedCornerShape(8.dp, 24.dp, 24.dp, 8.dp)
                 else -> RoundedCornerShape(8.dp)
             }
             val back = if (material) if (on) paint.main else paint.card else if (on) paint.high else Color.Transparent
@@ -164,8 +166,8 @@ fun Welcome(onAllow: () -> Unit) {
                 }
             }
         }
-        Words("Find the music on this phone", 32.sp, FontWeight.SemiBold, lines = 3, modifier = Modifier.semantics { heading() })
-        Words("Halo needs Android’s permission to see your songs. They stay on your phone.", 16.sp, color = paint.quiet, lines = 5, modifier = Modifier.padding(top = 12.dp, bottom = 24.dp))
-        Pill("Allow and find my music", Ic.Note, Modifier.fillMaxWidth(), strong = true, height = 56.dp, onClick = onAllow)
+        Words(say.welcome, 32.sp, FontWeight.SemiBold, lines = 3, modifier = Modifier.semantics { heading() })
+        Words(say.welcomeAbout, 16.sp, color = paint.quiet, lines = 5, modifier = Modifier.padding(top = 12.dp, bottom = 24.dp))
+        Pill(say.allow, Ic.Note, Modifier.fillMaxWidth(), strong = true, height = 56.dp, onClick = onAllow)
     }
 }
