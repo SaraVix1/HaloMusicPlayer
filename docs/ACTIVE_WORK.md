@@ -10,7 +10,7 @@ The one place for what's planned, in flight and next. Keep entries short; when a
 
 ### 15. Auto update (built 31 Dec, branch `feat/auto-update`, not merged yet)
 - Halo looks once a day for a newer regular release and offers it (button above Settings, dialog with the notes, Settings → General → Updates); installs the setup .exe, .msi, AppImage, .deb and .rpm, opens the download page elsewhere. Same design as Halo Tagsmith's.
-- Left to test by hand: .deb (password window), .rpm, setup .exe and .msi. The first real update is 0.1.10 → 0.1.11.
+- Tested: AppImage, .deb (0.1.9 test build → 0.1.10). Left to test by hand: .rpm, setup .exe and .msi. The first real update is 0.1.10 → 0.1.11.
 
 ### 16. Audiobook rework (next, not started)
 - Separate players for music and audiobooks in the now-playing bar; two resume cards on Home (music, audiobook) with controls; switching keeps both places and the music queue (today playing a book replaces the queue).
