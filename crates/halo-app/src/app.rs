@@ -10,7 +10,7 @@ use iced::keyboard::{self, key, Key, Modifiers};
 use iced::widget::{column, container, mouse_area, row, stack};
 use iced::{event, mouse, window, Element, Length, Point, Size, Subscription, Task, Theme};
 
-use crate::components::{context_menu, drop, fullscreen, lyrics, mini, now_playing, palette, sidebar, tag_editor, title_bar, side_panel};
+use crate::components::{context_menu, drop, fullscreen, lyrics, mini, now_playing, palette, sidebar, tag_editor, title_bar, side_panel, updater};
 use crate::pages;
 use crate::route::{History, Route};
 use crate::theme;
@@ -99,6 +99,7 @@ pub enum Message {
     Lyrics(lyrics::Msg),
     Palette(palette::Msg),
     TagEditor(tag_editor::Msg),
+    Updater(updater::Msg),
     Page(pages::Msg),
 }
 
@@ -149,6 +150,8 @@ pub struct Halo {
     pub drop: drop::State,
     pub palette: palette::State,
     pub tag_editor: tag_editor::State,
+    /// A newer version of Halo (sidebar button, dialog, Settings → General).
+    pub updater: updater::State,
     /// Composer photos by folded name (`None`: none found / removed).
     pub composer_images: std::collections::HashMap<String, Option<String>>,
     pub pages: pages::Pages,
@@ -238,6 +241,7 @@ impl Halo {
             drop: drop::State::default(),
             palette: palette::State::default(),
             tag_editor: tag_editor::State::default(),
+            updater: updater::State::default(),
             composer_images: Default::default(),
             pages: pages::Pages {
                 library: pages::library::LibraryState::new(&backend),
@@ -259,6 +263,11 @@ impl Halo {
                 open.map(Message::WindowOpened),
                 iced::system::theme().map(Message::SystemTheme),
                 bg(&backend, |b| commands::composer_images::all(b.db()).unwrap_or_default(), Message::ComposerImages),
+                // What the last update downloaded.
+                fire(&backend, |b| {
+                    commands::updater::tidy(&b);
+                    Ok(())
+                }),
                 // The cover optimiser starts itself five minutes later, slowly.
                 fire(&backend, |b| {
                     commands::cover_optimizer::start(&b);
@@ -518,6 +527,7 @@ impl Halo {
             Message::Lyrics(m) => lyrics::update(self, m),
             Message::Palette(m) => palette::update(self, m),
             Message::TagEditor(m) => tag_editor::update(self, m),
+            Message::Updater(m) => updater::update(self, m),
             Message::Page(m) => pages::update(self, m),
         }
     }
@@ -868,6 +878,7 @@ impl Halo {
             Subscription::run_with(BackendStream(self.backend.clone()), backend_events)
                 .map(Message::Backend),
             window::close_requests().map(Message::CloseRequested),
+            updater::subscription(self),
             Subscription::run(crate::thumbs::events).map(|()| Message::ThumbsReady),
             window::events().map(|(id, e)| Message::WindowEvent(id, e)),
             iced::system::theme_changes().map(Message::SystemTheme),

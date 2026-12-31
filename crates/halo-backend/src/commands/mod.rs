@@ -17,4 +17,5 @@ pub mod search;
 pub mod sleep_timer;
 pub mod stats;
 pub mod ui;
+pub mod updater;
 pub mod mini;

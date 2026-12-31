@@ -376,7 +376,9 @@ pub fn on_rating_changed(app: &mut Halo, track_id: i64, rating: i64) -> Task<Mes
 
 /// A dialog (add to playlist, confirm, metadata editor) is open.
 pub fn has_dialog(app: &Halo) -> bool {
-    app.pages.dialog.is_some() || composer_image::is_open(app) || crate::components::tag_editor::has_dialog(app)
+    app.pages.dialog.is_some() || composer_image::is_open(app)
+        || crate::components::tag_editor::has_dialog(app)
+        || app.updater.open
 }
 
 pub fn on_escape(app: &mut Halo) -> Task<Message> {
@@ -388,6 +390,9 @@ pub fn on_escape(app: &mut Halo) -> Task<Message> {
     }
     if crate::components::tag_editor::on_escape(app) {
         return Task::none();
+    }
+    if app.updater.open {
+        return app.update(Message::Updater(crate::components::updater::Msg::Close));
     }
     if app.pages.library.menu.take().is_some() {
         return Task::none();
@@ -431,7 +436,9 @@ pub fn overlay(app: &Halo) -> Option<Element<'_, Message>> {
     if let Some(st) = app.pages.composer_image.as_ref() {
         return Some(composer_image::view(app, st));
     }
-    crate::components::tag_editor::view::overlay(app).or_else(|| dialogs::view(app))
+    crate::components::tag_editor::view::overlay(app)
+        .or_else(|| dialogs::view(app))
+        .or_else(|| crate::components::updater::view(app))
 }
 
 pub fn view(app: &Halo) -> Element<'_, Message> {

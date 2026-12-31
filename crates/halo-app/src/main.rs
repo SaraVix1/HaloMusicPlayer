@@ -94,6 +94,7 @@ pub fn open_url(url: &str) -> std::io::Result<()> {
 }
 
 fn main() -> iced::Result {
+    halo_backend::commands::updater::remember_start(); // before the environment changes
     halo_backend::mem::limit_arenas(); // before any thread starts
     halo_backend::profile::start();
     #[cfg(target_os = "linux")]
@@ -158,5 +159,8 @@ fn main() -> iced::Result {
         daemon = daemon.font(*font);
     }
     halo_backend::profile::mark("iced daemon starting (fonts loaded)");
-    daemon.run()
+    let result = daemon.run();
+    // After an update: the new Halo waits until this one is gone.
+    halo_backend::commands::updater::restart_if_asked();
+    result
 }

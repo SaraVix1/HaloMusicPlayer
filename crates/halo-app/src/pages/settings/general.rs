@@ -1,4 +1,4 @@
-//! Settings → General: close-button behaviour and resume-on-launch.
+//! Settings → General: close-button behaviour, resume-on-launch, updates.
 
 use halo_backend::commands::ui;
 use iced::widget::{column, container, pick_list, row, text};
@@ -107,6 +107,7 @@ pub fn view(app: &Halo) -> Element<'_, Message> {
             "Continue playback from where you left off when Halo starts.",
             crate::ui::toggle(st.resume_on_launch, gm(Msg::ResumeOnLaunch(!st.resume_on_launch))),
         ),
+        crate::components::updater::settings(app),
         shortcuts(),
     ]
     .into()
