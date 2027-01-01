@@ -119,6 +119,10 @@ import uniffi.halo_ffi.Handed
 import uniffi.halo_ffi.MainPage
 import uniffi.halo_ffi.TagTarget
 import uniffi.halo_ffi.UpdateAction
+import uniffi.halo_ffi.openedForPlaying
+
+/** The notification's tap: open what plays. */
+const val PLAYING = "com.saravix.halo.playing"
 
 /** Halo: the music. */
 class MainActivity : HaloActivity(books = false)
@@ -162,6 +166,10 @@ abstract class HaloActivity(private val books: Boolean) : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        if (savedInstanceState == null && meansTheOther(intent)) {
+            passOn = ::finishAndRemoveTask
+            return
+        }
         lifecycleScope.launch { repeatOnLifecycle(Lifecycle.State.RESUMED) { for (paths in (application as App).asks) askToWrite(paths) } }
         if (!books) lifecycleScope.launch { repeatOnLifecycle(Lifecycle.State.RESUMED) { for (ask in (application as App).confirms) startActivity(ask) } }
         // Turned off in Halo: its card goes too.
@@ -172,7 +180,23 @@ abstract class HaloActivity(private val books: Boolean) : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        take(intent)
+        // (Halo wasn't on the screen: Back shouldn't lead to it.)
+        val waited = !seen
+        if (meansTheOther(intent)) passOn = { if (waited) moveTaskToBack(true) } else take(intent)
+    }
+
+    /** Open the other app, then do this. Only once this one is on the screen: Android blocks it before. */
+    private var passOn: (() -> Unit)? = null
+    private var seen = false
+
+    /** Android means what plays, but that is the other one of the two apps. */
+    private fun meansTheOther(intent: Intent): Boolean {
+        if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return false
+        // (Home screens say where the icon is.)
+        val icon = !books && intent.hasCategory(Intent.CATEGORY_LAUNCHER) && intent.sourceBounds == null
+        if (intent.action != PLAYING && !(icon && openedForPlaying(referrer?.host))) return false
+        val playing = (application as App).controls.value ?: return false
+        return (playing.book != null) != books
     }
 
     /** "Open with" and "Share". */
@@ -194,8 +218,19 @@ abstract class HaloActivity(private val books: Boolean) : ComponentActivity() {
         startService(Intent(this, PlaybackService::class.java))
     }
 
+    override fun onStop() {
+        super.onStop()
+        seen = false
+    }
+
     override fun onResume() {
         super.onResume()
+        seen = true
+        passOn?.let { then ->
+            passOn = null
+            startActivity(Intent(this, if (books) MainActivity::class.java else BooksActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            then()
+        }
         allowed = checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
     }
 

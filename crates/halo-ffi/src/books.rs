@@ -580,6 +580,19 @@ fn changed(app: &Backend, listener: &Arc<dyn Listener>) -> Result<(), String> {
     Ok(())
 }
 
+/// The app's icon was opened by `package`. Was that the phone itself, for what
+/// plays? OnePlus' and Oppo's island opens the first icon, whatever the
+/// notification says (HAZARDS). `None`: Android doesn't say who.
+#[uniffi::export]
+pub fn opened_for_playing(package: Option<String>) -> bool {
+    let Some(p) = package else { return true };
+    // These open what the user picked.
+    if ["launcher", "sidebar", "search"].iter().any(|w| p.contains(w)) {
+        return false;
+    }
+    p == "android" || p.contains(".systemui") || ["com.oplus.", "com.coloros.", "com.oneplus."].iter().any(|w| p.starts_with(w))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -625,5 +638,17 @@ mod tests {
         let c = BookTime::Rewind.choice(5);
         assert_eq!((c.options[0].as_str(), c.options[c.chosen as usize].as_str()), ("Off", "5 seconds"));
         assert_eq!(BookTime::Back.choice(20).chosen, 3, "the nearest");
+    }
+
+    #[test]
+    fn who_opens_what_plays() {
+        let by = |p: &str| opened_for_playing(Some(p.into()));
+        for p in ["com.android.systemui", "com.oplus.systemui.plugins", "com.oplus.cloud", "android"] {
+            assert!(by(p), "{p}");
+        }
+        assert!(opened_for_playing(None));
+        for p in ["com.android.launcher", "net.oneplus.launcher", "com.oplus.launcher", "com.coloros.smartsidebar", "com.google.android.googlequicksearchbox", "com.android.vending"] {
+            assert!(!by(p), "{p}");
+        }
     }
 }
