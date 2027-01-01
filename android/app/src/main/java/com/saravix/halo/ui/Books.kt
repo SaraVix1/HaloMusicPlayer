@@ -73,6 +73,8 @@ import uniffi.halo_ffi.BookTime
 import uniffi.halo_ffi.BookView
 import uniffi.halo_ffi.TagTarget
 import uniffi.halo_ffi.ChapterRow
+import uniffi.halo_ffi.Folder
+import uniffi.halo_ffi.Halo
 import uniffi.halo_ffi.JumpView
 import uniffi.halo_ffi.clock
 import uniffi.halo_ffi.clockOf
@@ -489,19 +491,18 @@ private fun BookSettingsPage(room: PaddingValues, onBack: () -> Unit, onAppearan
             { SettingRow(Ic.Sound, say.sound, say.soundAbout, onSound, more) },
         )
     }
-    if (adding) FolderSheet { adding = false }
+    if (adding) FolderSheet({ it.otherBookFolders() }, { adding = false }) { app.send(BookAction.AddFolder(it)) }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun FolderSheet(onClose: () -> Unit) {
-    val app = app
-    val folders = asked { it.otherBookFolders() }
+fun FolderSheet(find: (Halo) -> List<Folder>, onClose: () -> Unit, onPick: (String) -> Unit) {
+    val folders = asked(ask = find)
     ModalBottomSheet(onClose, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = paint.card, contentColor = paint.onBack) {
         LazyColumn(contentPadding = PaddingValues(bottom = 16.dp)) {
             item { Words(say.chooseFolder, 22.sp, FontWeight.SemiBold, modifier = Modifier.padding(20.dp, 0.dp, 20.dp, 8.dp).semantics { heading() }) }
             if (folders?.isEmpty() == true) item { Words(say.noFolders, 15.sp, color = paint.quiet, lines = 3, modifier = Modifier.padding(20.dp, 8.dp)) }
-            items(folders.orEmpty()) { f -> SettingRow(Ic.Folder, f.name, null, { onClose(); app.send(BookAction.AddFolder(f.path)) }) }
+            items(folders.orEmpty()) { f -> SettingRow(Ic.Folder, f.name, null, { onClose(); onPick(f.path) }) }
         }
     }
 }

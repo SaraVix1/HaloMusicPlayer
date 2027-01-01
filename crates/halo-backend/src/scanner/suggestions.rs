@@ -45,7 +45,8 @@ fn same_or_inside(path: &str, root: &str) -> bool {
 
 /// A temporary song was played: count it for its folder (unless that folder is muted).
 pub fn record_play(conn: &Connection, file_path: &str) {
-    let Some(dir) = parent_dir(file_path) else { return };
+    // (Halo's own copy is in no folder of yours.)
+    let Some(dir) = parent_dir(file_path).filter(|_| !super::copies::is_copy(file_path)) else { return };
     let _ = conn.execute(
         "INSERT INTO folder_suggestions (folder, plays) VALUES (?1, 1)
          ON CONFLICT(folder) DO UPDATE SET plays = plays + 1",

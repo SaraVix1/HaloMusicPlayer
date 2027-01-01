@@ -6,11 +6,15 @@ use halo_backend::commands::library::{self, Album, Track, TracksQuery};
 use halo_backend::commands::player::{self, QueueTrack};
 use halo_backend::commands::playlists::PlaylistTrack;
 use halo_backend::commands::smart_playlists::SmartTrack;
-use halo_backend::commands::{playlists as lists, search, sessions, smart_playlists as smart};
+use halo_backend::commands::musicbrainz::name_key;
+use halo_backend::commands::{folders, playlists as lists, search, sessions, smart_playlists as smart};
+use halo_backend::folder_tree::{self, FolderNode};
 use halo_backend::library_sort::{self as sort, LibraryTab};
+use halo_backend::scanner::copies;
 use halo_backend::{phone, platform, Backend};
 use rusqlite::Connection;
 
+use crate::library::FolderQuestion;
 use crate::playlists::{self, Empty, PlaylistView};
 use crate::{clock, title};
 
@@ -26,6 +30,11 @@ pub enum Group {
     Album { name: String },
     Artist { name: String },
     Genre { name: String },
+    Composer { name: String },
+    AlbumArtist { name: String },
+    Year { year: i64 },
+    /// A folder of the music: its songs, and the folders in it.
+    Folder { path: String },
     RecentlyPlayed,
     MostPlayed,
     RecentlyAdded,
@@ -48,6 +57,10 @@ pub enum Tab {
     Albums,
     Artists,
     Genres,
+    Composers,
+    AlbumArtists,
+    Years,
+    Folders,
 }
 
 impl From<Tab> for LibraryTab {
@@ -57,6 +70,10 @@ impl From<Tab> for LibraryTab {
             Tab::Albums => LibraryTab::Albums,
             Tab::Artists => LibraryTab::Artists,
             Tab::Genres => LibraryTab::Genres,
+            Tab::Composers => LibraryTab::Composers,
+            Tab::AlbumArtists => LibraryTab::AlbumArtists,
+            Tab::Years => LibraryTab::Years,
+            Tab::Folders => LibraryTab::Folders,
         }
     }
 }
@@ -104,9 +121,21 @@ pub struct SongList {
     /// Shown when there are no songs.
     pub empty: Empty,
     pub playlist: Option<PlaylistView>,
+    /// An album's.
+    pub composers: Option<Credits>,
+    /// The folders in this folder.
+    pub folders: Vec<Tile>,
 }
 
-/// An album, artist or genre.
+/// Who wrote an album.
+#[derive(Debug, PartialEq, uniffi::Record)]
+pub struct Credits {
+    pub names: Vec<String>,
+    /// "+2 more"
+    pub more: Option<String>,
+}
+
+/// An album, artist, genre, folder …
 #[derive(Debug, uniffi::Record)]
 pub struct Tile {
     pub list: Group,
@@ -119,7 +148,10 @@ pub struct Tile {
 pub struct TileList {
     pub about: String,
     pub tiles: Vec<Tile>,
-    pub sort: SortView,
+    /// `None`: always in the same order.
+    pub sort: Option<SortView>,
+    /// Shown when there are none.
+    pub empty: Empty,
 }
 
 #[derive(Debug, uniffi::Record)]
@@ -143,8 +175,12 @@ pub struct HomeView {
     pub greeting: String,
     pub resume: Option<Resume>,
     pub shelves: Vec<Shelf>,
-    /// No songs at all yet.
-    pub empty: bool,
+    /// No songs at all yet: what to do about it.
+    pub empty: Option<Empty>,
+    /// That is because no folder is chosen.
+    pub no_folders: bool,
+    /// A folder Halo doesn't know, with songs that were played.
+    pub question: Option<FolderQuestion>,
     /// There are audiobooks among them: offer Halo Books.
     pub offer_books: bool,
 }
@@ -206,6 +242,8 @@ pub struct SongMenu {
     pub stars: u8,
     pub album: Option<String>,
     pub artists: Vec<String>,
+    /// Its tags can be changed: not those of a copy Halo only keeps for now.
+    pub editable: bool,
 }
 
 pub fn home(app: &Backend) -> Result<HomeView, String> {
@@ -220,10 +258,20 @@ pub fn home(app: &Backend) -> Result<HomeView, String> {
         all,
         tiles: albums.into_iter().map(album_tile).collect(),
     };
+    let no_folders = folders::get_folders(app.db())?.is_empty();
     Ok(HomeView {
         greeting: platform::greeting(platform::local_hour()).into(),
         resume,
-        empty: shelves.library_tracks == 0,
+        empty: (shelves.library_tracks == 0).then(|| {
+            let about = if no_folders {
+                "Choose the folders your music is in."
+            } else {
+                "Copy songs to one of your music folders, then look again. You can choose other folders in Settings, Library."
+            };
+            Empty { title: "No music yet".into(), about: about.into() }
+        }),
+        no_folders,
+        question: crate::library::question(app)?,
         offer_books: phone::offer_books(app)?,
         shelves: [
             shelf("Recently played", Group::RecentlyPlayed, shelves.recently_played),
@@ -327,6 +375,10 @@ fn tracks(list: &Group, app: &Backend) -> Result<Vec<Track>, String> {
         Group::Album { name } => ask(TracksQuery { album: Some(name.clone()), ..all() }, in_order("track_number", "asc")),
         Group::Artist { name } => ask(TracksQuery { artist: Some(name.clone()), ..all() }, in_order("title", "asc")),
         Group::Genre { name } => ask(TracksQuery { genre: Some(name.clone()), ..all() }, in_order("title", "asc")),
+        Group::Composer { name } => ask(TracksQuery { composer: Some(name.clone()), ..all() }, in_order("title", "asc")),
+        Group::AlbumArtist { name } => ask(TracksQuery { album_artist: Some(name.clone()), ..all() }, in_order("title", "asc")),
+        Group::Year { year } => ask(TracksQuery { year: Some(*year), ..all() }, in_order("title", "asc")),
+        Group::Folder { path } => library::get_dir_tracks(path.clone(), false, db),
         Group::RecentlyAdded => ask(all(), in_order("added_at", "desc")),
         Group::RecentlyPlayed => library::get_recently_played(db),
         Group::MostPlayed => library::get_most_played(db),
@@ -335,8 +387,13 @@ fn tracks(list: &Group, app: &Backend) -> Result<Vec<Track>, String> {
 }
 
 /// The ids to play, and where to start: at the row `from`, or at any when `shuffle`.
+/// A folder as a whole plays with all the folders in it.
 pub fn to_play(list: &Group, from: Option<i64>, shuffle: bool, app: &Backend) -> Result<(Vec<i64>, i64), String> {
-    start_at(entries(list, app)?, from, shuffle)
+    let songs = match list {
+        Group::Folder { path } if from.is_none() => library::get_dir_tracks(path.clone(), true, app.db())?.into_iter().map(Entry::from).collect(),
+        _ => entries(list, app)?,
+    };
+    start_at(songs, from, shuffle)
 }
 
 fn start_at(entries: Vec<Entry>, from: Option<i64>, shuffle: bool) -> Result<(Vec<i64>, i64), String> {
@@ -357,6 +414,8 @@ pub fn songs(list: &Group, app: &Backend) -> Result<SongList, String> {
     let count = plural(found.len() as i64, "song", "songs");
     let time = span(found.iter().filter_map(|t| t.ms).sum());
     let mut playlist = None;
+    let mut composers = None;
+    let mut below = Vec::new();
     let (title, about, cover) = match list {
         Group::Album { name } => {
             let album = library::get_albums(app.db())?.into_iter().find(|a| a.name == *name);
@@ -364,9 +423,25 @@ pub fn songs(list: &Group, app: &Backend) -> Result<SongList, String> {
             let by = album.as_ref().map(|a| people(&a.album_artists)).filter(|p| !p.is_empty());
             let by = by.or_else(|| found.first().map(|t| people(&t.artists)));
             let parts: Vec<String> = [by, year, Some(count), Some(time)].into_iter().flatten().filter(|p| !p.is_empty()).collect();
+            composers = credits(&library::album_credits(name, app.db())?);
             (name.clone(), parts.join(", "), album.and_then(|a| a.album_art_path))
         }
-        Group::Artist { name } | Group::Genre { name } => {
+        Group::Composer { name } => {
+            let photo = crate::composers::known(name, app)?;
+            (name.clone(), format!("{count}, {time}"), Some(photo).filter(|p| !p.is_empty()))
+        }
+        Group::Year { year } => (year.to_string(), format!("{count}, {time}"), found.iter().find_map(|t| t.cover.clone())),
+        Group::Folder { path } => {
+            let roots = folder_tree::tree(&library::get_folder_tracks(app.db())?);
+            match folder_tree::find(&roots, path).and_then(|chain| chain.last().copied()) {
+                Some(f) => {
+                    below = f.children.iter().map(folder_tile).collect();
+                    (f.name.clone(), folder_about(f), f.art.clone())
+                }
+                None => (path.rsplit('/').next().unwrap_or(path).into(), count, None),
+            }
+        }
+        Group::Artist { name } | Group::Genre { name } | Group::AlbumArtist { name } => {
             let cover = found.iter().find_map(|t| t.cover.clone());
             (name.clone(), format!("{count}, {time}"), cover)
         }
@@ -389,7 +464,21 @@ pub fn songs(list: &Group, app: &Backend) -> Result<SongList, String> {
         }
     };
     let sort = (*list == Group::All).then(|| sort_view(Tab::Songs, app));
-    Ok(SongList { title, about, cover, sort, playlist, empty: playlists::empty(list), songs: found.into_iter().map(|t| song(t, list)).collect() })
+    let songs = found.into_iter().map(|t| song(t, list)).collect();
+    Ok(SongList { title, about, cover, sort, playlist, composers, folders: below, empty: playlists::empty(list), songs })
+}
+
+fn credits(c: &library::AlbumCredits) -> Option<Credits> {
+    let (names, more) = library::AlbumCredits::line(&c.composers)?;
+    Some(Credits { names: names.to_vec(), more: (more > 0).then(|| format!("+{more} more")) })
+}
+
+fn folder_about(f: &FolderNode) -> String {
+    format!("{}, {}", plural(f.songs as i64, "song", "songs"), span(f.duration_ms))
+}
+
+fn folder_tile(f: &FolderNode) -> Tile {
+    Tile { list: Group::Folder { path: f.path.clone() }, title: f.name.clone(), about: folder_about(f), cover: f.art.clone() }
 }
 
 fn song(t: Entry, list: &Group) -> Song {
@@ -422,7 +511,7 @@ fn drag(title: &str) -> String {
     format!("Drag to move {title}")
 }
 
-/// Albums, artists or genres (songs come from [`songs`]).
+/// Albums, artists, folders … (songs come from [`songs`]).
 pub fn tiles(tab: Tab, app: &Backend) -> Result<TileList, String> {
     let db: &Db = app.db();
     let by = sort::saved(tab.into(), app).unwrap_or(sort::default_for(tab.into()));
@@ -458,8 +547,57 @@ pub fn tiles(tab: Tab, app: &Backend) -> Result<TileList, String> {
             };
             (about, all.into_iter().map(tile).collect())
         }
+        Tab::Composers => {
+            let mut all = library::get_composers(db)?;
+            sort::named(&mut all, by);
+            let photos = halo_backend::commands::composer_images::all(db)?;
+            let about = plural(all.len() as i64, "composer", "composers");
+            let tile = |c: library::Composer| Tile {
+                list: Group::Composer { name: c.name.clone() },
+                about: count(c.track_count),
+                cover: photos.get(&name_key(&c.name)).cloned().flatten(),
+                title: c.name,
+            };
+            (about, all.into_iter().map(tile).collect())
+        }
+        Tab::AlbumArtists => {
+            let mut all = library::get_album_artists(db)?;
+            sort::named(&mut all, by);
+            let about = plural(all.len() as i64, "album artist", "album artists");
+            let tile = |a: library::AlbumArtist| Tile {
+                list: Group::AlbumArtist { name: a.name.clone() },
+                title: a.name,
+                about: format!("{}, {}", plural(a.album_count, "album", "albums"), count(a.track_count)),
+                cover: a.album_art_path,
+            };
+            (about, all.into_iter().map(tile).collect())
+        }
+        Tab::Years => {
+            let mut all = library::get_years(db)?;
+            sort::years(&mut all, by);
+            let about = plural(all.len() as i64, "year", "years");
+            let tile = |y: library::YearStat| Tile { list: Group::Year { year: y.year }, title: y.year.to_string(), about: count(y.track_count), cover: None };
+            (about, all.into_iter().map(tile).collect())
+        }
+        Tab::Folders => {
+            let roots = folder_tree::tree(&library::get_folder_tracks(db)?);
+            (plural(roots.len() as i64, "music folder", "music folders"), roots.iter().map(folder_tile).collect())
+        }
     };
-    Ok(TileList { about, tiles, sort: sort_view(tab, app) })
+    let sort = (!sort::options(tab.into()).is_empty()).then(|| sort_view(tab, app));
+    Ok(TileList { about, tiles, sort, empty: no_tiles(tab) })
+}
+
+fn no_tiles(tab: Tab) -> Empty {
+    let (title, about) = match tab {
+        Tab::Songs | Tab::Albums | Tab::Artists => ("No songs yet", "Choose the folders your music is in with Settings, Library."),
+        Tab::Genres => ("No genres yet", "None of your songs has a genre in its tags."),
+        Tab::Composers => ("No composers yet", "None of your songs has a composer in its tags."),
+        Tab::AlbumArtists => ("No album artists yet", "None of your songs has an album artist in its tags."),
+        Tab::Years => ("No years yet", "None of your songs has a year in its tags."),
+        Tab::Folders => ("No folders yet", "Choose the folders your music is in with Settings, Library."),
+    };
+    Empty { title: title.into(), about: about.into() }
 }
 
 fn album_tile(a: Album) -> Tile {
@@ -554,14 +692,17 @@ pub fn up_next(app: &Backend) -> Result<UpNext, String> {
 
 pub fn menu(song: i64, db: &Db) -> Result<SongMenu, String> {
     let t = library::get_track(song, db)?;
+    // (A song from outside the library has no album or artist page.)
+    let inside = t.folder_id.is_some();
     Ok(SongMenu {
         id: t.id,
         title: title(t.title, &t.file_path),
         about: people(&t.artists),
         cover: t.album_art_path,
         stars: t.rating.clamp(0, 5) as u8,
-        album: t.album_name.filter(|a| !a.trim().is_empty()),
-        artists: t.artists,
+        album: t.album_name.filter(|a| inside && !a.trim().is_empty()),
+        artists: if inside { t.artists } else { Vec::new() },
+        editable: !copies::is_copy(&t.file_path),
     })
 }
 
@@ -606,8 +747,9 @@ mod tests {
     fn db() -> Db {
         let conn = Connection::open_in_memory().unwrap();
         halo_backend::db::migrations::run(&conn).unwrap();
+        conn.execute("INSERT INTO folders (id, path) VALUES (1, '/m')", []).unwrap();
         for (id, name, album) in [(1, "Lantern Street", "Festival"), (2, "Island Radio", "After Eleven")] {
-            conn.execute("INSERT INTO tracks (id, file_path, title, album_name) VALUES (?1, ?2, ?3, ?4)", rusqlite::params![id, format!("/m/{id}.mp3"), name, album]).unwrap();
+            conn.execute("INSERT INTO tracks (id, file_path, title, album_name, folder_id) VALUES (?1, ?2, ?3, ?4, 1)", rusqlite::params![id, format!("/m/{id}.mp3"), name, album]).unwrap();
         }
         conn.execute("INSERT INTO artists (id, name) VALUES (1, 'Paper Lanterns')", []).unwrap();
         conn.execute("INSERT INTO track_artists (track_id, artist_id) VALUES (1, 1)", []).unwrap();
@@ -665,8 +807,58 @@ mod tests {
     }
 
     #[test]
+    fn composers_of_an_album() {
+        let c = |names: &[&str]| library::AlbumCredits { composers: names.iter().map(|n| n.to_string()).collect(), album_artists: vec![] };
+        assert_eq!(credits(&c(&[])), None);
+        assert_eq!(credits(&c(&["Deva"])).unwrap().more, None);
+        let many = credits(&c(&["A", "B", "C", "D", "E"])).unwrap();
+        assert_eq!((many.names.len(), many.more.as_deref()), (3, Some("+2 more")));
+    }
+
+    #[test]
+    fn the_librarys_other_tabs() {
+        let dir = std::env::temp_dir().join(format!("halo-ffi-tabs-{}", std::process::id()));
+        // (No sound card on some test machines.)
+        let Ok(app) = Backend::start_with(halo_backend::AppPaths { data_dir: dir.join("d"), cache_dir: dir.join("c") }) else { return };
+        {
+            let conn = app.db().lock().unwrap();
+            conn.execute_batch(
+                "INSERT INTO folders (id, path) VALUES (1, '/m'), (2, '/dl');
+                 INSERT INTO tracks (id, file_path, title, folder_id, year, duration_ms) VALUES
+                   (1, '/m/a.mp3', 'A', 1, 1992, 60000), (2, '/m/Tamil/b.mp3', 'B', 1, 1992, 60000),
+                   (3, '/m/Tamil/Raja/c.mp3', 'C', 1, 1980, 60000), (4, '/dl/d.mp3', 'D', 2, NULL, 60000);
+                 INSERT INTO composers (id, name) VALUES (1, 'Ilaiyaraaja'), (2, 'A. R. Rahman');
+                 INSERT INTO track_composers (track_id, composer_id) VALUES (1, 2), (2, 1), (3, 1);
+                 INSERT INTO composer_images (name_key, name, path, source, fetched_at) VALUES ('arrahman', 'AR Rahman', '/p.jpg', 'manual', 0);",
+            )
+            .unwrap();
+        }
+        let names = |t: &TileList| t.tiles.iter().map(|t| t.title.clone()).collect::<Vec<_>>();
+        let composers = tiles(Tab::Composers, &app).unwrap();
+        assert_eq!(names(&composers), ["A. R. Rahman", "Ilaiyaraaja"]);
+        assert_eq!((composers.tiles[0].cover.as_deref(), composers.tiles[1].about.as_str()), (Some("/p.jpg"), "2 songs"));
+        set_sort(Tab::Composers, 1, &app).unwrap();
+        assert_eq!(names(&tiles(Tab::Composers, &app).unwrap()), ["Ilaiyaraaja", "A. R. Rahman"], "most songs first");
+        assert_eq!(names(&tiles(Tab::Years, &app).unwrap()), ["1992", "1980"]);
+
+        let roots = tiles(Tab::Folders, &app).unwrap();
+        assert_eq!((names(&roots), roots.sort.is_none(), roots.tiles[1].about.as_str()), (vec!["dl".to_string(), "m".into()], true, "3 songs, 3 min"));
+        let tamil = Group::Folder { path: "/m/Tamil".into() };
+        let page = songs(&tamil, &app).unwrap();
+        assert_eq!((page.title.as_str(), page.songs.len(), page.folders.len(), page.about.as_str()), ("Tamil", 1, 1, "2 songs, 2 min"));
+        assert_eq!(to_play(&tamil, None, false, &app).unwrap().0.len(), 2, "with the folders in it");
+        assert_eq!(to_play(&tamil, Some(2), false, &app).unwrap().0, [2], "a row: this folder's own songs");
+        assert!(songs(&Group::Folder { path: "/gone".into() }, &app).unwrap().songs.is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn a_songs_menu() {
         let m = menu(1, &db()).unwrap();
         assert_eq!((m.title.as_str(), m.about.as_str(), m.album.as_deref()), ("Lantern Street", "Paper Lanterns", Some("Festival")));
+        let db = db();
+        db.lock().unwrap().execute("UPDATE tracks SET folder_id = NULL, kind = 'temp'", []).unwrap();
+        let m = menu(1, &db).unwrap();
+        assert_eq!((m.about.as_str(), m.album, m.artists.len()), ("Paper Lanterns", None, 0), "from outside the library");
     }
 }

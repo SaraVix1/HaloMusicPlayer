@@ -181,6 +181,9 @@ impl Backend {
         if let Err(e) = crate::scanner::reconcile::purge_missing(&conn, crate::scanner::reconcile::KEEP_DAYS) {
             eprintln!("startup: purging missing songs failed: {e}");
         }
+        if crate::audio::output::is_phone() {
+            crate::scanner::copies::set_place(paths.keep_dir("opened"));
+        }
         // Temporary songs left over from the last session (the queue is kept).
         if let Err(e) = crate::scanner::temporary::purge_temp(&conn, None) {
             eprintln!("startup: purging temporary songs failed: {e}");

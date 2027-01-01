@@ -55,6 +55,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
@@ -78,6 +79,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.halo_ffi.Action
+import uniffi.halo_ffi.CoverHit
 import uniffi.halo_ffi.CoverHits
 import uniffi.halo_ffi.Cut
 import uniffi.halo_ffi.Halo
@@ -136,7 +138,7 @@ fun TagsPage(target: TagTarget, onBack: () -> Unit, room: PaddingValues) {
         }
         if (tools && form != null) CoverTools({ tools = false }, form.ids.first(), { searching = true }) { picture = it }
         if (searching && form != null) CoverSearch(form, { searching = false }) { searching = false; picture = it }
-        picture?.let { Crop(it, { picture = null }) { made -> cover = made; picture = null } }
+        picture?.let { Crop(it, say.cropCover, { picture = null }) { made -> cover = made; picture = null } }
     }
     if (leaving) AskDialog(say.discardQuestion, null, say.discard, say.keepEditing, { leaving = false }, onBack)
 }
@@ -206,7 +208,7 @@ private fun App.keep(picture: Bitmap): String {
 }
 
 /** Reads what Android can (also HEIC, turned the right way up), no larger than useful. */
-private fun App.read(from: ImageDecoder.Source): String = keep(
+fun App.read(from: ImageDecoder.Source): String = keep(
     ImageDecoder.decodeBitmap(from) { decoder, info, _ ->
         decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
         val long = maxOf(info.size.width, info.size.height)
@@ -293,28 +295,31 @@ private fun CoverSearch(form: TagForm, onBack: () -> Unit, onPicture: (String) -
         else if (found.hits.isEmpty()) Nothing(found.empty.title, found.empty.about, Ic.Image)
         else LazyColumn(contentPadding = PaddingValues(bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 12.dp)) {
             items(found.hits) { hit ->
-                Row(
-                    Modifier.fillMaxWidth().clickable(role = Role.Button) {
-                        busy = true
-                        scope.launch {
-                            val got = withContext(Dispatchers.IO) {
-                                runCatching { app.halo.value!!.largeCover(hit.link) }.onFailure { app.tell(it.message.orEmpty()) }.getOrNull()?.let { path ->
-                                    runCatching { app.read(ImageDecoder.createSource(File(path))) }.onFailure { app.tell(unreadable) }.getOrNull()
-                                }
+                HitRow(hit, coverShape) {
+                    busy = true
+                    scope.launch {
+                        val got = withContext(Dispatchers.IO) {
+                            runCatching { app.halo.value!!.largeCover(hit.link) }.onFailure { app.tell(it.message.orEmpty()) }.getOrNull()?.let { path ->
+                                runCatching { app.read(ImageDecoder.createSource(File(path))) }.onFailure { app.tell(unreadable) }.getOrNull()
                             }
-                            busy = false
-                            if (got != null) onPicture(got)
                         }
-                    }.padding(20.dp, 8.dp),
-                    Arrangement.spacedBy(16.dp), Alignment.CenterVertically,
-                ) {
-                    Cover(hit.small, 88.dp, coverShape)
-                    Column(Modifier.weight(1f)) {
-                        Words(hit.title, 16.sp, FontWeight.Medium, lines = 3)
-                        if (hit.about.isNotEmpty()) Words(hit.about, 14.sp, color = paint.quiet)
+                        busy = false
+                        if (got != null) onPicture(got)
                     }
                 }
             }
+        }
+    }
+}
+
+/** A picture to choose. */
+@Composable
+fun HitRow(hit: CoverHit, shape: Shape, onClick: () -> Unit) {
+    Row(Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onClick).padding(20.dp, 8.dp), Arrangement.spacedBy(16.dp), Alignment.CenterVertically) {
+        Cover(hit.small, 88.dp, shape)
+        Column(Modifier.weight(1f)) {
+            Words(hit.title, 16.sp, FontWeight.Medium, lines = 3)
+            if (hit.about.isNotEmpty()) Words(hit.about, 14.sp, color = paint.quiet)
         }
     }
 }
@@ -325,7 +330,7 @@ private const val LARGEST = 6f
 
 /** The square stands still, the picture moves beneath it. */
 @Composable
-private fun Crop(path: String, onBack: () -> Unit, onDone: (String) -> Unit) {
+fun Crop(path: String, title: String, onBack: () -> Unit, onDone: (String) -> Unit) {
     val app = app
     val scope = rememberCoroutineScope()
     val picture by produceState<Bitmap?>(null, path) {
@@ -361,7 +366,7 @@ private fun Crop(path: String, onBack: () -> Unit, onDone: (String) -> Unit) {
     }
     BackHandler { onBack() }
     Column(Modifier.fillMaxSize().background(paint.back).clickable(false) {}.statusBarsPadding()) {
-        BackBar(say.cropCover, onBack) {
+        BackBar(title, onBack) {
             IconBtn(Ic.Minus, say.zoomOut) { if (shot != null) place(x, y, zoom / 1.25f) }
             IconBtn(Ic.Plus, say.zoomIn) { if (shot != null) place(x, y, zoom * 1.25f) }
         }

@@ -105,7 +105,7 @@ pub fn update(app: &mut Halo, m: Msg) -> Task<Message> {
             bg(
                 &app.backend,
                 move |b| match m {
-                    Msg::Play => open_files::play_dropped(&b, &found.songs),
+                    Msg::Play => open_files::play_dropped(&b, &found.songs).map(|_| ()),
                     Msg::Queue => open_files::queue_dropped(&b, &found.songs),
                     _ => open_files::add_dropped_to_library(&b, &found),
                 },

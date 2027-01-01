@@ -65,6 +65,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.min
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import uniffi.halo_ffi.Action
 import uniffi.halo_ffi.Fact
@@ -175,7 +176,8 @@ fun PlayerPage(onClose: () -> Unit, onMenu: (Long) -> Unit, onUpNext: () -> Unit
     val app = app
     val player by app.player.collectAsStateWithLifecycle()
     val v = player ?: return
-    val now = v.now ?: return LaunchedEffect(Unit) { onClose() }
+    // (Between two songs there can be none for an instant.)
+    val now = v.now ?: return LaunchedEffect(Unit) { delay(700); onClose() }
     val close by rememberUpdatedState(onClose)
     val material = look.material
     val wave = if (material) null else asked(now.song) { it.wave(now.song, WAVE_BARS.toUInt()) }
@@ -430,7 +432,7 @@ fun SongSheet(song: Long, row: Long?, go: Go, onClose: () -> Unit) {
                 Line(Ic.Sound, say.sound, "") { close { go.sound() } }
                 Line(Ic.Moon, say.sleepTimer, "") { close { go.sleep() } }
             }
-            Line(Ic.Edit, say.editTags, "") { close { go.tags(menu.id) } }
+            if (menu.editable) Line(Ic.Edit, say.editTags, "") { close { go.tags(menu.id) } }
             Line(Ic.Info, say.details, "") { close { go.details(menu.id) } }
             if (row != null) Line(Ic.Close, say.removeFromPlaylist, "") { close { app.send(Action.RemoveFromPlaylist(row)) } }
         }
