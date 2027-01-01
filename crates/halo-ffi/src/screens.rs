@@ -723,14 +723,15 @@ pub fn menu(song: i64, db: &Db) -> Result<SongMenu, String> {
     })
 }
 
-/// "MP3 · 320 kbps · 44.1 kHz": what is known of it. A number stays on its unit's line.
-pub fn quality(file: &str, kbps: Option<i64>, hz: Option<i64>) -> String {
+/// "FLAC · 2304 kbps · 24 bit · 96 kHz": what is known of it (an MP3 has no bits). A number stays on its unit's line.
+pub fn quality(file: &str, kbps: Option<i64>, bits: Option<u8>, hz: Option<i64>) -> String {
     let known = |n: Option<i64>| n.filter(|n| *n > 0);
     let kind = std::path::Path::new(file).extension().map(|e| e.to_string_lossy().to_uppercase());
     let rate = known(kbps).map(|n| format!("{n}\u{a0}kbps"));
+    let depth = bits.map(|n| format!("{n}\u{a0}bit"));
     // 44.1, 22.05, 48
     let sound = known(hz).map(|n| format!("{}\u{a0}kHz", (n as f64 / 10.0).round() / 100.0));
-    [kind, rate, sound].into_iter().flatten().collect::<Vec<_>>().join(" · ")
+    [kind, rate, depth, sound].into_iter().flatten().collect::<Vec<_>>().join(" · ")
 }
 
 /// The song's loudness in `bars` steps, 0–255. Empty: not known.
@@ -794,10 +795,10 @@ mod tests {
 
     #[test]
     fn what_the_player_says_of_the_file() {
-        assert_eq!(quality("/m/a.mp3", Some(320), Some(44_100)), "MP3 · 320\u{a0}kbps · 44.1\u{a0}kHz");
-        assert_eq!(quality("/m/a.flac", Some(2_304), Some(96_000)), "FLAC · 2304\u{a0}kbps · 96\u{a0}kHz");
-        assert_eq!(quality("/m/a.ogg", Some(0), Some(22_050)), "OGG · 22.05\u{a0}kHz");
-        assert_eq!(quality("/m/a.mp3", None, None), "MP3");
+        assert_eq!(quality("/m/a.mp3", Some(320), None, Some(44_100)), "MP3 · 320\u{a0}kbps · 44.1\u{a0}kHz");
+        assert_eq!(quality("/m/a.flac", Some(2_304), Some(24), Some(96_000)), "FLAC · 2304\u{a0}kbps · 24\u{a0}bit · 96\u{a0}kHz");
+        assert_eq!(quality("/m/a.ogg", Some(0), None, Some(22_050)), "OGG · 22.05\u{a0}kHz");
+        assert_eq!(quality("/m/a.mp3", None, None, None), "MP3");
     }
 
     #[test]
