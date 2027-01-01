@@ -650,7 +650,7 @@ A book is a folder: `reclassify` also sets `tracks.book_key` (the folder; folder
 - **The way.** An `Action` that writes goes through `files::ask` (`halo-ffi/src/files.rs`): work out which files change, hold the job, `Listener.may_write(paths)`; `HaloActivity.askToWrite` asks; `Action::MayWrite` runs the job or drops it. Nothing may write to music files outside it. At most 2000 files in one question.
 - **Nothing in the background.** Because of the question the cover optimiser only runs from Settings → Covers.
 - **Undo is not in the cache.** Android empties an app's cache when it likes, so old covers and the optimiser's originals are in `files/` (`AppPaths::keep_dir`); on the desktop `keep_dir` is the cache, as before.
-- **Album covers are in the cache** (`cache/album-art`) and a start doesn't make them again: if Android empties it, they are gone. Not solved yet.
+- **Nor are covers.** `AppPaths::art_dir()` is `files/album-art` on a phone, composer photos likewise; never build that path by hand from `app_cache_dir()`. `scanner/lost_covers.rs` moves those of an older Halo there at start (with every path in the database), and on phone and desktop reads covers that are gone from the disk out of the music files again. To test: `adb shell pm trim-caches 999G` empties the cache as Android does.
 
 ---
 

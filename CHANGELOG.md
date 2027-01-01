@@ -23,6 +23,7 @@ A section describes the version as it ships, compared with the previous regular 
 - *Edit tags:* WAV files (and some others with only a simple tag) keep the cover, album artist and composer you give them. They were dropped without a word.
 - *Edit tags:* the online cover search finds more, and tries again when MusicBrainz is busy.
 - *Restore original covers* leaves a cover alone that you chose after the shrinking.
+- Album covers come back by themselves after something emptied Halo's cache folder.
 - An equalizer profile saved for one output (your headphones, say) no longer stays on when you change to an output without one.
 
 ## 0.1.10

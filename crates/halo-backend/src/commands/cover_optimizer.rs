@@ -89,8 +89,7 @@ struct Dirs {
 }
 
 fn dirs(app: &Backend) -> Result<Dirs, String> {
-    let cache = app.path().app_cache_dir()?;
-    let d = Dirs { art: cache.join("album-art"), backups: app.path().keep_dir("cover-backups") };
+    let d = Dirs { art: app.path().art_dir(), backups: app.path().keep_dir("cover-backups") };
     std::fs::create_dir_all(&d.art).map_err(|e| e.to_string())?;
     std::fs::create_dir_all(&d.backups).map_err(|e| e.to_string())?;
     Ok(d)

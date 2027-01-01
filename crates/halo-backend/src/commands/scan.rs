@@ -33,11 +33,7 @@ fn music_folder_ids(conn: &Connection) -> Result<Vec<i64>, String> {
 }
 
 pub fn clear_cache(app: Backend) -> Result<(), String> {
-    let cache_dir = app
-        .path()
-        .app_cache_dir()
-        .map_err(|e| e.to_string())?
-        .join("album-art");
+    let cache_dir = app.path().art_dir();
     scanner::clear_cache(&cache_dir)?;
 
     let state = app.state::<Mutex<Connection>>();

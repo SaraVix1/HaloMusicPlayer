@@ -169,7 +169,9 @@ private object Covers {
 fun Cover(path: String?, size: Dp, shape: Shape, modifier: Modifier = Modifier.size(size), empty: Ic = Ic.Note) {
     val px = with(androidx.compose.ui.platform.LocalDensity.current) { size.roundToPx() }
     val key = "$px $path"
-    val image by produceState(path?.let { Covers.kept.get(key) }, key) {
+    // A cover that wasn't there may be there now.
+    val changes by app.changes.collectAsStateWithLifecycle()
+    val image by produceState(path?.let { Covers.kept.get(key) }, key, changes) {
         value = path?.let { p ->
             Covers.kept.get(key) ?: withContext(Dispatchers.IO) { Covers.read(p, px)?.also { Covers.kept.put(key, it) } }
         }

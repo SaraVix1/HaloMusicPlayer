@@ -88,7 +88,12 @@ impl AppPaths {
         Ok(self.cache_dir.clone())
     }
 
-    /// For pictures an undo needs. Android empties an app's cache whenever it
+    /// Halo's copies of the covers.
+    pub fn art_dir(&self) -> PathBuf {
+        self.keep_dir("album-art")
+    }
+
+    /// For pictures Halo can't do without. Android empties an app's cache whenever it
     /// wants the room, so on a phone they are kept beside the library.
     pub fn keep_dir(&self, name: &str) -> PathBuf {
         let phone = crate::audio::output::is_phone();
@@ -165,9 +170,13 @@ impl Backend {
     pub fn start_with(paths: AppPaths) -> Result<Self, String> {
         std::fs::create_dir_all(&paths.data_dir)
             .map_err(|e| format!("failed to create app data dir: {e}"))?;
-        let conn = crate::db::open(paths.data_dir.clone())
+        let mut conn = crate::db::open(paths.data_dir.clone())
             .map_err(|e| format!("failed to open database: {e}"))?;
         crate::profile::mark("db open + migrations");
+        // (A phone's covers were in its cache at first.)
+        if let Err(e) = crate::scanner::lost_covers::move_art(&mut conn, &paths.cache_dir.join("album-art"), &paths.art_dir()) {
+            eprintln!("startup: moving the covers failed: {e}");
+        }
         // Songs whose file has been gone for over 30 days are deleted for good.
         if let Err(e) = crate::scanner::reconcile::purge_missing(&conn, crate::scanner::reconcile::KEEP_DAYS) {
             eprintln!("startup: purging missing songs failed: {e}");
@@ -221,6 +230,7 @@ impl Backend {
         crate::profile::mark("folder watcher");
 
         backend.spawn_ticker();
+        crate::scanner::lost_covers::start(&backend);
         crate::profile::mark("backend started");
         Ok(backend)
     }

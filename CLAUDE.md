@@ -76,7 +76,7 @@ crates/
 │       │                       # media_controls.rs (souvlaki: SMTC / MPRIS / macOS)
 │       ├── db/                 # connection (WAL, FKs) + versioned migrations
 │       ├── scanner/            # walker, lofty metadata, art cache, waveform peaks, import_paths,
-│       │                       # reconcile (missing songs on rescan), temporary (played-from-outside songs),
+│       │                       # reconcile (missing songs on rescan), lost_covers (covers gone from the disk: read again at start), temporary (played-from-outside songs),
 │       │                       # suggestions ("add this folder?") — HAZARDS
 │       └── commands/           # Plain functions the UI calls (formerly Tauri commands):
 │                               # library, player, sessions (music and the book each keep their place, HAZARDS),

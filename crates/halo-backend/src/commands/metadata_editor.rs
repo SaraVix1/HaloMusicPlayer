@@ -59,11 +59,7 @@ pub fn extract_track_art(
         .or_else(|| tag.pictures().first())
         .ok_or_else(|| "No embedded art found".to_string())?;
 
-    let cache_dir = app
-        .path()
-        .app_cache_dir()
-        .map_err(|e| e.to_string())?
-        .join("album-art");
+    let cache_dir = app.path().art_dir();
     std::fs::create_dir_all(&cache_dir).map_err(|e| e.to_string())?;
 
     crate::scanner::art::cache_picture(picture, &cache_dir)
@@ -103,11 +99,7 @@ pub fn fetch_art_from_url(url: String, app: Backend) -> Result<String, String> {
 
     let picture = Picture::new_unchecked(PictureType::CoverFront, Some(mime), None, bytes);
 
-    let cache_dir = app
-        .path()
-        .app_cache_dir()
-        .map_err(|e| e.to_string())?
-        .join("album-art");
+    let cache_dir = app.path().art_dir();
     std::fs::create_dir_all(&cache_dir).map_err(|e| e.to_string())?;
 
     crate::scanner::art::cache_picture(&picture, &cache_dir)
@@ -254,11 +246,7 @@ pub fn process_art(
         final_bytes,
     );
 
-    let cache_dir = app
-        .path()
-        .app_cache_dir()
-        .map_err(|e| e.to_string())?
-        .join("album-art");
+    let cache_dir = app.path().art_dir();
     std::fs::create_dir_all(&cache_dir).map_err(|e| e.to_string())?;
 
     crate::scanner::art::cache_picture(&picture, &cache_dir)

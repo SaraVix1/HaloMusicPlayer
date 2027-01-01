@@ -1,4 +1,5 @@
 pub mod art;
+pub mod lost_covers;
 pub mod metadata;
 pub mod reconcile;
 pub mod suggestions;
@@ -87,11 +88,7 @@ pub fn run_scan(app: Backend, options: ScanOptions) -> Result<ScanSummary, Strin
 pub fn run_scan_folders(app: Backend, options: ScanOptions, only: Option<&[i64]>) -> Result<ScanSummary, String> {
     let _busy = crate::busy::Guard::new();
     let state = app.state::<Mutex<Connection>>();
-    let cache_dir = app
-        .path()
-        .app_cache_dir()
-        .map_err(|e| e.to_string())?
-        .join("album-art");
+    let cache_dir = app.path().art_dir();
     std::fs::create_dir_all(&cache_dir).map_err(|e| e.to_string())?;
 
     let mut folders: Vec<(i64, PathBuf)> = {
@@ -263,9 +260,7 @@ pub enum ImportMode {
 /// input order; unreadable files are skipped.
 pub fn import_paths(app: &Backend, paths: &[PathBuf], mode: ImportMode) -> Vec<i64> {
     let state = app.state::<Mutex<Connection>>();
-    let Ok(cache_dir) = app.path().app_cache_dir().map(|d| d.join("album-art")) else {
-        return Vec::new();
-    };
+    let cache_dir = app.path().art_dir();
     let _ = std::fs::create_dir_all(&cache_dir);
     let (options, folders) = {
         let Ok(conn) = state.lock() else { return Vec::new() };

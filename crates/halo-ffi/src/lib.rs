@@ -909,6 +909,8 @@ fn listen(backend: &Backend, listener: Arc<dyn Listener>) -> Result<(), String> 
                         books::forget();
                         listener.books(audiobooks::get_settings(app.db()).is_ok_and(|s| s.enabled));
                         listener.library();
+                        // (The song's cover may be another: its colours too.)
+                        listener.look();
                         refresh(&app);
                     }
                     BackendEvent::BookProgress => {
