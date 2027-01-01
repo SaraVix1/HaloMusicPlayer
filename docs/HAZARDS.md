@@ -689,6 +689,22 @@ A book is a folder: `reclassify` also sets `tracks.book_key` (the folder; folder
 - **Starting sound from a closed app** is only allowed from the widget's tap itself: Play goes straight to `PlaybackService` with `getForegroundService`, which must call `startForeground` at once, before the library is open. Buttons that can't start sound go by broadcast.
 - **Redraws:** `Listener::widgets(ring)` comes only when something shown has changed, and while playing once per 2% for the ring. Don't send it from the 250 ms ticker.
 
+## Android: updates and the signing key
+
+- **One key, for ever.** Android refuses an update signed with another key. `scripts/android-key.sh` makes it once and keeps it in `~/Halo-signing-key` and the GitHub secrets `HALO_ANDROID_KEY` / `_PASSWORD`; it refuses to make a second one. Releases check their APKs against the variable `HALO_ANDROID_CERT`. Without the secret, releases have no APKs.
+- **Test builds have the computer's debug key.** The script's `target/Halo-Music-carry-over.apk` moves such a phone over (APK Signature Scheme v3 rotation). `--rotation-min-sdk-version 28` is needed: by default apksigner keeps the old key below Android 13.
+- **Names:** the updater finds APKs by their ends, `_arm64.apk` and `_arm32.apk` (`commands/updater.rs`). Renaming them in `release.yml` stops updates.
+- **Google Play forbids it:** `-Pstore=play` builds without the updater and its permission (`src/updates/AndroidManifest.xml`); CI checks that.
+- **Android may end Halo when the user allows it to install apps** (11 and newer), so `News.kt` keeps "was asked" in the saved state, and `UpdateAction::Get` looks again when nothing is known.
+- **A skipped job skips all after it** in GitHub Actions, also indirectly: jobs behind the optional `android` and `build` jobs need `!cancelled()` and the results they want, or dev isn't bumped after a release.
+- **To test:** build with `HALO_RELEASES=http://127.0.0.1:8765/latest` and `adb reverse tcp:8765 tcp:8765` (Android 17 blocks apps from 10.0.2.2), and run `:app:buildCoreDebug --rerun`, as Gradle doesn't see the variable.
+
+## Android: large text and screen readers
+
+- **Text up to 200%.** `Words(lines = 1)` takes a second line when text is large; `tight = true` stops that where there is no room, `capped(size, most)` stops growing. No fixed `height` around text, only `heightIn(min = …)`; rows that can be dragged have `rowHeight`. To test: `adb shell settings put system font_scale 2.0`.
+- **A page over another needs `Modifier.page(name)`:** otherwise screen readers also read what is behind it.
+- **New colours** go into `every_text_can_be_read` (`looks.rs`), which tries every hue.
+
 ## Android: window sizes
 
 - `space` and `lowScreen` (`ui/Parts.kt`) decide every layout, by the window and not by the device: half of a split tablet is an upright tablet, half of a split phone is narrow *and* low, which is not a phone held sideways.

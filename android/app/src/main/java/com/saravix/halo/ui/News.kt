@@ -117,8 +117,8 @@ fun UpdatesPage(onBack: () -> Unit, room: PaddingValues) {
         val new = v.new
         if (new != null) NewsCard(new, v.problem, null)
         else Together({
-            SettingRow(Ic.Refresh, say.version, v.problem ?: v.said) { TextBtn(say.checkNow, !v.looking) { app.send(Action.Update(UpdateAction.CheckNow)) } }
-        })
+            Box(Modifier.semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }) { SettingRow(Ic.Info, say.version, v.problem ?: v.said) }
+        }, { SettingRow(Ic.Refresh, say.checkNow, null, { app.send(Action.Update(UpdateAction.CheckNow)) }) })
         Gap(12.dp)
         Together({ SwitchRow(Ic.Recent, say.autoCheck, say.autoCheckAbout, v.auto) { app.send(Action.Update(UpdateAction.SetAuto(it))) } })
         if (new == null || new.notes.isEmpty()) return@Column

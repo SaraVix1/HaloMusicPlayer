@@ -32,7 +32,7 @@ fun LibrarySettingsPage(go: Go, room: PaddingValues) {
         BackBar(say.library, go::back)
         if (s == null) return@Column
         Heading(say.musicFolders)
-        Words(scanning?.text ?: say.musicFoldersAbout, 14.sp, color = paint.quiet, lines = 3, modifier = Modifier.padding(20.dp, 0.dp, 20.dp, 12.dp))
+        Words(scanning?.text ?: say.musicFoldersAbout, 14.sp, color = paint.quiet, lines = 6, modifier = Modifier.padding(20.dp, 0.dp, 20.dp, 12.dp))
         val folders: List<@Composable () -> Unit> = s.folders.map { f ->
             { SettingRow(Ic.Folder, f.name, null) { IconBtn(Ic.Close, f.remove, pic = 20.dp, color = paint.quiet) { removing = f.path } } }
         }

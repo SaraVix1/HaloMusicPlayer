@@ -75,15 +75,24 @@ Mini player — track info, and the controls that appear on hover:
 
 ## Platform support
 
-Halo currently runs on **Windows, macOS, and Linux**. On Linux the target is **Debian 12 (bookworm) and Debian 13 (trixie)**: packages are built on Debian 12, and every release's `.deb` is install-tested on both. The tray icon works on KDE Plasma, COSMIC, Deepin, Cinnamon, XFCE, Budgie and MATE. GNOME needs the AppIndicator extension (`sudo apt install gnome-shell-extension-appindicator`, then log out and in); without a tray, the close button minimizes instead of hiding to the tray. An Android version is on the roadmap — see [docs/ACTIVE_WORK.md](docs/ACTIVE_WORK.md).
+Halo currently runs on **Windows, macOS, and Linux**. On Linux the target is **Debian 12 (bookworm) and Debian 13 (trixie)**: packages are built on Debian 12, and every release's `.deb` is install-tested on both. The tray icon works on KDE Plasma, COSMIC, Deepin, Cinnamon, XFCE, Budgie and MATE. GNOME needs the AppIndicator extension (`sudo apt install gnome-shell-extension-appindicator`, then log out and in); without a tray, the close button minimizes instead of hiding to the tray. **Halo Music for Android** runs on Android 12 and newer.
 
 ## Installing
 
 Beta installers for Windows (setup `.exe` and `.msi`), macOS (universal `.dmg`), and Linux (`.AppImage`, `.deb`, `.rpm`) are published on the [Releases](https://github.com/SaraVix1/HaloMusicPlayer/releases) page; the newest regular release is marked "Latest". You can also build Halo from source — see [Building from source](#building-from-source) below.
 
+### Android
+
+Each release has two APKs on the [Releases](https://github.com/SaraVix1/HaloMusicPlayer/releases) page:
+
+- `…_arm64.apk` for nearly every phone and tablet.
+- `…_arm32.apk` for a few older ones, if Android says the other one isn't compatible.
+
+Open the file on the phone. Android asks once whether your browser or file manager may install apps. After that, Halo Music updates itself. Audiobooks are an app icon of their own: turn them on in Settings → Audiobooks.
+
 ### Updates
 
-When a new version is out, Halo shows a button above Settings; nothing is downloaded or installed before you say so. To know, it asks GitHub for the newest release, once a day; nothing about you or your music is sent. Turn it off in Settings → General → Updates. On macOS the button opens the download page.
+When a new version is out, Halo shows a button above Settings; nothing is downloaded or installed before you say so. To know, it asks GitHub for the newest release, once a day; nothing about you or your music is sent. Turn it off in Settings → General → Updates. On macOS the button opens the download page. On Android a card on Home says so, and Android asks before it installs; the switch is in Settings → Updates.
 
 ### Code signing
 

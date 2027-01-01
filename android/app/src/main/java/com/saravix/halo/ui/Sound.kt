@@ -195,7 +195,7 @@ fun DialRow(name: String, dial: Dial, text: (Float) -> String, titled: Boolean =
     val words = text(at)
     Column(Modifier.padding(20.dp, 14.dp, 20.dp, 8.dp)) {
         if (titled) Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
-            Words(name, 16.sp, FontWeight.Medium)
+            Words(name, 16.sp, FontWeight.Medium, modifier = Modifier.weight(1f))
             Words(words, 16.sp, FontWeight.Medium, paint.main)
         }
         Canvas(

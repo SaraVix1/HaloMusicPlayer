@@ -8,6 +8,9 @@ A section describes the version as it ships, compared with the previous regular 
 
 ## 0.1.11
 
+### New
+- **Halo Music for Android** (Android 12 and newer): your music with playlists, smart playlists, synced lyrics, equalizer, sleep timer, Last.fm, the tag editor, home-screen widgets and a layout for tablets. It comes in two looks, Material 3 and Halo's own, and picks the one that fits your phone. Audiobooks get an app icon of their own, Halo Books. It works with large text and screen readers, and updates itself. Download the `arm64` APK below.
+
 ### Changed
 - *Sleep timer:* while an audiobook plays, "End of song" is now "End of this chapter" and stops there, not at the end of a file that can last hours.
 

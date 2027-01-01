@@ -73,7 +73,7 @@ fun LyricsPage(chosen: Long?, onSettings: () -> Unit, start: Int = 0, onClose: (
     var part by rememberSaveable(song) { mutableIntStateOf(start) }
     fun back() { if (part != start) part = start else onClose() }
     BackHandler { back() }
-    Column(Modifier.fillMaxSize().background(paint.back).pointerInput(Unit) {}.systemBarsPadding().imePadding()) {
+    Column(Modifier.fillMaxSize().background(paint.back).pointerInput(Unit) {}.page(say.lyrics).systemBarsPadding().imePadding()) {
         when (part) {
             1 -> SearchLyrics(song, ::back)
             2 -> EditLyrics(song, ::back)

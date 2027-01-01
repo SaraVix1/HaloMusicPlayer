@@ -183,8 +183,8 @@ private fun BookBar(onOpen: (String) -> Unit, modifier: Modifier) {
     ) {
         if (material) Cover(b.cover, 44.dp, RoundedCornerShape(12.dp), empty = Ic.Book) else Ring(b.at, 52.dp) { Cover(b.cover, 42.dp, CircleShape, empty = Ic.Book) }
         Column(Modifier.weight(1f)) {
-            Words(b.title, 15.sp, FontWeight.SemiBold, color)
-            Words(b.chapterTitle, 13.sp, color = if (material) color else paint.quiet)
+            Words(b.title, 15.sp, FontWeight.SemiBold, color, tight = true)
+            Words(b.chapterTitle, 13.sp, color = if (material) color else paint.quiet, tight = true)
         }
         SkipBtn(b.key, false, color)
         PlayButton(b.isPlaying, 48.dp, if (material) paint.onSoft else paint.card, if (material) paint.soft else paint.onBack) { app.send(BookAction.Toggle(b.key)) }
@@ -391,7 +391,7 @@ private fun About(v: BookView, now: BookNow) {
         v.description?.let {
             Words(
                 it, 14.sp, color = paint.quiet, lines = if (all) 200 else 2,
-                modifier = Modifier.fillMaxWidth().clickable(onClickLabel = if (all) say.showLess else say.showMore) { all = !all },
+                modifier = Modifier.fillMaxWidth().clickable(onClickLabel = if (all) say.showLess else say.showMore) { all = !all }.heightIn(min = 48.dp).padding(vertical = 4.dp),
             )
         }
     }
@@ -505,21 +505,21 @@ private fun BookSettingsPage(room: PaddingValues, onBack: () -> Unit, onAppearan
         if (s == null) return@Column
         Column {
             Heading(say.bookFolders)
-            Words(scanning?.text ?: say.bookFoldersAbout, 14.sp, color = paint.quiet, lines = 3, modifier = Modifier.padding(20.dp, 0.dp, 20.dp, 12.dp))
+            Words(scanning?.text ?: say.bookFoldersAbout, 14.sp, color = paint.quiet, lines = 6, modifier = Modifier.padding(20.dp, 0.dp, 20.dp, 12.dp))
             val folders: List<@Composable () -> Unit> = s.folders.map { f ->
                 { SettingRow(Ic.Folder, f.name, null) { IconBtn(Ic.Close, f.remove, pic = 20.dp, color = paint.quiet) { app.send(BookAction.RemoveFolder(f.path)) } } }
             }
             Together(*folders.toTypedArray(), { SettingRow(Ic.Plus, say.addFolder, null, { adding = true }) })
         }
         Together(
-            { SettingRow(Ic.Rewind, say.skipBack, null) { Select(say.skipBack, s.back) { app.send(BookAction.SetTime(BookTime.BACK, it)) } } },
-            { SettingRow(Ic.Refresh, say.skipForward, null) { Select(say.skipForward, s.forward) { app.send(BookAction.SetTime(BookTime.FORWARD, it)) } } },
-            { SettingRow(Ic.Recent, say.rewind, null) { Select(say.rewind, s.rewind) { app.send(BookAction.SetTime(BookTime.REWIND, it)) } } },
+            { SettingRow(Ic.Rewind, say.skipBack, null, wide = true) { Select(say.skipBack, s.back) { app.send(BookAction.SetTime(BookTime.BACK, it)) } } },
+            { SettingRow(Ic.Refresh, say.skipForward, null, wide = true) { Select(say.skipForward, s.forward) { app.send(BookAction.SetTime(BookTime.FORWARD, it)) } } },
+            { SettingRow(Ic.Recent, say.rewind, null, wide = true) { Select(say.rewind, s.rewind) { app.send(BookAction.SetTime(BookTime.REWIND, it)) } } },
             { DialRow(say.firstSpeed, s.speed, ::speedText) { app.send(BookAction.SetFirstSpeed(it)) } },
         )
         Together(
-            { SettingRow(Ic.Palette, say.appearance, say.appearanceAbout, onAppearance, more) },
-            { SettingRow(Ic.Sound, say.sound, say.soundAbout, onSound, more) },
+            { SettingRow(Ic.Palette, say.appearance, say.appearanceAbout, onAppearance, end = more) },
+            { SettingRow(Ic.Sound, say.sound, say.soundAbout, onSound, end = more) },
         )
     }
     if (adding) FolderSheet({ it.otherBookFolders() }, { adding = false }) { app.send(BookAction.AddFolder(it)) }

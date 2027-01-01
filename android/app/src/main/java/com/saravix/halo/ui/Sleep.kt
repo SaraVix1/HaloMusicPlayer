@@ -87,7 +87,7 @@ fun SleepPill(modifier: Modifier, onOpen: () -> Unit) {
 }
 
 /** Either side of the stars. */
-val SIDE = 56.dp
+val SIDE = 48.dp
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable

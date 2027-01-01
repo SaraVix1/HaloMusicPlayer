@@ -438,26 +438,6 @@ mod tests {
     }
 
     #[test]
-    fn text_is_readable_whatever_the_cover() {
-        for seed in [0xffff0000, 0xffffff00, 0xff00ff00, 0xff00ffff, 0xff0000ff, 0xffff00ff, 0xff808080, 0xff101030, HALO_BLUE] {
-            for dark in [true, false] {
-                for c in [material_colors(seed, dark), modern_colors(seed, dark, false)] {
-                    let pairs = [
-                        (c.on_back, c.back), (c.on_back, c.card), (c.on_back, c.high),
-                        (c.quiet, c.back), (c.quiet, c.card), (c.quiet, c.high),
-                        (c.main, c.back), (c.main, c.card), (c.on_main, c.main),
-                        (c.on_soft, c.soft), (c.on_second, c.second), (c.on_third, c.third),
-                        (c.error, c.back), (c.on_error, c.error),
-                    ];
-                    for (i, (a, b)) in pairs.into_iter().enumerate() {
-                        assert!(contrast(a, b) >= 4.5, "seed {seed:x}, dark {dark}, pair {i}: {a:x} on {b:x} is {}", contrast(a, b));
-                    }
-                }
-            }
-        }
-    }
-
-    #[test]
     fn tones_keep_lightness_and_hue() {
         for t in [10.0, 40.0, 80.0, 95.0] {
             let c = tone(t, 0.1, 1.0);
@@ -467,5 +447,53 @@ mod tests {
         let (_, before) = chroma_hue(HALO_BLUE);
         let (_, after) = chroma_hue(tone(70.0, 0.12, before));
         assert!((before - after).abs() < 0.05, "{before} {after}");
+    }
+
+    /// WCAG AA: 4.5 for text, whatever colour a cover or wallpaper brings.
+    #[test]
+    fn every_text_can_be_read() {
+        let mut bad = vec![];
+        let seeds = (0..72).flat_map(|i| [0.0, 0.03, 0.1, 0.3].map(|c| tone(60.0, c, (i as f32 * 5.0).to_radians())));
+        for seed in seeds {
+            let looks = [
+                ("material light", material_colors(seed, false)),
+                ("material dark", material_colors(seed, true)),
+                ("modern light", modern_colors(seed, false, false)),
+                ("modern dark", modern_colors(seed, true, false)),
+                ("modern black", modern_colors(seed, true, true)),
+            ];
+            for (look, c) in looks {
+                let pairs = [
+                    ("text on page", c.on_back, c.back),
+                    ("text on card", c.on_back, c.card),
+                    ("text on high", c.on_back, c.high),
+                    ("quiet on page", c.quiet, c.back),
+                    ("quiet on card", c.quiet, c.card),
+                    ("quiet on high", c.quiet, c.high),
+                    ("quiet on second", c.quiet, c.second),
+                    ("quiet on soft", c.quiet, c.soft),
+                    ("text on second", c.on_back, c.second),
+                    ("accent on page", c.main, c.back),
+                    ("accent on card", c.main, c.card),
+                    ("button", c.on_main, c.main),
+                    ("soft", c.on_soft, c.soft),
+                    ("second", c.on_second, c.second),
+                    ("third", c.on_third, c.third),
+                    ("error on page", c.error, c.back),
+                    ("error on card", c.error, c.card),
+                    ("error button", c.on_error, c.error),
+                    ("message", c.back, c.on_back),
+                ];
+                for (what, text, under) in pairs {
+                    let r = contrast(text, under);
+                    if r < 4.5 {
+                        bad.push(format!("{look}, {what}: {r:.2} ({text:08x} on {under:08x})"));
+                    }
+                }
+            }
+        }
+        bad.sort();
+        bad.dedup_by_key(|b| b.split(':').next().unwrap().to_string());
+        assert!(bad.is_empty(), "{bad:#?}");
     }
 }

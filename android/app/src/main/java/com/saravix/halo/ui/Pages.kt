@@ -224,8 +224,8 @@ private fun AddFolder(q: FolderQuestion) {
 @Composable
 private fun ResumeHero(r: Resume, playing: Boolean) {
     val app = app
-    Box(Modifier.padding(horizontal = 20.dp).fillMaxWidth().height(226.dp).clip(RoundedCornerShape(24.dp)).clickable { app.send(Action.Resume) }) {
-        Cover(r.cover, 360.dp, RoundedCornerShape(0.dp), Modifier.fillMaxSize())
+    Box(Modifier.padding(horizontal = 20.dp).fillMaxWidth().heightIn(min = 226.dp).clip(RoundedCornerShape(24.dp)).clickable { app.send(Action.Resume) }) {
+        Cover(r.cover, 360.dp, RoundedCornerShape(0.dp), Modifier.matchParentSize())
         Row(
             Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Color(0xe6101010)).padding(18.dp, 12.dp, 14.dp, 12.dp),
             Arrangement.spacedBy(12.dp), Alignment.CenterVertically,
@@ -282,8 +282,8 @@ fun AlbumTile(t: Tile, modifier: Modifier, onClick: () -> Unit) {
 fun Nothing(title: String, about: String, ic: Ic = Ic.Note) {
     Column(Modifier.fillMaxWidth().padding(32.dp, 48.dp, 32.dp, 8.dp), Arrangement.spacedBy(8.dp), Alignment.CenterHorizontally) {
         Pic(ic, 40.dp, paint.quiet)
-        Words(title, 20.sp, FontWeight.SemiBold)
-        Words(about, 15.sp, color = paint.quiet, lines = 4, align = TextAlign.Center)
+        Words(title, 20.sp, FontWeight.SemiBold, lines = 3, align = TextAlign.Center)
+        Words(about, 15.sp, color = paint.quiet, lines = 8, align = TextAlign.Center)
     }
 }
 
@@ -313,7 +313,7 @@ fun LibraryPage(go: Go, room: PaddingValues, song: Long?) {
             Row(
                 Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = room.calculateBottomPadding() + 8.dp)
                     .clip(RoundedCornerShape(16.dp)).background(paint.main)
-                    .clickable(role = Role.Button) { app.send(Action.ShuffleList(Group.All)) }.height(56.dp).padding(horizontal = 18.dp),
+                    .clickable(role = Role.Button) { app.send(Action.ShuffleList(Group.All)) }.heightIn(min = 56.dp).padding(horizontal = 18.dp),
                 Arrangement.spacedBy(10.dp), Alignment.CenterVertically,
             ) {
                 Pic(Ic.Shuffle, 24.dp, paint.onMain)
@@ -378,11 +378,11 @@ private fun Rows(tab: Tab, go: Go, room: PaddingValues) {
 private fun SortLine(about: String, sort: SortView?, tab: Tab) {
     val app = app
     var open by remember { mutableStateOf(false) }
-    Row(Modifier.fillMaxWidth().height(48.dp).padding(start = if (look.material) 16.dp else 20.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = if (look.material) 16.dp else 20.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         Words(about, 14.sp, color = paint.quiet, modifier = Modifier.weight(1f))
         if (sort != null) Box {
             Row(
-                Modifier.height(48.dp).clip(CircleShape).clickable(role = Role.Button) { open = true }.padding(horizontal = 12.dp),
+                Modifier.heightIn(min = 48.dp).clip(CircleShape).clickable(role = Role.Button) { open = true }.padding(horizontal = 12.dp),
                 Arrangement.spacedBy(6.dp), Alignment.CenterVertically,
             ) {
                 Pic(Ic.Sort, 18.dp, label = say.sortBy)
@@ -540,7 +540,7 @@ fun SearchPage(go: Go, room: PaddingValues, song: Long?) {
 fun SearchField(text: String, name: String, hint: String, asked: FocusRequester? = null, onText: (String) -> Unit) {
     val focus = LocalFocusManager.current
     Row(
-        Modifier.padding(16.dp, 12.dp).fillMaxWidth().height(56.dp).clip(if (look.material) CircleShape else RoundedCornerShape(16.dp))
+        Modifier.padding(16.dp, 12.dp).fillMaxWidth().heightIn(min = 56.dp).clip(if (look.material) CircleShape else RoundedCornerShape(16.dp))
             .background(if (look.material) paint.high else paint.card).padding(start = 18.dp, end = 4.dp),
         Arrangement.spacedBy(12.dp), Alignment.CenterVertically,
     ) {
@@ -636,12 +636,12 @@ fun SettingsPage(go: Go, room: PaddingValues) {
         BackBar(say.settings, go::back)
         Gap(8.dp)
         val rows = listOfNotNull<@Composable () -> Unit>(
-            { SettingRow(Ic.Palette, say.appearance, say.appearanceAbout, go::appearance, more) },
-            { SettingRow(Ic.Library, say.library, say.libraryAbout, go::library, more) },
-            { SettingRow(Ic.Sound, say.sound, say.soundAbout, go::sound, more) },
-            { SettingRow(Ic.Lyrics, say.lyrics, say.lyricsAbout, go::lyricSettings, more) },
-            { SettingRow(Ic.Image, say.covers, say.coversAbout, go::covers, more) },
-            if (lastfm?.available == true) ({ SettingRow(Ic.Lastfm, say.lastfm, if (lastfm.step == LastfmStep.CONNECTED) lastfm.title else say.lastfmAbout, go::lastfm, more) }) else null,
+            { SettingRow(Ic.Palette, say.appearance, say.appearanceAbout, go::appearance, end = more) },
+            { SettingRow(Ic.Library, say.library, say.libraryAbout, go::library, end = more) },
+            { SettingRow(Ic.Sound, say.sound, say.soundAbout, go::sound, end = more) },
+            { SettingRow(Ic.Lyrics, say.lyrics, say.lyricsAbout, go::lyricSettings, end = more) },
+            { SettingRow(Ic.Image, say.covers, say.coversAbout, go::covers, end = more) },
+            if (lastfm?.available == true) ({ SettingRow(Ic.Lastfm, say.lastfm, if (lastfm.step == LastfmStep.CONNECTED) lastfm.title else say.lastfmAbout, go::lastfm, end = more) }) else null,
         )
         Together(*rows.toTypedArray())
         Gap(12.dp)
@@ -653,7 +653,7 @@ fun SettingsPage(go: Go, room: PaddingValues) {
         Gap(12.dp)
         val news = updates()
         val reset: @Composable () -> Unit = { SettingRow(Ic.Stats, say.resetStats, say.resetStatsAbout, { resetting = true }) }
-        if (news != null) Together({ SettingRow(Ic.Refresh, say.updates, news.said, go::updates, more) }, reset) else Together(reset)
+        if (news != null) Together({ SettingRow(Ic.Refresh, say.updates, news.said, go::updates, end = more) }, reset) else Together(reset)
         if (resetting) AskDialog(say.resetStatsQuestion, say.resetStatsWarning, say.resetStats, say.cancel, { resetting = false }) { app.send(Action.ResetStats) }
         Words(say.version, 13.sp, color = paint.quiet, modifier = Modifier.padding(20.dp, 20.dp))
     }
