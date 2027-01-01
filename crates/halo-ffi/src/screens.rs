@@ -909,7 +909,7 @@ mod tests {
     #[test]
     fn search_finds_playlists() {
         let db = db();
-        let Group::Playlist { id } = playlists::create("Lantern night", false, Some(2), &db).unwrap() else { panic!() };
+        let Group::Playlist { id } = playlists::create("Lantern night", false, vec![2], &db).unwrap() else { panic!() };
         let found = find("lantern night".into(), Some(Kind::Playlists), &db).unwrap();
         let hit = found.top.into_iter().chain(found.more).next().unwrap();
         assert_eq!((hit.found, hit.about.as_str()), (Found::Songs { list: Group::Playlist { id } }, "Playlist, 1 song"));

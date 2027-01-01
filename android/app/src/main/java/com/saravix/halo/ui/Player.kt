@@ -552,7 +552,7 @@ fun SongSheet(song: Long, row: Long?, go: Go, onClose: () -> Unit) {
             Row(Modifier.padding(horizontal = 16.dp), Arrangement.spacedBy(8.dp)) {
                 Quick(Ic.UpNext, say.playNext, Modifier.weight(1f)) { close { app.send(Action.PlayNext(menu.id)) } }
                 Quick(Ic.Queue, say.addToQueue, Modifier.weight(1f)) { close { app.send(Action.AddToQueue(menu.id)) } }
-                Quick(Ic.Plus, say.playlist, Modifier.weight(1f)) { close { go.addTo(menu.id) } }
+                Quick(Ic.Plus, say.playlist, Modifier.weight(1f)) { close { go.addTo(listOf(menu.id)) } }
             }
             Gap(8.dp)
             Line(Ic.Play, say.playNow, "") { close { app.send(Action.PlaySong(menu.id)) } }
@@ -566,7 +566,7 @@ fun SongSheet(song: Long, row: Long?, go: Go, onClose: () -> Unit) {
             }
             if (menu.editable) Line(Ic.Edit, say.editTags, "") { close { go.tags(menu.id) } }
             Line(Ic.Info, say.details, "") { close { go.details(menu.id) } }
-            if (row != null) Line(Ic.Close, say.removeFromPlaylist, "") { close { app.send(Action.RemoveFromPlaylist(row)) } }
+            if (row != null) Line(Ic.Close, say.removeFromPlaylist, "") { close { app.send(Action.RemoveFromPlaylist(listOf(row))) } }
         }
     }
 }

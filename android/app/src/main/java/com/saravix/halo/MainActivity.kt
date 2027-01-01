@@ -77,7 +77,10 @@ import com.saravix.halo.ui.LibraryTabsPage
 import com.saravix.halo.ui.ListPage
 import com.saravix.halo.ui.LyricSettingsPage
 import com.saravix.halo.ui.LyricsPage
+import com.saravix.halo.ui.LocalPicking
 import com.saravix.halo.ui.PhotoPage
+import com.saravix.halo.ui.PickActions
+import com.saravix.halo.ui.Picking
 import com.saravix.halo.ui.PlayerPage
 import com.saravix.halo.ui.PlaylistSheet
 import com.saravix.halo.ui.PlaylistsPage
@@ -358,7 +361,8 @@ private fun Pages(app: App) {
     var player by rememberSaveable { mutableStateOf(false) }
     var upNext by rememberSaveable { mutableStateOf(false) }
     var menu by rememberSaveable { mutableStateOf<Pair<Long, Long?>?>(null) }
-    var adding by rememberSaveable { mutableStateOf<Long?>(null) }
+    var adding by rememberSaveable { mutableStateOf<List<Long>?>(null) }
+    val picking = rememberSaveable(saver = Picking.saver) { Picking() }
     var lyrics by rememberSaveable { mutableStateOf(false) }
     /** Whose lyrics; null: the playing song's, whichever that is. */
     var sung by rememberSaveable { mutableStateOf<Long?>(null) }
@@ -401,7 +405,7 @@ private fun Pages(app: App) {
             override fun books() = context.startActivity(Intent(context, BooksActivity::class.java))
             override fun details(song: Long) { details = song }
             override fun lyrics(song: Long) { lyricsPart = 0; sung = song.takeIf { it != app.player.value?.now?.song }; lyrics = true }
-            override fun addTo(song: Long) { adding = song }
+            override fun addTo(songs: List<Long>) { adding = songs }
         }
     }
     BackHandler(open.size > 1 || tab != MainPage.HOME) { if (open.size > 1) go.back() else tab = MainPage.HOME }
@@ -443,7 +447,8 @@ private fun Pages(app: App) {
     val editor = page.startsWith(RULES) || page.startsWith(TAGS) || page.startsWith(PHOTO)
     val space = space
     val wide = space == Space.Wide
-    val docked = !editor && !wide
+    LaunchedEffect(page, tab) { picking.at(if (page == MAIN) "$MAIN$tab" else "${open.size}$page") }
+    val docked = !editor && !wide || picking.on
     val room = PaddingValues(top = edge.calculateTopPadding(), bottom = maxOf(edge.calculateBottomPadding(), if (docked) with(density) { dock.toDp() } else 0.dp) + 12.dp)
     val start = if (space == Space.Phone || editor) 0.dp else barWidth
     val end = if (wide && !editor && song != null) sideWidth else 0.dp
@@ -454,7 +459,7 @@ private fun Pages(app: App) {
         Box(Modifier.padding(start = start, end = end).fillMaxSize()) {
             // (Lists and covers take all the room; what is read does not.)
             val read = space != Space.Phone && (editor || page in SET_UP)
-            CompositionLocalProvider(LocalPageWidth provides LocalConfiguration.current.screenWidthDp - (start + end).value.toInt()) {
+            CompositionLocalProvider(LocalPageWidth provides LocalConfiguration.current.screenWidthDp - (start + end).value.toInt(), LocalPicking provides picking) {
                 Box(Modifier.align(Alignment.TopCenter).then(if (read) Modifier.widthIn(max = READABLE) else Modifier).fillMaxSize()) {
                     kept.SaveableStateProvider(if (page == MAIN) "$MAIN$tab" else "${open.size}$page") {
                         when (page) {
@@ -484,7 +489,8 @@ private fun Pages(app: App) {
                 }
             }
             if (docked) Box(Modifier.align(Alignment.BottomCenter).onSizeChanged { dock = it.height }) {
-                Dock(tab, { tab = it; open = listOf(MAIN) }, { player = true }, Modifier, pages = space == Space.Phone)
+                if (picking.on) PickActions(picking, go::addTo, Modifier)
+                else Dock(tab, { tab = it; open = listOf(MAIN) }, { player = true }, Modifier, pages = space == Space.Phone)
             }
         }
         if (start > 0.dp) SideBar(tab.takeIf { page !in SET_UP }, { tab = it; open = listOf(MAIN); player = false }, { open = listOf(MAIN, SETTINGS); player = false }, Modifier.align(Alignment.TopStart))
@@ -503,7 +509,7 @@ private fun Pages(app: App) {
         menu?.let { (song, row) -> SongSheet(song, row, go) { menu = null } }
         if (sleep) SleepSheet { sleep = false }
         details?.let { DetailsSheet(it) { details = null } }
-        adding?.let { PlaylistSheet(it) { adding = null } }
+        adding?.let { PlaylistSheet(it, picking::end) { adding = null } }
         Notes(Modifier.align(Alignment.BottomCenter).padding(start = start, end = end, bottom = room.calculateBottomPadding()).widthIn(max = READABLE))
     }
 }

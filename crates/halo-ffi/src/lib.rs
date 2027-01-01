@@ -18,6 +18,7 @@ mod lyrics;
 mod opened;
 mod playlists;
 mod screens;
+mod several;
 mod sleep;
 mod sound;
 mod strip;
@@ -55,6 +56,7 @@ use opened::Handed;
 use lyrics::{LyricsHits, LyricsQuery, LyricsView, SourceView};
 use playlists::{PlaylistsView, RuleDraft, RulesStart, Shown};
 use screens::{Group, HomeView, Kind, SearchView, SongList, SongMenu, Tab, TileList, UpNext};
+use several::{SeveralAction, SeveralView};
 use tabs::LibraryTabs;
 use sleep::Sleeping;
 use sound::{Preset, SoundView};
@@ -147,13 +149,14 @@ pub enum Action {
     /// Places in "Up next", from 0.
     MoveUpNext { from: u32, to: u32 },
     ClearUpNext,
-    /// Makes a playlist: with `song` in it, or opens it.
-    NewPlaylist { name: String, smart: bool, song: Option<i64> },
-    AddToPlaylist { playlist: i64, song: i64 },
+    /// With some songs, in this order.
+    Several { songs: Vec<i64>, act: SeveralAction },
+    /// Makes an empty playlist and opens it.
+    NewPlaylist { name: String, smart: bool },
     RenamePlaylist { id: i64, name: String },
     DeletePlaylist { list: Group },
-    /// `key`: the row ([`screens::Song::key`]).
-    RemoveFromPlaylist { key: i64 },
+    /// `keys`: the rows ([`screens::Song::key`]).
+    RemoveFromPlaylist { keys: Vec<i64> },
     /// `to`: the new place, from 0.
     MoveInPlaylist { key: i64, to: u32 },
     SaveRules { id: i64, draft: RuleDraft },
@@ -509,6 +512,11 @@ impl Halo {
         search::recent_searches(self.backend.db())
     }
 
+    /// What is said of some songs that are picked.
+    pub fn several(&self, songs: Vec<i64>) -> Result<SeveralView, Problem> {
+        Ok(several::view(&songs, self.backend.db())?)
+    }
+
     pub fn up_next(&self) -> Result<UpNext, Problem> {
         Ok(screens::up_next(&self.backend)?)
     }
@@ -675,7 +683,7 @@ fn work(backend: &Backend, listener: Arc<dyn Listener>) -> Result<Sender<Action>
             while let Ok(action) = rx.recv() {
                 let queue = matches!(
                     action,
-                    Action::PlayNext { .. } | Action::AddToQueue { .. } | Action::Unqueue { .. } | Action::MoveUpNext { .. } | Action::ClearUpNext | Action::ToggleShuffle
+                    Action::PlayNext { .. } | Action::AddToQueue { .. } | Action::Several { .. } | Action::Unqueue { .. } | Action::MoveUpNext { .. } | Action::ClearUpNext | Action::ToggleShuffle
                 );
                 // One bad file must not take the controls away.
                 let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| act(&app, action, &listener)));
@@ -757,23 +765,33 @@ fn act(app: &Backend, action: Action, listener: &Arc<dyn Listener>) -> Result<()
         Action::Unqueue { entry } => sessions::edit_music(app, QueueEdit::Remove(entry)),
         Action::MoveUpNext { from, to } => sessions::edit_music(app, QueueEdit::Move(from as usize, to as usize)),
         Action::ClearUpNext => sessions::edit_music(app, QueueEdit::Clear),
-        Action::NewPlaylist { name, smart, song } => {
-            let list = playlists::create(&name, smart, song, app.db())?;
+        Action::NewPlaylist { name, smart } => {
+            let list = playlists::create(&name, smart, Vec::new(), app.db())?;
             listener.library();
-            match (song, &list) {
-                (Some(_), Group::Playlist { id }) => listener.done(playlists::added(*id, app.db())?),
-                _ => listener.open(list, smart),
-            }
+            listener.open(list, smart);
             Ok(())
         }
-        Action::AddToPlaylist { playlist, song } => {
-            listener.done(playlists::add(playlist, song, app.db())?);
-            listener.library();
+        Action::Several { songs, act } => {
+            let lists = matches!(act, SeveralAction::AddTo { .. } | SeveralAction::NewPlaylist { .. } | SeveralAction::Stars { .. });
+            let said = several::act(songs, act, app)?;
+            if lists {
+                listener.library();
+            }
+            if let Some(said) = said {
+                listener.done(said);
+            }
             Ok(())
         }
         Action::RenamePlaylist { id, name } => playlists::rename(id, &name, app.db()).map(|()| listener.library()),
         Action::DeletePlaylist { list } => playlists::delete(&list, app.db()).map(|()| listener.library()),
-        Action::RemoveFromPlaylist { key } => lists::remove_from_playlist(key, app.db()).map(|()| listener.library()),
+        Action::RemoveFromPlaylist { keys } => {
+            lists::remove_rows(&keys, app.db())?;
+            listener.library();
+            if keys.len() > 1 {
+                listener.done(format!("{} removed", screens::plural(keys.len() as i64, "song", "songs")));
+            }
+            Ok(())
+        }
         Action::MoveInPlaylist { key, to } => {
             let moved = lists::reorder_playlist_track(key, to.into(), app.db());
             // (Also when it failed: the screen has moved it already.)

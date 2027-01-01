@@ -96,6 +96,8 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.TextRange
@@ -323,15 +325,17 @@ fun Chips(names: List<String>, chosen: Int, modifier: Modifier = Modifier, end: 
 @Composable
 fun SongRow(
     title: String, about: String, cover: String?, modifier: Modifier = Modifier, active: Boolean = false,
-    number: String? = null, round: Boolean = false, tight: Boolean = false, onHold: (() -> Unit)? = null, onClick: () -> Unit, end: @Composable RowScope.() -> Unit = {},
+    number: String? = null, round: Boolean = false, tight: Boolean = false, picked: Boolean? = null, onHold: (() -> Unit)? = null, onClick: () -> Unit,
+    end: @Composable RowScope.() -> Unit = {},
 ) {
     val material = look.material
+    val select = say.select
     Row(
         modifier.fillMaxWidth().padding(horizontal = 8.dp)
             .clip(RoundedCornerShape(if (material) 16.dp else 12.dp))
-            .background(if (!active) Color.Transparent else if (material) paint.second else paint.card)
-            .combinedClickable(onClick = onClick, onLongClick = onHold)
-            .semantics { selected = active }
+            .background(if (picked == true) paint.soft else if (!active) Color.Transparent else if (material) paint.second else paint.card)
+            .combinedClickable(onClick = onClick, onLongClick = onHold, onLongClickLabel = if (onHold != null) select else null)
+            .semantics { if (picked != null) { role = Role.Checkbox; toggleableState = ToggleableState(picked) } else selected = active }
             .heightIn(min = if (number != null) 56.dp else 64.dp).padding(start = 12.dp, end = 4.dp),
         Arrangement.spacedBy(14.dp), Alignment.CenterVertically,
     ) {
@@ -345,16 +349,22 @@ fun SongRow(
     }
 }
 
-/** A song in a list, with its length and menu. */
+/** A song in a list, with its length and menu. Held, it starts picking several ([Picking]). */
 @Composable
 fun ListSong(s: Song, active: Boolean, onMenu: () -> Unit, modifier: Modifier = Modifier, grip: (@Composable () -> Unit)? = null, onClick: () -> Unit) {
-    SongRow(s.title, if (s.number != null) "" else s.about, s.cover, modifier.alpha(if (s.missing) 0.5f else 1f), active = active, number = s.number, tight = grip != null, onHold = onMenu, onClick = onClick) {
+    val picking = picking
+    val picked = if (picking.on) s.key in picking.keys else null
+    SongRow(
+        s.title, if (s.number != null) "" else s.about, s.cover, modifier.alpha(if (s.missing) 0.5f else 1f), active = active, number = s.number, tight = grip != null,
+        picked = picked, onHold = { picking.turn(s.key) }, onClick = { if (picking.on) picking.turn(s.key) else onClick() },
+    ) {
         if (s.number != null && s.stars > 0u) {
             Row(Modifier.padding(end = 10.dp).semantics { contentDescription = s.starsText }) {
                 repeat(s.stars.toInt()) { Pic(Ic.Star, 13.dp, paint.main, true) }
             }
         }
-        if (grip == null) Words(s.length, 13.sp, color = paint.quiet, tight = true)
+        if (grip == null || picked != null) Words(s.length, 13.sp, color = paint.quiet, tight = true)
+        if (picked != null) return@SongRow Tick(picked)
         IconBtn(Ic.More, s.more, pic = 20.dp, color = paint.quiet, onClick = onMenu)
         grip?.invoke()
     }

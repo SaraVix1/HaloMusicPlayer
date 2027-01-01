@@ -121,6 +121,14 @@ texts! {
     playlist: "Playlist",
     remove_from_playlist: "Remove from this playlist",
 
+    // Several songs picked
+    select: "Select",
+    select_all: "Select all",
+    stop_selecting: "Stop selecting",
+    queue: "Queue",
+    rate_all: "Stars for all of them",
+    remove_several_about: "They leave this playlist. The songs stay in your library.",
+
     // Edit tags
     edit_tags: "Edit tags",
     reading_tags: "Reading tags…",
