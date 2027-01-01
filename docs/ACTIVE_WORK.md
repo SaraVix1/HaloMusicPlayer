@@ -13,7 +13,10 @@ Every desktop feature on the phone, Android 12 and newer. Two looks, switchable 
 1. **Engine and test app** (merged 31 Dec, PR #32): library, playback with the screen off, notification and headset controls, calls, unplugging.
 2. Drawings of both looks: approved 31 Dec.
 3. **Everyday screens and the themes** (branch `feat/android-screens`): first start, Home, Library (songs, albums, artists, genres), album / artist / genre page, Search, Up next, now playing, song menu, Settings → Appearance. What they show is made in `halo-ffi/src/screens.rs`, the look and its colours in `halo-backend/src/looks.rs`. Tried on Android 12 and 37 emulators; left: a real phone. What isn't built yet has no button.
-4. Playlists and smart playlists, lyrics, equalizer, speed, crossfade, audiobooks, sleep timer, Last.fm, stats.
+4. The rest of listening, in three parts:
+   1. **Playlists, smart playlists, lyrics** (branch `feat/android-playlists-lyrics`): Playlists tab, rule editor, synced lyrics with search and editing, Settings → Lyrics. All of the app's texts now come from Rust (`halo-ffi/src/words.rs`), checked in CI. Also: seeking no longer clicks (desktop too). Tried on Android 12 and 37 emulators; left: a real phone.
+   2. Equalizer, crossfade, sleep timer, Last.fm, stats.
+   3. Audiobooks with their speed.
 5. Tag editor, cover optimiser, composer photos, folders, "Open with".
 6. Widget, tablets, updater, accessibility, signed APKs on GitHub.
 Later: Android Auto, moving the library over from the desktop.

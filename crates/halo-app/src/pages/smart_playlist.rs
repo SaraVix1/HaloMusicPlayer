@@ -1,11 +1,11 @@
 //! Smart playlist detail + rule editor (`smart-playlist-detail.tsx`).
 
 use halo_backend::commands::smart_playlists::{self, SmartPlaylist, SmartPlaylistRule, SmartTrack};
+use halo_backend::smart_rules::{find, ops_for, Draft, DraftRule, Opt, BUILTIN_IDS, FIELDS, MATCHES, SORT_DIRS, SORT_FIELDS};
 use iced::widget::{button, column, container, pick_list, row, text, text_input};
 use iced::{Alignment, Element, Length, Padding, Task};
 
 use super::common::{self, note};
-use super::playlists::BUILTIN_IDS;
 use super::Msg;
 use crate::app::{bg, Halo, Message, PlayerCmd};
 use crate::format::{duration, plural};
@@ -15,100 +15,8 @@ use crate::theme::{self, a, t};
 use crate::ui::{self, art, icon_box};
 use crate::widgets::{line, surface};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FieldType {
-    Text,
-    Number,
-    Date,
-}
-
-/// A select option (value + label) for `pick_list`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Opt {
-    pub value: &'static str,
-    pub label: &'static str,
-}
-
-impl std::fmt::Display for Opt {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.label)
-    }
-}
-
-const fn o(value: &'static str, label: &'static str) -> Opt {
-    Opt { value, label }
-}
-
-pub const FIELDS: [(Opt, FieldType); 13] = [
-    (o("title", "Title"), FieldType::Text),
-    (o("artist", "Artist"), FieldType::Text),
-    (o("album", "Album"), FieldType::Text),
-    (o("album_artist", "Album artist"), FieldType::Text),
-    (o("genre", "Genre"), FieldType::Text),
-    (o("composer", "Composer"), FieldType::Text),
-    (o("year", "Year"), FieldType::Number),
-    (o("rating", "Rating (0–5)"), FieldType::Number),
-    (o("play_count", "Play count"), FieldType::Number),
-    (o("skip_count", "Skip count"), FieldType::Number),
-    (o("duration_ms", "Duration (ms)"), FieldType::Number),
-    (o("date_added", "Date added"), FieldType::Date),
-    (o("last_played_at", "Last played"), FieldType::Date),
-];
-
-const OPS_TEXT: [Opt; 4] = [
-    o("contains", "contains"),
-    o("not_contains", "doesn't contain"),
-    o("is", "is"),
-    o("is_not", "is not"),
-];
-const OPS_NUMBER: [Opt; 6] = [
-    o("eq", "="),
-    o("not_eq", "≠"),
-    o("gt", ">"),
-    o("gte", ">="),
-    o("lt", "<"),
-    o("lte", "<="),
-];
-const OPS_DATE: [Opt; 3] = [
-    o("in_last_days", "in the last (days)"),
-    o("gt", "after"),
-    o("lt", "before"),
-];
-
-pub const SORT_FIELDS: [Opt; 9] = [
-    o("title", "Title"),
-    o("artist", "Artist"),
-    o("album", "Album"),
-    o("year", "Year"),
-    o("rating", "Rating"),
-    o("play_count", "Play count"),
-    o("duration_ms", "Duration"),
-    o("date_added", "Date added"),
-    o("last_played_at", "Last played"),
-];
-const SORT_DIRS: [Opt; 2] = [o("asc", "Ascending"), o("desc", "Descending")];
-
 static FIELD_OPTS: std::sync::LazyLock<Vec<Opt>> =
     std::sync::LazyLock::new(|| FIELDS.iter().map(|(o, _)| *o).collect());
-
-pub fn ops_for(field: &str) -> &'static [Opt] {
-    match FIELDS.iter().find(|(o, _)| o.value == field).map(|(_, t)| *t) {
-        Some(FieldType::Number) => &OPS_NUMBER,
-        Some(FieldType::Date) => &OPS_DATE,
-        _ => &OPS_TEXT,
-    }
-}
-
-fn find(opts: &[Opt], v: &str) -> Option<Opt> {
-    opts.iter().find(|o| o.value == v).copied()
-}
-
-#[derive(Debug, Clone)]
-pub struct DraftRule {
-    pub field: String,
-    pub operator: String,
-    pub value: String,
-}
 
 #[derive(Default)]
 pub struct SmartState {
@@ -245,9 +153,7 @@ pub fn update(app: &mut Halo, msg: SMsg) -> Task<Message> {
         }
         SMsg::RuleField(i, f) => {
             if let Some(r) = st.rules.get_mut(i) {
-                r.field = f.value.into();
-                r.operator = ops_for(f.value)[0].value.into();
-                r.value.clear();
+                r.set_field(f.value);
             }
             Task::none()
         }
@@ -270,11 +176,7 @@ pub fn update(app: &mut Halo, msg: SMsg) -> Task<Message> {
             Task::none()
         }
         SMsg::AddRule => {
-            st.rules.push(DraftRule {
-                field: "title".into(),
-                operator: "contains".into(),
-                value: String::new(),
-            });
+            st.rules.push(DraftRule::default());
             Task::none()
         }
         SMsg::SortField(f) => {
@@ -292,29 +194,18 @@ pub fn update(app: &mut Halo, msg: SMsg) -> Task<Message> {
         SMsg::Save => {
             let Some(id) = st.id else { return Task::none() };
             st.saving = true;
-            let name = st.name.clone();
-            let mm = st.match_mode.clone();
-            let sf = st.sort_field.clone();
-            let sd = st.sort_dir.clone();
-            let limit = st.limit.trim().parse::<i64>().ok().filter(|l| *l > 0);
-            let rules: Vec<SmartPlaylistRule> = st
-                .rules
-                .iter()
-                .enumerate()
-                .map(|(i, r)| SmartPlaylistRule {
-                    id: 0,
-                    playlist_id: id,
-                    field: r.field.clone(),
-                    operator: r.operator.clone(),
-                    value: r.value.clone(),
-                    position: i as i64,
-                })
-                .collect();
+            let draft = Draft {
+                name: st.name.clone(),
+                match_mode: st.match_mode.clone(),
+                rules: st.rules.clone(),
+                sort_field: st.sort_field.clone(),
+                sort_direction: st.sort_dir.clone(),
+                limit: st.limit.clone(),
+            };
             bg(
                 &app.backend,
                 move |b| {
-                    let p = smart_playlists::update_smart_playlist(b.db(), id, name, mm, sf, sd, limit)?;
-                    smart_playlists::set_smart_playlist_rules(b.db(), id, rules)?;
+                    let p = draft.save(id, b.db())?;
                     let t = smart_playlists::get_smart_playlist_tracks(b.db(), id)?;
                     Ok((p, t))
                 },
@@ -484,7 +375,7 @@ pub fn view(app: &Halo) -> Element<'_, Message> {
         let mut match_btns = row![ui::muted("Match", theme::BODY)]
             .spacing(8)
             .align_y(Alignment::Center);
-        for (m, label) in [("all", "All rules"), ("any", "Any rule")] {
+        for Opt { value: m, label } in MATCHES {
             let active = st.match_mode == m;
             match_btns = match_btns.push(
                 button(text(label).size(theme::SMALL))

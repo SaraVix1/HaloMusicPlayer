@@ -578,14 +578,28 @@ A book is a folder: `reclassify` also sets `tracks.book_key` (the folder; folder
 
 ---
 
+## Clicks when seeking
+
+**Symptom.** A click or crackle at every jump inside a song.
+
+**Cause.** Three things: the old sound was cut and the new one started in the middle of a wave; `Sink::try_seek` decodes on the output's own thread; and an MP3 frame builds on the ones before it, so the first ones after a jump are loud noise.
+
+**Fix.** A seek always loads the file anew on the worker's thread (`load_at` in [audio/mod.rs](../crates/halo-backend/src/audio/mod.rs)), decodes `RUN_UP_MS` before the position and throws that away, then the old sound fades out over 20 ms while the new one fades in ([audio/edges.rs](../crates/halo-backend/src/audio/edges.rs)). End a playing sink with `let_go`, not `stop()`.
+
+**Measuring.** The ignored test `audio::tests::seek_about` plays `HALO_CLICK_FILE` and seeks about; `HALO_CLICK_PHONE=1` takes the phone's way. Use a sine tone and record it: `ALSA_CONFIG_PATH` = a file with only `pcm.!default { type plug slave { pcm { type file format raw file "|<program that reads at real speed>" slave.pcm { type null } } format FLOAT_LE rate 44100 channels 2 } }`. (With `/usr/share/alsa/alsa.conf` in that path it plays on the real speakers.) A sine obeys `x[n+1] + x[n-1] = 2cos(w)·x[n]`: what is left over is a click.
+
+---
+
 ## Android: what the audio output and files need
 
 - **The context.** cpal reaches Android's audio through `ndk_context`; `Native.init(context)` (crates/halo-ffi/src/android.rs) must run before `Halo` is made, or the first output panics.
 - **The C++ runtime.** oboe is C++: without `crates/halo-ffi/build.rs` the library builds, then fails to load on the phone (`cannot locate symbol "__cxa_pure_virtual"`). `--no-undefined` there turns that into a build error.
-- **A lost output says nothing.** When Android takes the stream away (route change, audio service restart), nobody pulls samples any more and rodio's `Sink::try_seek` waits forever. On a phone (`audio::output::is_phone()`) seeks load the file anew at the position, and the worker reopens an output that took nothing for 2 s.
+- **A lost output says nothing.** When Android takes the stream away (route change, audio service restart), nobody pulls samples any more and rodio's `Sink::try_seek` waits forever. So seeks load the file anew at the position (see "Clicks when seeking"), and on a phone (`audio::output::is_phone()`) the worker reopens an output that took nothing for 2 s.
 - **Battery.** An open stream keeps the phone awake: it closes 5 s after playback stops.
-- **Files.** With `READ_MEDIA_AUDIO` Rust opens songs by path, but sees only what Android's own media index has seen, and only audio: not a file pushed with `adb` before `content call --uri content://media --method scan_volume --arg external_primary`, and never `.lrc` files or cover images beside the songs.
+- **Files.** With `READ_MEDIA_AUDIO` Rust opens songs by path, but sees only what Android's own media index has seen, and only audio: not a file pushed with `adb` before `content call --uri content://media --method scan_volume --arg external_primary`, and never cover images beside the songs. `.lrc` files beside them do open (tried on Android 12 and 37).
 - **`return@Column` and friends** (leaving an inline Compose block early) compile, then the dex step fails with "`$$$$$NON_LOCAL_RETURN$$$$$` cannot be represented". Put the block in its own function and use a plain `return`.
+- **Texts.** Anything people read comes from Rust (`halo-ffi/src/words.rs`, or the screen's own view); `scripts/check-kotlin-texts.py` fails CI otherwise.
+- **A fade after a background.** `.background(..).alpha(if (on) 1f else 0.5f)` with `on` switched off and on again left the background undrawn; put `alpha` first.
 - **Icons.** Not `material-icons-extended`: without shrinking it adds 60 MB for the few icons used. `ui/Icons.kt` holds the shapes.
 - **Testing.** With the screen off, `adb shell input keyevent KEYCODE_MEDIA_NEXT` waits up to 12 s for a window; `cmd media_session dispatch next` goes the way a headset does (broken on the Android 12 image: "packageName may not be empty").
 

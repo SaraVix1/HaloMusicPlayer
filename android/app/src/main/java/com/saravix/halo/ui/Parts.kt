@@ -9,8 +9,10 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -26,37 +28,60 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyItemScope
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.role
@@ -64,22 +89,33 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
+import androidx.compose.ui.unit.min
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.saravix.halo.App
 import kotlin.math.PI
 import kotlin.math.sin
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import uniffi.halo_ffi.Choice
 import uniffi.halo_ffi.Halo
 import uniffi.halo_ffi.Song
+import uniffi.halo_ffi.Switch
+import uniffi.halo_ffi.Tab
 
 val app: App @Composable get() = LocalContext.current.applicationContext as App
 
@@ -166,13 +202,14 @@ fun IconBtn(
 
 @Composable
 fun Pill(
-    text: String, ic: Ic?, modifier: Modifier = Modifier, strong: Boolean = false, height: Dp = 48.dp, onClick: () -> Unit,
+    text: String, ic: Ic?, modifier: Modifier = Modifier, strong: Boolean = false, height: Dp = 48.dp, on: Boolean = true, onClick: () -> Unit,
 ) {
     val color = if (strong) paint.onMain else paint.onSecond
     Row(
-        modifier.heightIn(min = height).clip(if (look.material) CircleShape else RoundedCornerShape(12.dp))
+        // The fade goes first: after the background, switching it left the background undrawn.
+        modifier.alpha(if (on) 1f else 0.5f).heightIn(min = height).clip(if (look.material) CircleShape else RoundedCornerShape(12.dp))
             .background(if (strong) paint.main else paint.second)
-            .clickable(role = Role.Button, onClick = onClick).padding(horizontal = 20.dp),
+            .clickable(on, role = Role.Button, onClick = onClick).padding(horizontal = 20.dp),
         Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), Alignment.CenterVertically,
     ) {
         if (ic != null) Pic(ic, 20.dp, color, ic == Ic.Play)
@@ -185,7 +222,7 @@ fun PlayButton(playing: Boolean, size: Dp, back: Color, color: Color, modifier: 
     // Material 3's shape change: rounder while paused.
     val corner by animateDpAsState(if (!look.material || !playing) size / 2 else size * 0.35f, label = "shape")
     IconBtn(
-        if (playing) Ic.Pause else Ic.Play, if (playing) "Pause" else "Play", modifier, size, size * 0.45f,
+        if (playing) Ic.Pause else Ic.Play, if (playing) say.pause else say.play, modifier, size, size * 0.45f,
         back, color, true, RoundedCornerShape(corner), onClick = onClick,
     )
 }
@@ -211,7 +248,7 @@ fun BigTitle(text: String, actions: @Composable RowScope.() -> Unit) {
 @Composable
 fun BackBar(title: String, onBack: () -> Unit, actions: @Composable RowScope.() -> Unit = {}) {
     Row(Modifier.heightIn(min = 64.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        IconBtn(Ic.Back, "Back", onClick = onBack)
+        IconBtn(Ic.Back, say.back, onClick = onBack)
         Words(title, if (look.material) 22.sp else 20.sp, if (look.material) FontWeight.Medium else FontWeight.SemiBold, modifier = Modifier.weight(1f).padding(start = 4.dp).semantics { heading() })
         actions()
     }
@@ -270,15 +307,16 @@ fun SongRow(
 
 /** A song in a list, with its length and menu. */
 @Composable
-fun ListSong(s: Song, active: Boolean, onMenu: () -> Unit, onClick: () -> Unit) {
-    SongRow(s.title, if (s.number != null) "" else s.about, s.cover, active = active, number = s.number, onHold = onMenu, onClick = onClick) {
+fun ListSong(s: Song, active: Boolean, onMenu: () -> Unit, modifier: Modifier = Modifier, grip: (@Composable () -> Unit)? = null, onClick: () -> Unit) {
+    SongRow(s.title, if (s.number != null) "" else s.about, s.cover, modifier.alpha(if (s.missing) 0.5f else 1f), active = active, number = s.number, onHold = onMenu, onClick = onClick) {
         if (s.number != null && s.stars > 0u) {
-            Row(Modifier.padding(end = 10.dp).semantics { contentDescription = "${s.stars} of 5 stars" }) {
+            Row(Modifier.padding(end = 10.dp).semantics { contentDescription = s.starsText }) {
                 repeat(s.stars.toInt()) { Pic(Ic.Star, 13.dp, paint.main, true) }
             }
         }
-        Words(s.length, 13.sp, color = paint.quiet)
-        IconBtn(Ic.More, "More for ${s.title}", pic = 20.dp, color = paint.quiet, onClick = onMenu)
+        if (grip == null) Words(s.length, 13.sp, color = paint.quiet)
+        IconBtn(Ic.More, s.more, pic = 20.dp, color = paint.quiet, onClick = onMenu)
+        grip?.invoke()
     }
 }
 
@@ -308,7 +346,7 @@ fun SettingRow(ic: Ic, title: String, about: String?, onClick: (() -> Unit)? = n
         Pic(ic, 22.dp, paint.quiet)
         Column(Modifier.weight(1f)) {
             Words(title, 16.sp, FontWeight.Medium, lines = 2)
-            if (about != null) Words(about, if (look.material) 14.sp else 13.sp, color = paint.quiet, lines = 3)
+            if (about != null) Words(about, if (look.material) 14.sp else 13.sp, color = paint.quiet, lines = 6)
         }
         end()
     }
@@ -317,7 +355,7 @@ fun SettingRow(ic: Ic, title: String, about: String?, onClick: (() -> Unit)? = n
 @Composable
 fun SwitchRow(ic: Ic, title: String, about: String?, on: Boolean, onChange: (Boolean) -> Unit) {
     Row(
-        Modifier.semantics(mergeDescendants = true) { role = Role.Switch; stateDescription = if (on) "On" else "Off" }
+        Modifier.semantics(mergeDescendants = true) { role = Role.Switch; stateDescription = if (on) say.on else say.off }
             .clickable { onChange(!on) },
     ) { SettingRow(ic, title, about) { Toggle(on) } }
 }
@@ -342,11 +380,11 @@ private fun Toggle(on: Boolean) {
 @Composable
 fun Stars(stars: Int, onPick: (Int) -> Unit) {
     Row {
-        repeat(5) { i ->
+        pick.stars.forEachIndexed { i, name ->
             IconBtn(
-                Ic.Star, if (i == 0) "1 star" else "${i + 1} stars", Modifier.width(40.dp), pic = 22.dp,
+                Ic.Star, name, Modifier.width(40.dp), pic = 22.dp,
                 color = if (i < stars) paint.main else if (look.material) paint.track else paint.quiet, filled = i < stars,
-                state = if (i + 1 == stars) "Chosen" else null,
+                state = if (i + 1 == stars) say.chosen else null,
             ) { onPick(i + 1) }
         }
     }
@@ -366,7 +404,7 @@ fun SeekBar(at: Float, wave: ByteArray?, moving: Boolean, words: String, onDrag:
         Canvas(
             Modifier.fillMaxSize()
                 .semantics {
-                    contentDescription = "Song position"
+                    contentDescription = say.songPosition
                     stateDescription = words
                     progressBarRangeInfo = ProgressBarRangeInfo(at, 0f..1f)
                     setProgress { seek(it); true }
@@ -443,7 +481,7 @@ fun Heading(text: String, onAll: (() -> Unit)? = null) {
         Words(text, if (look.material) 22.sp else 18.sp, FontWeight.SemiBold, modifier = Modifier.weight(1f).semantics { heading() })
         if (onAll != null) {
             Box(Modifier.clip(CircleShape).clickable(role = Role.Button, onClick = onAll).heightIn(min = 48.dp).padding(horizontal = 12.dp), Alignment.Center) {
-                Words("See all", 14.sp, FontWeight.Medium, if (look.material) paint.main else paint.quiet)
+                Words(say.seeAll, 14.sp, FontWeight.Medium, if (look.material) paint.main else paint.quiet)
             }
         }
     }
@@ -451,3 +489,195 @@ fun Heading(text: String, onAll: (() -> Unit)? = null) {
 
 @Composable
 fun Gap(size: Dp) = Spacer(Modifier.size(size))
+
+// ── Putting something in ─────────────────────────────────────────────────────
+
+/** A line of text to type. [name]: what it is, where no [label] shows it. */
+@Composable
+fun Field(
+    label: String?, text: String, modifier: Modifier = Modifier, hint: String = "", name: String = label.orEmpty(), on: Boolean = true,
+    digits: Boolean = false, focus: FocusRequester? = null, onDone: (() -> Unit)? = null, onChange: (String) -> Unit,
+) {
+    val material = look.material
+    val keys = LocalFocusManager.current
+    // The cursor starts behind the text, not before it.
+    var typed by remember { mutableStateOf(TextFieldValue(text, TextRange(text.length))) }
+    Column(modifier.fillMaxWidth(), Arrangement.spacedBy(5.dp)) {
+        if (label != null && !material) Words(label, 13.sp, color = paint.quiet)
+        BasicTextField(
+            if (typed.text == text) typed else TextFieldValue(text, TextRange(text.length)),
+            { typed = it; if (it.text != text) onChange(it.text) },
+            Modifier.fillMaxWidth().then(if (focus != null) Modifier.focusRequester(focus) else Modifier).semantics { contentDescription = name },
+            enabled = on, singleLine = true, textStyle = TextStyle(paint.onBack, 16.sp, FontWeight.Medium, fontFamily = face), cursorBrush = SolidColor(paint.main),
+            keyboardOptions = KeyboardOptions(KeyboardCapitalization.Sentences, keyboardType = if (digits) KeyboardType.Number else KeyboardType.Text, imeAction = ImeAction.Done),
+            keyboardActions = KeyboardActions { if (onDone != null) onDone() else keys.clearFocus() },
+            decorationBox = { field ->
+                Column(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(if (material && label != null) 16.dp else 12.dp)).background(paint.high).heightIn(min = 48.dp).padding(14.dp, 8.dp),
+                    Arrangement.Center,
+                ) {
+                    if (label != null && material) Words(label, 12.sp, color = paint.quiet)
+                    Box { if (text.isEmpty()) Words(hint, 16.sp, color = paint.quiet); field() }
+                }
+            },
+        )
+    }
+}
+
+@Composable
+fun Menu(open: Boolean, onClose: () -> Unit, names: List<String>, chosen: Int = -1, onPick: (Int) -> Unit) {
+    DropdownMenu(open, onClose, containerColor = paint.high, shape = RoundedCornerShape(16.dp)) {
+        names.forEachIndexed { i, name ->
+            val on = i == chosen
+            DropdownMenuItem(
+                { Words(name, 15.sp, if (on) FontWeight.SemiBold else FontWeight.Normal) }, { onClose(); onPick(i) },
+                trailingIcon = if (on) ({ Pic(Ic.Check, 18.dp) }) else null,
+            )
+        }
+    }
+}
+
+/** One of several. */
+@Composable
+fun Select(name: String, choice: Choice, modifier: Modifier = Modifier, on: Boolean = true, onPick: (UInt) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    val chosen = choice.chosen.toInt()
+    val value = choice.options.getOrElse(chosen) { "" }
+    Box(modifier) {
+        Row(
+            // (As wide as asked for, or as its text.)
+            Modifier.then(if (modifier == Modifier) Modifier else Modifier.fillMaxWidth()).heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp)).background(paint.high)
+                .clickable(on, role = Role.DropdownList) { open = true }.semantics { contentDescription = name; stateDescription = value }.padding(start = 14.dp, end = 10.dp),
+            Arrangement.spacedBy(6.dp), Alignment.CenterVertically,
+        ) {
+            Words(value, 15.sp, FontWeight.Medium, modifier = Modifier.weight(1f, fill = modifier != Modifier), lines = 2)
+            if (on) Pic(Ic.Down, 18.dp, paint.quiet)
+        }
+        Menu(open, { open = false }, choice.options, chosen) { onPick(it.toUInt()) }
+    }
+}
+
+// ── Asking ───────────────────────────────────────────────────────────────────
+
+@Composable
+fun TextBtn(text: String, on: Boolean = true, color: Color = paint.main, onClick: () -> Unit) {
+    Box(
+        Modifier.clip(CircleShape).clickable(on, role = Role.Button, onClick = onClick).heightIn(min = 48.dp).padding(horizontal = 14.dp).alpha(if (on) 1f else 0.5f),
+        Alignment.Center,
+    ) { Words(text, 15.sp, FontWeight.SemiBold, color) }
+}
+
+@Composable
+fun AskDialog(question: String, about: String?, yes: String, no: String, onClose: () -> Unit, onYes: () -> Unit) {
+    AlertDialog(
+        onClose, { TextBtn(yes, color = paint.error) { onClose(); onYes() } }, dismissButton = { TextBtn(no, onClick = onClose) },
+        title = { Words(question, 20.sp, FontWeight.SemiBold, lines = 4) }, text = about?.let { { Words(it, 15.sp, color = paint.quiet, lines = 6) } }, containerColor = paint.card,
+    )
+}
+
+@Composable
+fun NameDialog(title: String, yes: String, start: String, onClose: () -> Unit, onName: (String) -> Unit) {
+    var name by rememberSaveable { mutableStateOf(start) }
+    val focus = remember { FocusRequester() }
+    fun done() {
+        val typed = name
+        if (typed.isBlank()) return
+        // The page may go this instant, and would come back with the old name typed.
+        name = start
+        onClose()
+        onName(typed)
+    }
+    AlertDialog(
+        onClose, { TextBtn(yes, name.isNotBlank()) { done() } }, dismissButton = { TextBtn(say.cancel, onClick = onClose) },
+        title = { Words(title, 20.sp, FontWeight.SemiBold, lines = 2) }, text = { Field(say.playlistName, name, focus = focus, onDone = ::done) { name = it } }, containerColor = paint.card,
+    )
+    LaunchedEffect(Unit) { focus.requestFocus() }
+}
+
+// ── Rows that can be dragged to another place ────────────────────────────────
+
+class Moving<T>(val list: LazyListState, private val row: Float, private val key: (T) -> Any) {
+    var rows by mutableStateOf(emptyList<T>())
+    var held by mutableIntStateOf(-1)
+        private set
+    var far by mutableFloatStateOf(0f)
+        private set
+    private var from = -1
+
+    fun start(at: Int) { held = at; from = at; far = 0f }
+
+    fun by(y: Float) {
+        if (held < 0) return
+        far += y
+        while (far > row / 2 && held < rows.lastIndex) step(1)
+        while (far < -row / 2 && held > 0) step(-1)
+    }
+
+    private fun step(by: Int) {
+        // (Or the list would follow the row at its top.)
+        list.requestScrollToItem(list.firstVisibleItemIndex, list.firstVisibleItemScrollOffset)
+        rows = rows.toMutableList().apply { add(held + by, removeAt(held)) }
+        held += by
+        far -= by * row
+    }
+
+    /** Where it came from and went to. */
+    fun end() = (from to held).also { held = -1; far = 0f }
+
+    /** One place up or down, without dragging. */
+    fun move(at: Int, by: Int) = (at + by in rows.indices).also { if (it) rows = rows.toMutableList().apply { add(at + by, removeAt(at)) } }
+
+    /** At the edges the list moves on under the finger. */
+    suspend fun scroll() {
+        while (held >= 0) {
+            withFrameNanos {}
+            val info = list.layoutInfo
+            val me = rows.getOrNull(held)?.let { r -> info.visibleItemsInfo.find { it.key == key(r) } } ?: continue
+            val top = me.offset + far
+            val by = when {
+                top < info.viewportStartOffset + row / 2 -> -row / 6
+                top + row * 1.5f > info.viewportEndOffset - info.afterContentPadding -> row / 6
+                else -> 0f
+            }
+            if (by != 0f) by(list.scrollBy(by))
+        }
+    }
+}
+
+/** The rows shown stay as they were dropped until Rust has the new order. */
+@Composable
+fun <T> moving(rows: List<T>?, key: (T) -> Any): Moving<T> {
+    val list = rememberLazyListState()
+    val row = with(LocalDensity.current) { ROW.toPx() }
+    val moving = remember { Moving(list, row, key) }
+    remember(rows) { if (rows != null && moving.held < 0) moving.rows = rows; rows }
+    LaunchedEffect(moving.held >= 0) { moving.scroll() }
+    return moving
+}
+
+val ROW = 64.dp
+
+@Composable
+fun <T> LazyItemScope.movable(moving: Moving<T>, at: Int, onMove: (Int, Int) -> Unit): Modifier {
+    val place by rememberUpdatedState(at)
+    val (up, down) = say.moveUp to say.moveDown
+    fun step(by: Int) = moving.move(place, by).also { if (it) onMove(place, place + by) }
+    return (if (at == moving.held) Modifier.zIndex(1f).graphicsLayer { translationY = moving.far } else Modifier.animateItem(null, fadeOutSpec = null))
+        .height(ROW).semantics { customActions = listOf(CustomAccessibilityAction(up) { step(-1) }, CustomAccessibilityAction(down) { step(1) }) }
+}
+
+@Composable
+fun <T> Grip(moving: Moving<T>, at: Int, name: String, onMove: (Int, Int) -> Unit) {
+    val place by rememberUpdatedState(at)
+    val move by rememberUpdatedState(onMove)
+    Box(
+        Modifier.size(48.dp).pointerInput(moving) {
+            detectDragGestures(
+                onDragStart = { moving.start(place) },
+                onDragEnd = { val (from, to) = moving.end(); if (from != to) move(from, to) },
+                onDragCancel = { val (from, to) = moving.end(); if (from != to) move(from, to) },
+            ) { change, by -> change.consume(); moving.by(by.y) }
+        }.semantics { contentDescription = name },
+        Alignment.Center,
+    ) { Pic(Ic.Grip, 20.dp, paint.quiet) }
+}

@@ -54,7 +54,12 @@ import com.saravix.halo.ui.Go
 import com.saravix.halo.ui.HomePage
 import com.saravix.halo.ui.LibraryPage
 import com.saravix.halo.ui.ListPage
+import com.saravix.halo.ui.LyricSettingsPage
+import com.saravix.halo.ui.LyricsPage
 import com.saravix.halo.ui.PlayerPage
+import com.saravix.halo.ui.PlaylistSheet
+import com.saravix.halo.ui.PlaylistsPage
+import com.saravix.halo.ui.RulesPage
 import com.saravix.halo.ui.SearchPage
 import com.saravix.halo.ui.SettingsPage
 import com.saravix.halo.ui.SongSheet
@@ -63,8 +68,10 @@ import com.saravix.halo.ui.UpNextPage
 import com.saravix.halo.ui.Welcome
 import com.saravix.halo.ui.asked
 import com.saravix.halo.ui.paint
+import kotlinx.coroutines.launch
 import uniffi.halo_ffi.Action
 import uniffi.halo_ffi.Group
+import uniffi.halo_ffi.MainPage
 import uniffi.halo_ffi.Phone
 
 class MainActivity : ComponentActivity() {
@@ -120,6 +127,8 @@ private fun Root(app: App, allowed: Boolean, ask: () -> Unit) {
 private const val MAIN = "main"
 private const val SETTINGS = "settings"
 private const val APPEARANCE = "appearance"
+private const val LYRICS = "lyrics"
+private const val RULES = "rules:"
 
 private fun Group.key() = when (this) {
     is Group.Album -> "album:$name"
@@ -129,6 +138,8 @@ private fun Group.key() = when (this) {
     Group.RecentlyPlayed -> "played:"
     Group.MostPlayed -> "most:"
     Group.RecentlyAdded -> "added:"
+    is Group.Playlist -> "playlist:$id"
+    is Group.Smart -> "smart:$id"
 }
 
 private fun group(key: String): Group {
@@ -140,29 +151,45 @@ private fun group(key: String): Group {
         "played" -> Group.RecentlyPlayed
         "most" -> Group.MostPlayed
         "added" -> Group.RecentlyAdded
+        "playlist" -> Group.Playlist(name.toLong())
+        "smart" -> Group.Smart(name.toLong())
         else -> Group.All
     }
 }
 
 @Composable
 private fun Pages(app: App) {
-    var tab by rememberSaveable { mutableIntStateOf(0) }
+    var tab by rememberSaveable { mutableStateOf(MainPage.HOME) }
     var open by rememberSaveable { mutableStateOf(listOf(MAIN)) }
     var player by rememberSaveable { mutableStateOf(false) }
     var upNext by rememberSaveable { mutableStateOf(false) }
-    var menu by rememberSaveable { mutableStateOf<Long?>(null) }
+    var menu by rememberSaveable { mutableStateOf<Pair<Long, Long?>?>(null) }
+    var adding by rememberSaveable { mutableStateOf<Long?>(null) }
+    var lyrics by rememberSaveable { mutableStateOf(false) }
+    /** Whose lyrics; null: the playing song's, whichever that is. */
+    var sung by rememberSaveable { mutableStateOf<Long?>(null) }
     val kept = rememberSaveableStateHolder()
     val go = remember {
         object : Go {
-            fun to(page: String) { if (open.last() != page) open = open + page; player = false; upNext = false }
+            fun to(page: String) { if (open.last() != page) open = open + page; player = false; upNext = false; lyrics = false }
             override fun list(group: Group) = to(group.key())
             override fun settings() = to(SETTINGS)
             override fun appearance() = to(APPEARANCE)
             override fun back() { if (open.size > 1) open = open.dropLast(1) }
-            override fun menu(song: Long) { menu = song }
+            override fun menu(song: Long, row: Long?) { menu = song to row }
+            override fun rules(id: Long) = to("$RULES$id")
+            override fun lyricSettings() = to(LYRICS)
+            override fun lyrics(song: Long) { sung = song.takeIf { it != app.player.value?.now?.song }; lyrics = true }
+            override fun addTo(song: Long) { adding = song }
         }
     }
-    BackHandler(open.size > 1 || tab != 0) { if (open.size > 1) go.back() else tab = 0 }
+    BackHandler(open.size > 1 || tab != MainPage.HOME) { if (open.size > 1) go.back() else tab = MainPage.HOME }
+    LaunchedEffect(Unit) {
+        for ((list, rules) in app.opens) {
+            go.list(list)
+            if (rules && list is Group.Smart) go.rules(list.id)
+        }
+    }
 
     val controls by app.controls.collectAsStateWithLifecycle()
     val song = controls?.now?.song
@@ -179,25 +206,31 @@ private fun Pages(app: App) {
         kept.SaveableStateProvider(if (page == MAIN) "$MAIN$tab" else "${open.size}$page") {
             when (page) {
                 MAIN -> when (tab) {
-                    0 -> HomePage(go, room, playing, song)
-                    1 -> LibraryPage(go, room, song)
-                    else -> SearchPage(go, room, song)
+                    MainPage.HOME -> HomePage(go, room, playing, song)
+                    MainPage.LIBRARY -> LibraryPage(go, room, song)
+                    MainPage.PLAYLISTS -> PlaylistsPage(go, room)
+                    MainPage.SEARCH -> SearchPage(go, room, song)
                 }
-                SETTINGS -> SettingsPage(go, room, BuildConfig.VERSION_NAME)
+                SETTINGS -> SettingsPage(go, room)
                 APPEARANCE -> AppearancePage(go, room)
-                else -> ListPage(group(page), go, room, song)
+                LYRICS -> LyricSettingsPage(go, room)
+                else -> if (page.startsWith(RULES)) RulesPage(page.removePrefix(RULES).toLong(), go, room) else ListPage(group(page), go, room, song)
             }
         }
         Dock(tab, { tab = it; open = listOf(MAIN) }, { player = true }, Modifier.align(Alignment.BottomCenter).onSizeChanged { dock = it.height })
         AnimatedVisibility(player, enter = slideInVertically { it }, exit = slideOutVertically { it }) {
             BackHandler { player = false }
-            PlayerPage({ player = false }, { menu = it }, { upNext = true })
+            PlayerPage({ player = false }, { menu = it to null }, { upNext = true }) { sung = null; lyrics = true }
         }
         AnimatedVisibility(upNext, enter = slideInVertically { it }, exit = slideOutVertically { it }) {
             BackHandler { upNext = false }
             UpNextPage { upNext = false }
         }
-        menu?.let { SongSheet(it, go::list) { menu = null } }
+        AnimatedVisibility(lyrics, enter = slideInVertically { it }, exit = slideOutVertically { it }) {
+            LyricsPage(sung, go::lyricSettings) { lyrics = false }
+        }
+        menu?.let { (song, row) -> SongSheet(song, row, go) { menu = null } }
+        adding?.let { PlaylistSheet(it) { adding = null } }
         SnackbarHost(notes, Modifier.align(Alignment.BottomCenter).padding(bottom = room.calculateBottomPadding())) {
             Snackbar(it, shape = RoundedCornerShape(16.dp), containerColor = paint.onBack, contentColor = paint.back)
         }

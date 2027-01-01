@@ -44,13 +44,6 @@ pub fn update(app: &mut Halo, m: Msg) -> Task<Message> {
     }
 }
 
-fn about(id: &str) -> &'static str {
-    match id {
-        "lrclib" => "Open community database (lrclib.net), no account or key. Synced and plain lyrics.",
-        _ => "Apple Music catalogue (lrc.red), matched by title and length. Synced lyrics, shown with a link back to lrc.red.",
-    }
-}
-
 pub fn view(app: &Halo) -> Element<'_, Message> {
     let mut col = column![section_header(
         "Lyrics",
@@ -62,7 +55,7 @@ pub fn view(app: &Halo) -> Element<'_, Message> {
         } else {
             ui::muted("Not in this build", theme::SMALL).into()
         };
-        col = col.push(setting_row(s.name, about(s.id), control));
+        col = col.push(setting_row(s.name, lyrics::source_about(s.id), control));
     }
     col = col.push(
         container(

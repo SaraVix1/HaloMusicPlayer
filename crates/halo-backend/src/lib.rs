@@ -17,6 +17,7 @@ pub mod phone;
 pub mod platform;
 pub mod profile;
 pub mod scanner;
+pub mod smart_rules;
 pub mod watcher;
 
 pub use backend::{AppPaths, Backend, BackendEvent, APP_IDENTIFIER};

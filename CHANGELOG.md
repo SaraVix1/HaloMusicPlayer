@@ -10,6 +10,8 @@ A section describes the version as it ships, compared with the previous regular 
 
 ### Fixed
 - OGG files play. They showed up in the library, but Halo couldn't open them.
+- No more click or crackle when you jump to another place in a song, or skip to another song.
+- Smart playlists: a *Last played* rule with a date finds the right songs.
 
 ## 0.1.10
 

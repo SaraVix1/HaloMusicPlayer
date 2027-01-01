@@ -200,9 +200,13 @@ fn rule_to_sql(rule: &SmartPlaylistRule) -> Option<(String, Vec<rusqlite::types:
                     "lte" => "<=",
                     _ => unreachable!(),
                 };
-                let n: i64 = v.parse().ok()?;
-                ps.push(rusqlite::types::Value::Integer(n));
-                Some((format!("t.last_played_at {op_sql} ?"), ps))
+                // A date as typed (2026-01-31), or the seconds it is stored as.
+                if let Ok(n) = v.parse::<i64>() {
+                    ps.push(rusqlite::types::Value::Integer(n));
+                    return Some((format!("t.last_played_at {op_sql} ?"), ps));
+                }
+                ps.push(rusqlite::types::Value::Text(v.clone()));
+                Some((format!("t.last_played_at {op_sql} CAST(strftime('%s', ?) AS INTEGER)"), ps))
             }
             _ => None,
         },
@@ -488,7 +492,18 @@ pub fn get_smart_playlist_tracks(
         )
         .map_err(|e| e.to_string())?;
     let rules = fetch_rules(&conn, id)?;
-    let (sql, params) = build_tracks_query(&playlist, &rules);
+    drop(conn);
+    matching(db, &playlist, &rules)
+}
+
+/// The songs `rules` find, in the playlist's order; it needn't be saved.
+pub fn matching(
+    db: &Mutex<Connection>,
+    playlist: &SmartPlaylist,
+    rules: &[SmartPlaylistRule],
+) -> Result<Vec<SmartTrack>, String> {
+    let conn = db.lock().map_err(|e| e.to_string())?;
+    let (sql, params) = build_tracks_query(playlist, rules);
 
     let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
     let result = stmt.query_map(rusqlite::params_from_iter(&params), |row| {

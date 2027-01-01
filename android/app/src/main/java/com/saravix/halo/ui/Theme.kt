@@ -2,6 +2,7 @@ package com.saravix.halo.ui
 
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
@@ -21,8 +22,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import uniffi.halo_ffi.Choices
 import uniffi.halo_ffi.Colors
 import uniffi.halo_ffi.Look
+import uniffi.halo_ffi.Texts
+import uniffi.halo_ffi.choices
+import uniffi.halo_ffi.texts
 
 /** Rust's colours, as Compose draws them. */
 class Paint(
@@ -49,12 +54,17 @@ class Paint(
 
 private fun UInt.color() = Color(toInt())
 
-private val LocalLook = staticCompositionLocalOf<Look> { error("no look yet") }
-private val LocalPaint = staticCompositionLocalOf<Paint> { error("no look yet") }
+private val LocalLook = staticCompositionLocalOf<Look> { error("") }
+private val LocalPaint = staticCompositionLocalOf<Paint> { error("") }
 private val LocalFont = staticCompositionLocalOf<FontFamily> { FontFamily.Default }
 
 val look: Look @Composable @ReadOnlyComposable get() = LocalLook.current
 val paint: Paint @Composable @ReadOnlyComposable get() = LocalPaint.current
+/** Rust's fixed texts and choices. */
+private val fixed by lazy { texts() }
+val pick: Choices by lazy { choices() }
+val say: Texts get() = fixed
+
 val face: FontFamily @Composable @ReadOnlyComposable get() = LocalFont.current
 
 @Composable

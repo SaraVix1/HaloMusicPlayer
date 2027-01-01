@@ -1,9 +1,13 @@
 package com.saravix.halo.ui
 
+import android.provider.Settings
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.foundation.layout.size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
@@ -12,6 +16,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import uniffi.halo_ffi.Repeat
 
 /** Lucide's outlines (ISC license, lucide.dev) in Modern; Google's Material icons, rounded (Apache 2.0), in Material 3. */
 enum class Ic(private val material: String, private vararg val lucide: String) {
@@ -147,6 +152,30 @@ enum class Ic(private val material: String, private vararg val lucide: String) {
         "M11 5v11.17l-4.88 -4.88c-0.39 -0.39 -1.03 -0.39 -1.42 0c-0.39 0.39 -0.39 1.02 0 1.41l6.59 6.59c0.39 0.39 1.02 0.39 1.41 0l6.59 -6.59c0.39 -0.39 0.39 -1.02 0 -1.41c-0.39 -0.39 -1.02 -0.39 -1.41 0L13 16.17V5c0 -0.55 -0.45 -1 -1 -1s-1 0.45 -1 1z",
         "M12 5v14", "m19 12-7 7-7-7",
     ),
+    Playlists(
+        "M14 6L4 6c-0.55 0 -1 0.45 -1 1s0.45 1 1 1h10c0.55 0 1 -0.45 1 -1s-0.45 -1 -1 -1zM14 10L4 10c-0.55 0 -1 0.45 -1 1s0.45 1 1 1h10c0.55 0 1 -0.45 1 -1s-0.45 -1 -1 -1zM4 16h6c0.55 0 1 -0.45 1 -1s-0.45 -1 -1 -1L4 14c-0.55 0 -1 0.45 -1 1s0.45 1 1 1zM19 6c-1.1 0 -2 0.9 -2 2v6.18c-0.31 -0.11 -0.65 -0.18 -1 -0.18c-1.84 0 -3.28 1.64 -2.95 3.54c0.21 1.21 1.2 2.2 2.41 2.41c1.9 0.33 3.54 -1.11 3.54 -2.95L19 8h2c0.55 0 1 -0.45 1 -1s-0.45 -1 -1 -1h-2z",
+        "M16 5H3", "M11 12H3", "M11 19H3", "M21 16V5", "M15 16a3 3 0 1 0 6 0a3 3 0 1 0 -6 0z",
+    ),
+    Plus(
+        "M18 13h-5v5c0 0.55 -0.45 1 -1 1s-1 -0.45 -1 -1v-5H6c-0.55 0 -1 -0.45 -1 -1s0.45 -1 1 -1h5V6c0 -0.55 0.45 -1 1 -1s1 0.45 1 1v5h5c0.55 0 1 0.45 1 1s-0.45 1 -1 1z",
+        "M5 12h14", "M12 5v14",
+    ),
+    Edit(
+        "M3 17.46v3.04c0 0.28 0.22 0.5 0.5 0.5h3.04c0.13 0 0.26 -0.05 0.35 -0.15L17.81 9.94l-3.75 -3.75L3.15 17.1c-0.1 0.1 -0.15 0.22 -0.15 0.36zM20.71 7.04c0.39 -0.39 0.39 -1.02 0 -1.41l-2.34 -2.34c-0.39 -0.39 -1.02 -0.39 -1.41 0l-1.83 1.83l3.75 3.75l1.83 -1.83z",
+        "M21 6.800a2.800 2.800 0 0 0-4-4L3.800 16.200a2 2 0 0 0-.500.800L2 21.400a.500.500 0 0 0 .600.600L7 20.700a2 2 0 0 0 .800-.500z",
+    ),
+    Lyrics(
+        "M14 9c0 -2.04 1.24 -3.79 3 -4.57V4c0 -1.1 -0.9 -2 -2 -2H4C2.9 2 2.01 2.9 2.01 4L2 22l4 -4h9c1.1 0 2 -0.9 2 -2v-2.42C15.24 12.8 14 11.05 14 9zM10 14H6v-2h4V14zM13 11H6V9h7V11zM13 8H6V6h7V8zM20 6.18C19.69 6.07 19.35 6 19 6c-1.66 0 -3 1.34 -3 3c0 1.66 1.34 3 3 3s3 -1.34 3 -3V3h2V1h-4V6.18z",
+        "m11 7.600-8 10.400a2 2 0 0 0 3 3l10.400-8", "M12 7a5 5 0 1 0 10 0a5 5 0 1 0 -10 0z",
+    ),
+    Speed(
+        "M19.46 10a1 1 0 0 0 -0.07 1a7.55 7.55 0 0 1 0.52 1.81a8 8 0 0 1 -0.69 4.73a1 1 0 0 1 -0.89 0.53H5.68a1 1 0 0 1 -0.89 -0.54A8 8 0 0 1 13 6.06a7.69 7.69 0 0 1 2.11 0.56a1 1 0 0 0 1 -0.07a1 1 0 0 0 -0.17 -1.76A10 10 0 0 0 3.35 19a2 2 0 0 0 1.72 1h13.85a2 2 0 0 0 1.74 -1a10 10 0 0 0 0.55 -8.89a1 1 0 0 0 -1.75 -0.11zM10.59 12.59a2 2 0 0 0 2.83 2.83l5.66 -8.49z",
+        "m12 14 4-4", "M3.300 19a10 10 0 1 1 17.300 0",
+    ),
+    Calendar(
+        "M17 2c-0.55 0 -1 0.45 -1 1v1H8V3c0 -0.55 -0.45 -1 -1 -1S6 2.45 6 3v1H5C3.89 4 3.01 4.9 3.01 6L3 20c0 1.1 0.89 2 2 2h14c1.1 0 2 -0.9 2 -2V6c0 -1.1 -0.9 -2 -2 -2h-1V3C18 2.45 17.55 2 17 2zM19 20H5V10h14V20zM11 13c0 -0.55 0.45 -1 1 -1s1 0.45 1 1s-0.45 1 -1 1S11 13.55 11 13zM7 13c0 -0.55 0.45 -1 1 -1s1 0.45 1 1s-0.45 1 -1 1S7 13.55 7 13zM15 13c0 -0.55 0.45 -1 1 -1s1 0.45 1 1s-0.45 1 -1 1S15 13.55 15 13zM11 17c0 -0.55 0.45 -1 1 -1s1 0.45 1 1s-0.45 1 -1 1S11 17.55 11 17zM7 17c0 -0.55 0.45 -1 1 -1s1 0.45 1 1s-0.45 1 -1 1S7 17.55 7 17zM15 17c0 -0.55 0.45 -1 1 -1s1 0.45 1 1s-0.45 1 -1 1S15 17.55 15 17z",
+        "M8 2v4", "M16 2v4", "M3 10h18", "M5 4h14a2 2 0 0 1 2 2v14a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-14a2 2 0 0 1 2 -2z",
+    ),
     ;
 
     private val rounded by lazy { image { addPath(nodes(material), fill = BLACK) } }
@@ -170,7 +199,7 @@ enum class Ic(private val material: String, private vararg val lucide: String) {
 
     // (Arrows and lists turn round where people read from right to left.)
     private fun image(paths: ImageVector.Builder.() -> Unit) =
-        ImageVector.Builder(name, 24.dp, 24.dp, 24f, 24f, autoMirror = this == Back || this == Right || this == Queue || this == UpNext).apply(paths).build()
+        ImageVector.Builder(name, 24.dp, 24.dp, 24f, 24f, autoMirror = this == Back || this == Right || this == Queue || this == UpNext || this == Playlists).apply(paths).build()
 }
 
 private val BLACK = SolidColor(Color.Black)

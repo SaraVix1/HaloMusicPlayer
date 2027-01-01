@@ -6,10 +6,12 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import uniffi.halo_ffi.Action
+import uniffi.halo_ffi.Group
 import uniffi.halo_ffi.Halo
 import uniffi.halo_ffi.Listener
 import uniffi.halo_ffi.Places
 import uniffi.halo_ffi.PlayerView
+import uniffi.halo_ffi.Scanning
 
 /** Holds what Rust reports, for the screens and Android's controls. No decisions here. */
 class App : Application(), Listener {
@@ -23,7 +25,9 @@ class App : Application(), Listener {
     val queue = MutableStateFlow(0)
     /** Counts up when the look or its colours changed. */
     val looks = MutableStateFlow(0)
-    val scanning = MutableStateFlow<String?>(null)
+    val scanning = MutableStateFlow<Scanning?>(null)
+    /** New playlists to show; true: with the rule editor. */
+    val opens = Channel<Pair<Group, Boolean>>(Channel.BUFFERED)
     /** To tell the user, once each. */
     val notes = Channel<String>(Channel.BUFFERED)
 
@@ -46,9 +50,10 @@ class App : Application(), Listener {
     override fun player(view: PlayerView) { player.value = view }
     override fun controls(view: PlayerView) { controls.value = view }
     override fun library() { changes.update { it + 1 } }
-    override fun scanning(text: String?) { scanning.value = text }
+    override fun scanning(now: Scanning?) { scanning.value = now }
     override fun look() { looks.update { it + 1 } }
     override fun queue() { queue.update { it + 1 } }
     override fun done(text: String) { notes.trySend(text) }
+    override fun open(list: Group, rules: Boolean) { opens.trySend(list to rules) }
     override fun problem(text: String) { notes.trySend(text) }
 }

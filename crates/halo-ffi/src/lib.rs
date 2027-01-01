@@ -7,7 +7,10 @@
 
 #[cfg(target_os = "android")]
 mod android;
+mod lyrics;
+mod playlists;
 mod screens;
+mod words;
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Sender};
@@ -17,13 +20,15 @@ use std::time::{Duration, Instant};
 use halo_backend::audio::output::{self, Route};
 use halo_backend::audio::PlaybackStatus;
 use halo_backend::commands::player::FullPlayerState;
-use halo_backend::commands::{folders, library, player, scan, search, sessions, stats};
+use halo_backend::commands::{folders, library, lyrics as words_of, player, playlists as lists, scan, search, sessions, stats};
 use halo_backend::looks::{self, Colors, Mode, Pick, Switch};
 use halo_backend::phone::{self, PhoneEvent};
 use halo_backend::{AppPaths, Backend, BackendEvent};
 use halo_core::queue::RepeatMode;
 
-use screens::{HomeView, Group, SearchView, SongList, SongMenu, Tab, TileList, UpNext};
+use lyrics::{LyricsHits, LyricsQuery, LyricsView, SourceView};
+use playlists::{PlaylistsView, RuleDraft, RulesStart, Shown};
+use screens::{Group, HomeView, Kind, SearchView, SongList, SongMenu, Tab, TileList, UpNext};
 
 uniffi::setup_scaffolding!();
 
@@ -71,8 +76,8 @@ pub enum Repeat {
 /// What the user or Android wants.
 #[derive(uniffi::Enum)]
 pub enum Action {
-    /// From `song` on, or from the start.
-    PlayList { list: Group, song: Option<i64> },
+    /// From the row `from` on ([`screens::Song::key`]), or from the start.
+    PlayList { list: Group, from: Option<i64> },
     /// In a new random order, with shuffle on.
     ShuffleList { list: Group },
     /// Now, with what was up next still after it.
@@ -96,6 +101,20 @@ pub enum Action {
     /// Places in "Up next", from 0.
     MoveUpNext { from: u32, to: u32 },
     ClearUpNext,
+    /// Makes a playlist: with `song` in it, or opens it.
+    NewPlaylist { name: String, smart: bool, song: Option<i64> },
+    AddToPlaylist { playlist: i64, song: i64 },
+    RenamePlaylist { id: i64, name: String },
+    DeletePlaylist { list: Group },
+    /// `key`: the row ([`screens::Song::key`]).
+    RemoveFromPlaylist { key: i64 },
+    /// `to`: the new place, from 0.
+    MoveInPlaylist { key: i64, to: u32 },
+    SaveRules { id: i64, draft: RuleDraft },
+    SaveLyrics { song: i64, text: String },
+    /// Plays `song` from a line of its lyrics.
+    PlayFrom { song: i64, ms: u64 },
+    TurnLyrics { source: String, on: bool },
     /// The same number again takes them away.
     Stars { song: i64, stars: u8 },
     SortBy { tab: Tab, option: u32 },
@@ -194,6 +213,8 @@ pub struct Playing {
     pub stars: u8,
     /// "FLAC"
     pub format: String,
+    /// "More for Low Tide"
+    pub more: String,
 }
 
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
@@ -205,12 +226,22 @@ pub struct PlayerView {
     pub speed: f32,
     pub shuffle: bool,
     pub repeat: Repeat,
+    /// "This song"
+    pub repeat_text: String,
 }
 
 #[derive(uniffi::Record)]
 pub struct FolderView {
     pub id: i64,
     pub path: String,
+}
+
+#[derive(Debug, PartialEq, uniffi::Record)]
+pub struct Scanning {
+    /// "5 of 20 songs"
+    pub count: String,
+    /// "Looking for new songs: 5 of 20 songs"
+    pub text: String,
 }
 
 /// Called from Halo's threads, never the screen's.
@@ -225,11 +256,13 @@ pub trait Listener: Send + Sync {
     /// Another look, or other colours.
     fn look(&self);
     /// `None`: done.
-    fn scanning(&self, text: Option<String>);
+    fn scanning(&self, now: Option<Scanning>);
     /// "Up next" changed.
     fn queue(&self);
     /// Something was done that the screen doesn't show by itself.
     fn done(&self, text: String);
+    /// Show this new playlist; `rules`: with its rule editor.
+    fn open(&self, list: Group, rules: bool);
     fn problem(&self, text: String);
 }
 
@@ -283,7 +316,7 @@ impl Halo {
         Ok(screens::tiles(tab, &self.backend)?)
     }
 
-    pub fn find(&self, text: String, only: Option<Tab>) -> Result<SearchView, Problem> {
+    pub fn find(&self, text: String, only: Option<Kind>) -> Result<SearchView, Problem> {
         Ok(screens::find(text, only, self.backend.db())?)
     }
 
@@ -297,6 +330,47 @@ impl Halo {
 
     pub fn menu(&self, song: i64) -> Result<SongMenu, Problem> {
         Ok(screens::menu(song, self.backend.db())?)
+    }
+
+    pub fn playlists(&self, shown: Shown) -> Result<PlaylistsView, Problem> {
+        Ok(playlists::all(shown, self.backend.db())?)
+    }
+
+    pub fn rules(&self, id: i64) -> Result<RulesStart, Problem> {
+        Ok(playlists::start_rules(id, self.backend.db())?)
+    }
+
+    /// "37 songs match right now"
+    pub fn count_rules(&self, draft: RuleDraft) -> Result<String, Problem> {
+        Ok(playlists::count_rules(&draft, self.backend.db())?)
+    }
+
+    /// The lyrics the phone has; asks nobody.
+    pub fn lyrics(&self, song: i64) -> Result<LyricsView, Problem> {
+        Ok(lyrics::local(song, &self.backend)?)
+    }
+
+    /// Looks for them online: only while they are shown. Slow.
+    pub fn find_lyrics(&self, song: i64) -> Result<LyricsView, Problem> {
+        Ok(lyrics::online(song, &self.backend)?)
+    }
+
+    pub fn lyrics_query(&self, song: i64) -> Result<LyricsQuery, Problem> {
+        Ok(lyrics::query(song, &self.backend)?)
+    }
+
+    /// Everything the sources have for `query`. Slow.
+    pub fn search_lyrics(&self, song: i64, query: LyricsQuery) -> Result<LyricsHits, Problem> {
+        Ok(lyrics::search(song, query, &self.backend)?)
+    }
+
+    /// The lyrics as text to edit.
+    pub fn lyrics_text(&self, song: i64) -> Result<String, Problem> {
+        Ok(words_of::get_lyrics(self.backend.clone(), song)?.as_text())
+    }
+
+    pub fn lyric_sources(&self) -> Vec<SourceView> {
+        lyrics::sources(&self.backend)
     }
 
     /// Slow the first time for a song: reads all of it.
@@ -340,8 +414,8 @@ fn work(backend: &Backend, listener: Arc<dyn Listener>) -> Result<Sender<Action>
 fn act(app: &Backend, action: Action, listener: &Arc<dyn Listener>) -> Result<(), String> {
     let b = || app.clone();
     match action {
-        Action::PlayList { list, song } => {
-            let (ids, start) = screens::to_play(&list, song, false, app)?;
+        Action::PlayList { list, from } => {
+            let (ids, start) = screens::to_play(&list, from, false, app)?;
             player::set_queue_and_play(b(), ids, start)
         }
         Action::ShuffleList { list } => {
@@ -380,6 +454,38 @@ fn act(app: &Backend, action: Action, listener: &Arc<dyn Listener>) -> Result<()
         Action::Unqueue { entry } => player::remove_from_queue(b(), entry),
         Action::MoveUpNext { from, to } => player::move_up_next(b(), from as usize, to as usize),
         Action::ClearUpNext => player::clear_up_next(b()),
+        Action::NewPlaylist { name, smart, song } => {
+            let list = playlists::create(&name, smart, song, app.db())?;
+            listener.library();
+            match (song, &list) {
+                (Some(_), Group::Playlist { id }) => listener.done(playlists::added(*id, app.db())?),
+                _ => listener.open(list, smart),
+            }
+            Ok(())
+        }
+        Action::AddToPlaylist { playlist, song } => {
+            listener.done(playlists::add(playlist, song, app.db())?);
+            listener.library();
+            Ok(())
+        }
+        Action::RenamePlaylist { id, name } => playlists::rename(id, &name, app.db()).map(|()| listener.library()),
+        Action::DeletePlaylist { list } => playlists::delete(&list, app.db()).map(|()| listener.library()),
+        Action::RemoveFromPlaylist { key } => lists::remove_from_playlist(key, app.db()).map(|()| listener.library()),
+        Action::MoveInPlaylist { key, to } => {
+            let moved = lists::reorder_playlist_track(key, to.into(), app.db());
+            // (Also when it failed: the screen has moved it already.)
+            listener.library();
+            moved
+        }
+        Action::SaveRules { id, draft } => playlists::save_rules(id, &draft, app.db()).map(|()| listener.library()),
+        Action::SaveLyrics { song, text } => words_of::save_lyrics(app.db(), song, text).map(|()| listener.library()),
+        Action::PlayFrom { song, ms } => {
+            if player::get_player_state(b())?.current_track.map(|t| t.track_id) != Some(song) {
+                player::play_now(b(), song)?;
+            }
+            player::seek_to(b(), ms)
+        }
+        Action::TurnLyrics { source, on } => words_of::set_source_enabled(app.db(), source, on).map(|()| listener.library()),
         Action::Stars { song, stars } => {
             let same = library::get_track(song, app.db())?.rating == i64::from(stars);
             stats::set_rating(b(), song, if same { 0 } else { stars.into() })?;
@@ -465,7 +571,10 @@ fn listen(backend: &Backend, listener: Arc<dyn Listener>) -> Result<(), String> 
                     }
                     BackendEvent::LibraryChanged => listener.library(),
                     BackendEvent::ScanProgress(p) => {
-                        listener.scanning((!p.done).then(|| format!("{} of {} songs", p.current, p.total)));
+                        listener.scanning((!p.done).then(|| {
+                            let count = format!("{} of {} songs", p.current, p.total);
+                            Scanning { text: format!("Looking for new songs: {count}"), count }
+                        }));
                     }
                     _ => {}
                 }
@@ -488,9 +597,10 @@ fn goes_on(old: &PlayerView, since: Duration, new: &PlayerView) -> bool {
 
 fn view(s: &FullPlayerState) -> PlayerView {
     PlayerView {
-        now: s.current_track.as_ref().map(|t| Playing {
+        now: s.current_track.as_ref().map(|t| (t, title(t.title.clone(), &t.file_path))).map(|(t, title)| Playing {
             song: t.track_id,
-            title: title(t.title.clone(), &t.file_path),
+            more: screens::more(&title),
+            title,
             artist: screens::people(&t.artists),
             album: t.album_name.clone().unwrap_or_default(),
             cover: t.album_art_path.clone(),
@@ -507,6 +617,12 @@ fn view(s: &FullPlayerState) -> PlayerView {
             RepeatMode::All => Repeat::All,
             RepeatMode::One => Repeat::One,
         },
+        repeat_text: match s.repeat {
+            RepeatMode::Off => "Off",
+            RepeatMode::All => "All",
+            RepeatMode::One => "This song",
+        }
+        .into(),
     }
 }
 
@@ -521,6 +637,12 @@ pub fn clock(ms: u64) -> String {
     }
 }
 
+/// "1:36 of 4:12"
+#[uniffi::export]
+pub fn clock_of(ms: u64, length_ms: u64) -> String {
+    format!("{} of {}", clock(ms), clock(length_ms))
+}
+
 /// The title, or the file's name without one.
 fn title(title: Option<String>, file: &str) -> String {
     title.filter(|t| !t.trim().is_empty()).unwrap_or_else(|| {
@@ -533,7 +655,7 @@ mod tests {
     use super::*;
 
     fn at(position_ms: u64, is_playing: bool) -> PlayerView {
-        PlayerView { now: None, is_playing, position_ms, speed: 1.0, shuffle: false, repeat: Repeat::Off }
+        PlayerView { now: None, is_playing, position_ms, speed: 1.0, shuffle: false, repeat: Repeat::Off, repeat_text: String::new() }
     }
 
     #[test]
