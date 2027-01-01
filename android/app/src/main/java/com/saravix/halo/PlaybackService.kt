@@ -48,7 +48,7 @@ class PlaybackService : MediaSessionService() {
         super.onCreate()
         val app = application as App
         val player = Remote(app)
-        fun open(books: Boolean) = Intent(this, if (books) BooksActivity::class.java else MainActivity::class.java)
+        fun open(books: Boolean) = Intent(this, if (books) BooksActivity::class.java else MainActivity::class.java).setAction(PLAYING)
             .let { PendingIntent.getActivity(this, if (books) 1 else 0, it, PendingIntent.FLAG_IMMUTABLE) }
         setMediaNotificationProvider(DefaultMediaNotificationProvider(this).apply { setSmallIcon(R.drawable.ic_playing) })
         val session = MediaSession.Builder(this, player).setSessionActivity(open(false)).build().also(::addSession)
