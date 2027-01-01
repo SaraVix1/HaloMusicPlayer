@@ -21,6 +21,7 @@ mod screens;
 mod sleep;
 mod sound;
 mod tags;
+mod widget;
 mod words;
 
 use std::path::{Path, PathBuf};
@@ -53,6 +54,7 @@ use screens::{Group, HomeView, Kind, SearchView, SongList, SongMenu, Tab, TileLi
 use sleep::Sleeping;
 use sound::{Preset, SoundView};
 use tags::{CoverHits, Cut, TagForm, TagTarget};
+use widget::{Press, WidgetsView};
 
 uniffi::setup_scaffolding!();
 
@@ -110,6 +112,8 @@ pub enum Action {
     PlaySong { id: i64 },
     /// Goes on with the music where it stopped, or pauses it.
     Resume,
+    /// A button of a widget.
+    Widget { press: Press },
     // Android's controls: what plays, music or a book.
     Play,
     Pause,
@@ -360,6 +364,8 @@ pub trait Listener: Send + Sync {
     /// Show this page in the browser.
     fn browse(&self, link: String);
     fn problem(&self, text: String);
+    /// The widgets have to be drawn again. `ring`: only how far the song is.
+    fn widgets(&self, ring: bool);
 }
 
 #[derive(uniffi::Object)]
@@ -412,6 +418,11 @@ impl Halo {
             music(&s, &self.backend)?.now.and_then(|n| n.cover)
         };
         Ok(looks::look(&phone, cover.as_deref(), self.backend.db())?)
+    }
+
+    /// For the widgets. `heart`: one of them has room for it.
+    pub fn widgets(&self, phone: Phone, heart: bool) -> Result<WidgetsView, Problem> {
+        Ok(widget::view(&phone, heart, &self.backend, &self.listener)?)
     }
 
     pub fn home(&self) -> Result<HomeView, Problem> {
@@ -656,6 +667,7 @@ fn act(app: &Backend, action: Action, listener: &Arc<dyn Listener>) -> Result<()
         }
         Action::PlaySong { id } => player::play_now(b(), id),
         Action::Resume => sessions::resume_music(app),
+        Action::Widget { press } => widget::press(press, app, listener),
         Action::Play => phone::play(app),
         Action::Pause => phone::pause(app),
         Action::ControlNext => player::next_track(b()),
@@ -772,9 +784,9 @@ fn act(app: &Backend, action: Action, listener: &Arc<dyn Listener>) -> Result<()
             Ok(())
         }
         Action::Searched { text } => search::remember_search(&text, app.db()),
-        Action::PickLook { pick } => looks::set_pick(pick, app.db()).map(|()| listener.look()),
-        Action::PickMode { mode } => looks::set_mode(mode, app.db()).map(|()| listener.look()),
-        Action::Turn { switch, on } => looks::set_switch(switch, on, app.db()).map(|()| listener.look()),
+        Action::PickLook { pick } => looks::set_pick(pick, app.db()).map(|()| new_look(listener)),
+        Action::PickMode { mode } => looks::set_mode(mode, app.db()).map(|()| new_look(listener)),
+        Action::Turn { switch, on } => looks::set_switch(switch, on, app.db()).map(|()| new_look(listener)),
         Action::SaveTags { target, ids, texts, cover } => {
             let app = b();
             files::ask(listener, "Saving…", move || tags::plan(target, ids, &texts, cover, &app))
@@ -861,6 +873,11 @@ fn scan_aside(app: &Backend, listener: &Arc<dyn Listener>, all: bool) -> Result<
         .map_err(|e| e.to_string())
 }
 
+fn new_look(listener: &Arc<dyn Listener>) {
+    listener.look();
+    listener.widgets(false);
+}
+
 /// The waiting music may have changed: look again.
 static WAITING_STALE: AtomicBool = AtomicBool::new(false);
 
@@ -929,6 +946,7 @@ fn listen(backend: &Backend, listener: Arc<dyn Listener>) -> Result<(), String> 
             let mut song: Option<PlayerView> = None;
             let mut book: Option<Option<BookNow>> = None;
             let mut file = None;
+            let mut widgets = widget::Shown::default();
             while let Some(event) = events.blocking_recv() {
                 match event {
                     BackendEvent::PlayerState(s) => {
@@ -967,6 +985,9 @@ fn listen(backend: &Backend, listener: Arc<dyn Listener>) -> Result<(), String> 
                             shown = Some((c.clone(), Instant::now()));
                             listener.controls(c);
                         }
+                        if let Some(ring) = widgets.next(&v, b.as_ref()) {
+                            listener.widgets(ring);
+                        }
                         if song.as_ref() != Some(&v) {
                             song = Some(v.clone());
                             listener.player(v);
@@ -984,7 +1005,7 @@ fn listen(backend: &Backend, listener: Arc<dyn Listener>) -> Result<(), String> 
                         listener.books(audiobooks::get_settings(app.db()).is_ok_and(|s| s.enabled));
                         listener.library();
                         // (The song's cover may be another: its colours too.)
-                        listener.look();
+                        new_look(&listener);
                         refresh(&app);
                     }
                     BackendEvent::BookProgress => {

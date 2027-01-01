@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -37,6 +38,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -51,6 +53,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -59,7 +62,9 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.min
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.saravix.halo.App
@@ -108,29 +113,53 @@ fun Books(app: App) {
         kept.removeState("${open.size}${open.last()}")
         open = open.dropLast(1)
     }
-    fun book(key: String) = to("$BOOK$key")
-    BackHandler(open.size > 1) { back() }
+    val page = open.last()
+    val now by app.book.collectAsStateWithLifecycle()
+    val shelf by app.shelf.collectAsStateWithLifecycle()
+    val books = asked(shelf) { it.books("") }
+    // On a tablet, the books and the open one stand side by side.
+    val two = space != Space.Phone && !books.isNullOrEmpty() && (page == SHELF || page == SEARCH || page.startsWith(BOOK))
+    val lists = open.filter { !it.startsWith(BOOK) }
+    val beside = if (!two) null else {
+        val picked = open.lastOrNull { it.startsWith(BOOK) }?.removePrefix(BOOK)
+        picked?.takeIf { key -> books.any { it.key == key } } ?: now?.key ?: books?.firstOrNull()?.key
+    }
+    fun book(key: String) { if (two) open = lists + "$BOOK$key" else to("$BOOK$key") }
+    BackHandler(if (two) lists.size > 1 else open.size > 1) {
+        if (two) { kept.removeState("${lists.size}${lists.last()}"); open = lists.dropLast(1) + open.filter { it.startsWith(BOOK) } } else back()
+    }
 
     var bar by remember { mutableIntStateOf(0) }
     val edge = WindowInsets.systemBars.asPaddingValues()
-    val page = open.last()
-    val barred = !page.startsWith(BOOK) && !page.startsWith(TAGS) && (page != SHELF || below)
+    val barred = if (two) now != null && now?.key != beside else !page.startsWith(BOOK) && !page.startsWith(TAGS) && (page != SHELF || below)
     val end = if (barred && bar > 0) with(LocalDensity.current) { bar.toDp() } else edge.calculateBottomPadding()
     val room = PaddingValues(top = edge.calculateTopPadding(), bottom = end + 12.dp)
 
-    Box(Modifier.fillMaxSize().background(paint.back)) {
-        kept.SaveableStateProvider("${open.size}$page") {
+    @Composable
+    fun Page(at: Int, page: String, modifier: Modifier) = Box(modifier) {
+        kept.SaveableStateProvider("$at$page") {
             when (page) {
-                SHELF -> ShelfPage(room, ::book, { to(SEARCH) }, { to(SETTINGS) }) { below = it }
-                SEARCH -> BookSearch(room, ::back, ::book)
+                SHELF -> ShelfPage(room, beside, ::book, { open = listOf(SHELF, SEARCH) + open.filter { it.startsWith(BOOK) } }, { to(SETTINGS) }) { below = it }
+                SEARCH -> BookSearch(room, beside, { if (two) open = listOf(SHELF) + open.filter { it.startsWith(BOOK) } else back() }, ::book)
                 SETTINGS -> BookSettingsPage(room, ::back, { to(APPEARANCE) }) { to(SOUND) }
                 APPEARANCE -> AppearancePage(::back, room)
                 SOUND -> SoundPage(::back, room)
                 else -> if (page.startsWith(TAGS)) TagsPage(TagTarget.Book(page.removePrefix(TAGS)), ::back, room)
-                else BookPage(page.removePrefix(BOOK), room, ::back, { to("$TAGS${page.removePrefix(BOOK)}") }) { sleep = true }
+                else BookPage(page.removePrefix(BOOK), room, if (two) null else ::back, { to("$TAGS${page.removePrefix(BOOK)}") }) { sleep = true }
             }
         }
-        if (barred) BookBar(::book, Modifier.align(Alignment.BottomCenter).onSizeChanged { bar = it.height })
+    }
+
+    Box(Modifier.fillMaxSize().background(paint.back)) {
+        val half = if (two) min(420.dp, LocalConfiguration.current.screenWidthDp.dp * 0.42f) else if (space == Space.Phone) Dp.Unspecified else READABLE
+        if (two) Row(Modifier.fillMaxSize()) {
+            Page(lists.size, lists.last(), Modifier.width(half).fillMaxHeight())
+            // (Its own margin keeps it in reach of the eye on a very wide screen.)
+            Box(Modifier.weight(1f).fillMaxHeight(), Alignment.TopCenter) {
+                beside?.let { key -> key(key) { Page(lists.size + 1, "$BOOK$key", Modifier.widthIn(max = READABLE).fillMaxSize()) } }
+            }
+        } else Page(open.size, page, Modifier.align(Alignment.TopCenter).widthIn(max = half).fillMaxSize())
+        if (barred) BookBar(::book, Modifier.align(if (two) Alignment.BottomStart else Alignment.BottomCenter).widthIn(max = half).onSizeChanged { bar = it.height })
         if (sleep) SleepSheet(book = true) { sleep = false }
         val question by app.question.collectAsStateWithLifecycle()
         question?.let { JumpDialog(it) { app.question.value = null } }
@@ -182,8 +211,9 @@ private fun SkipBtn(key: String, forward: Boolean, color: androidx.compose.ui.gr
 
 // ── The first page ───────────────────────────────────────────────────────────
 
+/** [beside]: the book that is open beside it, on a tablet. */
 @Composable
-private fun ShelfPage(room: PaddingValues, onBook: (String) -> Unit, onSearch: () -> Unit, onSettings: () -> Unit, onBelow: (Boolean) -> Unit) {
+private fun ShelfPage(room: PaddingValues, beside: String?, onBook: (String) -> Unit, onSearch: () -> Unit, onSettings: () -> Unit, onBelow: (Boolean) -> Unit) {
     val app = app
     val shelf by app.shelf.collectAsStateWithLifecycle()
     val scanning by app.scanning.collectAsStateWithLifecycle()
@@ -194,7 +224,7 @@ private fun ShelfPage(room: PaddingValues, onBook: (String) -> Unit, onSearch: (
     LaunchedEffect(gone) { onBelow(gone) }
     LazyColumn(Modifier.fillMaxSize(), list, room) {
         item {
-            BigTitle(say.books) {
+            BigTitle(say.books, if (look.material) (if (beside != null) 28.sp else 34.sp) else if (beside != null) capped(22.sp, 1.1f) else 28.sp) {
                 if (!books.isNullOrEmpty()) IconBtn(Ic.Search, say.searchBooks, onClick = onSearch)
                 IconBtn(Ic.Settings, say.bookSettings, onClick = onSettings)
             }
@@ -205,10 +235,10 @@ private fun ShelfPage(room: PaddingValues, onBook: (String) -> Unit, onSearch: (
             item { Box(Modifier.fillMaxWidth().padding(16.dp), Alignment.Center) { Pill(say.bookFolders, Ic.Folder, strong = true, onClick = onSettings) } }
             return@LazyColumn
         }
-        now?.let { b -> item { LastBook(b) { onBook(b.key) } } }
+        if (beside == null) now?.let { b -> item { LastBook(b) { onBook(b.key) } } }
         item { Box(Modifier.padding(top = 10.dp)) { Heading(say.yourBooks) } }
         // (What was heard is saved now and then: the one that plays knows better.)
-        items(books, key = { it.key }) { b -> BookRow(b, now?.takeIf { it.key == b.key && b.heard != null }?.left ?: b.about) { onBook(b.key) } }
+        items(books, key = { it.key }) { b -> BookRow(b, now?.takeIf { it.key == b.key && b.heard != null }?.left ?: b.about, b.key == beside) { onBook(b.key) } }
     }
 }
 
@@ -237,9 +267,10 @@ private fun LastBook(b: BookNow, onOpen: () -> Unit) {
 }
 
 @Composable
-private fun BookRow(b: BookTile, about: String = b.about, onOpen: () -> Unit) {
+private fun BookRow(b: BookTile, about: String = b.about, chosen: Boolean = false, onOpen: () -> Unit) {
     Row(
-        Modifier.fillMaxWidth().padding(horizontal = 8.dp).clip(RoundedCornerShape(16.dp)).clickable(onClick = onOpen).padding(12.dp, 8.dp),
+        Modifier.fillMaxWidth().padding(horizontal = 8.dp).clip(RoundedCornerShape(16.dp)).then(if (chosen) Modifier.background(paint.card) else Modifier).clickable(onClick = onOpen)
+            .semantics { selected = chosen }.padding(12.dp, 8.dp),
         Arrangement.spacedBy(14.dp), Alignment.CenterVertically,
     ) {
         Cover(b.cover, 72.dp, RoundedCornerShape(if (look.material) 14.dp else 10.dp), empty = Ic.Book)
@@ -257,7 +288,7 @@ private fun BookRow(b: BookTile, about: String = b.about, onOpen: () -> Unit) {
 }
 
 @Composable
-private fun BookSearch(room: PaddingValues, onBack: () -> Unit, onBook: (String) -> Unit) {
+private fun BookSearch(room: PaddingValues, beside: String?, onBack: () -> Unit, onBook: (String) -> Unit) {
     val app = app
     var text by rememberSaveable { mutableStateOf("") }
     var settled by rememberSaveable { mutableStateOf("") }
@@ -275,7 +306,7 @@ private fun BookSearch(room: PaddingValues, onBack: () -> Unit, onBook: (String)
         val keys = WindowInsets.ime.asPaddingValues().calculateBottomPadding()
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = maxOf(room.calculateBottomPadding(), keys))) {
             if (books?.isEmpty() == true) item { Nothing(say.nothingFound, say.nothingFoundAbout, Ic.Book) }
-            items(books.orEmpty(), key = { it.key }) { BookRow(it) { onBook(it.key) } }
+            items(books.orEmpty(), key = { it.key }) { BookRow(it, chosen = it.key == beside) { onBook(it.key) } }
         }
     }
 }
@@ -283,7 +314,7 @@ private fun BookSearch(room: PaddingValues, onBack: () -> Unit, onBook: (String)
 // ── A book ───────────────────────────────────────────────────────────────────
 
 @Composable
-private fun BookPage(key: String, room: PaddingValues, onBack: () -> Unit, onTags: () -> Unit, onSleep: () -> Unit) {
+private fun BookPage(key: String, room: PaddingValues, onBack: (() -> Unit)?, onTags: () -> Unit, onSleep: () -> Unit) {
     val app = app
     val shelf by app.shelf.collectAsStateWithLifecycle()
     val playing by app.book.collectAsStateWithLifecycle()

@@ -4,10 +4,15 @@ import android.app.Application
 import android.content.ComponentName
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import kotlin.concurrent.thread
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import uniffi.halo_ffi.Action
 import uniffi.halo_ffi.BookNow
 import uniffi.halo_ffi.Group
@@ -15,6 +20,7 @@ import uniffi.halo_ffi.Halo
 import uniffi.halo_ffi.JumpView
 import uniffi.halo_ffi.Listener
 import uniffi.halo_ffi.Moved
+import uniffi.halo_ffi.Phone
 import uniffi.halo_ffi.Places
 import uniffi.halo_ffi.PlayerView
 import uniffi.halo_ffi.Scanning
@@ -85,11 +91,16 @@ class App : Application(), Listener {
         sound.follow()
     }
 
-    /** The second icon in the phone's list of apps. */
-    private fun icon(on: Boolean) {
-        val it = ComponentName(this, BooksActivity::class.java)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    /** What Rust picks the look from. */
+    fun phone(dark: Boolean) = Phone(Build.MANUFACTURER, dark, getColor(android.R.color.system_accent1_500).toUInt())
+
+    /** The second icon in the phone's list of apps, and its widget. */
+    private fun icon(on: Boolean) = listOf(BooksActivity::class.java, BooksWidget::class.java).forEach { part ->
+        val it = ComponentName(this, part)
         val now = packageManager.getComponentEnabledSetting(it) == PackageManager.COMPONENT_ENABLED_STATE_ENABLED
-        if (now == on) return
+        if (now == on) return@forEach
         val state = if (on) PackageManager.COMPONENT_ENABLED_STATE_ENABLED else PackageManager.COMPONENT_ENABLED_STATE_DEFAULT
         packageManager.setComponentEnabledSetting(it, state, PackageManager.DONT_KILL_APP)
     }
@@ -126,4 +137,5 @@ class App : Application(), Listener {
     override fun done(text: String) { tell(text) }
     override fun open(list: Group, rules: Boolean) { opens.trySend(list to rules) }
     override fun problem(text: String) { tell(text) }
+    override fun widgets(ring: Boolean) { scope.launch { Widgets.draw(this@App, ring) } }
 }

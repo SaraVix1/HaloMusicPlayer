@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android" android:id="@android:id/background" android:layout_width="match_parent" android:layout_height="match_parent" android:clipToOutline="true" android:padding="12dp">
+    <ImageView android:id="@+id/cover" android:layout_width="match_parent" android:layout_height="match_parent" android:importantForAccessibility="no" />
+    <ImageView android:id="@+id/track" android:layout_width="match_parent" android:layout_height="match_parent" android:importantForAccessibility="no" />
+    <ImageView android:id="@+id/ring" android:layout_width="match_parent" android:layout_height="match_parent" android:importantForAccessibility="no" />
+    <ImageView android:id="@+id/play" android:layout_width="52dp" android:layout_height="52dp" android:scaleType="center" android:clipToOutline="true" android:layout_gravity="center" />
+</FrameLayout>

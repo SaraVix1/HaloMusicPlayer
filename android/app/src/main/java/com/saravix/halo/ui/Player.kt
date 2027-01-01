@@ -20,6 +20,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
@@ -61,8 +63,11 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Velocity
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.min
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
@@ -96,16 +101,17 @@ private val MainPage.pic get() = when (this) {
     MainPage.SEARCH -> Ic.Search
 }
 
-/** The playing song and the main pages: one floating bar in Modern, Android's own shape in Material 3. */
+/** The playing song and the main pages ([pages]: not beside a [SideBar]): one floating bar in Modern, Android's own shape in Material 3. */
 @Composable
-fun Dock(chosen: MainPage, onPage: (MainPage) -> Unit, onOpen: () -> Unit, modifier: Modifier) {
+fun Dock(chosen: MainPage, onPage: (MainPage) -> Unit, onOpen: () -> Unit, modifier: Modifier, pages: Boolean = true) {
     val app = app
     val player by app.player.collectAsStateWithLifecycle()
     val v = player
     val now = v?.now
     // Sideways there is little height: all in one row.
     val flat = lowScreen
-    if (look.material) Lined(flat, modifier.fillMaxWidth().then(if (flat) Modifier.background(paint.card).navigationBarsPadding() else Modifier)) { part ->
+    if (now == null && !pages) return
+    if (look.material) Lined(flat, modifier.fillMaxWidth().then(if (flat) Modifier.background(paint.card).navigationBarsPadding() else if (!pages) Modifier.navigationBarsPadding() else Modifier)) { part ->
         if (now != null) Column(
             part.padding(horizontal = 8.dp).padding(bottom = if (flat) 0.dp else 8.dp).fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(paint.soft).clickable(onClickLabel = say.openPlayer, onClick = onOpen),
         ) {
@@ -122,19 +128,9 @@ fun Dock(chosen: MainPage, onPage: (MainPage) -> Unit, onOpen: () -> Unit, modif
                 Box(Modifier.fillMaxHeight().fillMaxWidth(v.at).clip(CircleShape).background(paint.main))
             }
         }
-        Row(part.fillMaxWidth().background(paint.card).then(if (flat) Modifier else Modifier.navigationBarsPadding()).padding(8.dp, 10.dp)) {
-            pick.pages.forEach { (page, name) ->
-                val on = page == chosen
-                val ic = page.pic
-                Column(
-                    Modifier.weight(1f).clip(RoundedCornerShape(16.dp)).clickable(role = Role.Tab) { onPage(page) }.semantics { selected = on }.padding(vertical = 2.dp),
-                    Arrangement.spacedBy(4.dp), Alignment.CenterHorizontally,
-                ) {
-                    Box(Modifier.size(64.dp, 32.dp).clip(CircleShape).background(if (on) paint.second else paint.card), Alignment.Center) { Pic(ic, 24.dp, if (on) paint.onSecond else paint.quiet) }
-                    Words(name, 12.sp, if (on) FontWeight.Bold else FontWeight.Medium, if (on) paint.onBack else paint.quiet)
-                }
-            }
-        }
+        if (pages) Row(part.fillMaxWidth().background(paint.card).then(if (flat) Modifier else Modifier.navigationBarsPadding()).padding(8.dp, 10.dp)) {
+            pick.pages.forEach { (page, name) -> PageBtn(page.pic, name, page == chosen, Modifier.weight(1f)) { onPage(page) } }
+        } else Gap(8.dp)
     } else Lined(
         flat, modifier.navigationBarsPadding().padding(12.dp, 0.dp, 12.dp, 10.dp).fillMaxWidth()
             .shadow(16.dp, RoundedCornerShape(28.dp)).clip(RoundedCornerShape(28.dp)).background(paint.card),
@@ -151,19 +147,124 @@ fun Dock(chosen: MainPage, onPage: (MainPage) -> Unit, onOpen: () -> Unit, modif
             IconBtn(if (v.isPlaying) Ic.Pause else Ic.Play, if (v.isPlaying) say.pause else say.play, filled = true) { app.send(Action.Toggle) }
             IconBtn(Ic.Next, say.next, pic = 22.dp, filled = true) { app.send(Action.Next) }
         }
-        Row(part.padding(8.dp, if (now == null || flat) 8.dp else 2.dp, 8.dp, 8.dp), Arrangement.spacedBy(4.dp)) {
-            pick.pages.forEach { (page, name) ->
-                val on = page == chosen
-                val ic = page.pic
+        if (pages) Row(part.padding(8.dp, if (now == null || flat) 8.dp else 2.dp, 8.dp, 8.dp), Arrangement.spacedBy(4.dp)) {
+            pick.pages.forEach { (page, name) -> PageBtn(page.pic, name, page == chosen, Modifier.weight(1f)) { onPage(page) } }
+        } else Gap(2.dp)
+    }
+}
+
+/** A main page's button: its picture above its name. */
+@Composable
+private fun PageBtn(ic: Ic, name: String, on: Boolean, modifier: Modifier, size: TextUnit = 12.sp, onClick: () -> Unit) {
+    if (look.material) Column(
+        modifier.clip(RoundedCornerShape(16.dp)).clickable(role = Role.Tab, onClick = onClick).semantics { selected = on }.padding(vertical = 2.dp),
+        Arrangement.spacedBy(4.dp), Alignment.CenterHorizontally,
+    ) {
+        Box(Modifier.size(64.dp, 32.dp).clip(CircleShape).background(if (on) paint.second else Color.Transparent), Alignment.Center) { Pic(ic, 24.dp, if (on) paint.onSecond else paint.quiet) }
+        Words(name, size, if (on) FontWeight.Bold else FontWeight.Medium, if (on) paint.onBack else paint.quiet)
+    } else {
+        val color = if (on) paint.onBack else paint.quiet
+        Column(
+            modifier.heightIn(min = 52.dp).clip(RoundedCornerShape(20.dp)).background(if (on) paint.high else paint.card)
+                .clickable(role = Role.Tab, onClick = onClick).semantics { selected = on }.padding(vertical = 6.dp),
+            Arrangement.spacedBy(3.dp, Alignment.CenterVertically), Alignment.CenterHorizontally,
+        ) {
+            Pic(ic, 22.dp, color)
+            Words(name, size, if (on) FontWeight.SemiBold else FontWeight.Medium, color)
+        }
+    }
+}
+
+// ── Tablets ──────────────────────────────────────────────────────────────────
+
+/** Room for the names beside the pictures (Modern). */
+private val roomy: Boolean @Composable get() = !look.material && LocalConfiguration.current.screenWidthDp >= 1200
+
+/** With the gap around it. */
+val barWidth: Dp @Composable get() = if (look.material) 96.dp else if (roomy) 216.dp else 108.dp
+
+/** The main pages and the settings, on a tablet's left. [chosen]: null in the settings. */
+@Composable
+fun SideBar(chosen: MainPage?, onPage: (MainPage) -> Unit, onSettings: () -> Unit, modifier: Modifier) {
+    val items: List<Triple<Ic, String, Pair<Boolean, () -> Unit>>> = pick.pages.map { (page, name) -> Triple(page.pic, name, (page == chosen) to { onPage(page) }) } +
+        Triple(Ic.Settings, say.settings, (chosen == null) to onSettings)
+    val shaped = if (look.material) Modifier.padding(8.dp, 40.dp, 8.dp, 0.dp)
+    else Modifier.padding(16.dp, 16.dp, 0.dp, 16.dp).fillMaxHeight().clip(RoundedCornerShape(24.dp)).background(paint.card)
+    Column(
+        modifier.systemBarsPadding().width(barWidth).then(shaped).verticalScroll(rememberScrollState()).padding(if (look.material) 0.dp else 12.dp, if (look.material) 0.dp else 16.dp),
+        Arrangement.spacedBy(if (look.material) 12.dp else 4.dp),
+    ) {
+        items.forEach { (ic, name, does) ->
+            val (on, open) = does
+            if (!roomy) PageBtn(ic, name, on, Modifier.fillMaxWidth(), capped(12.sp, 1.25f), open)
+            else Row(
+                Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp)).background(if (on) paint.high else paint.card)
+                    .clickable(role = Role.Tab, onClick = open).semantics { selected = on }.padding(horizontal = 14.dp),
+                Arrangement.spacedBy(14.dp), Alignment.CenterVertically,
+            ) {
                 val color = if (on) paint.onBack else paint.quiet
-                Column(
-                    Modifier.weight(1f).heightIn(min = 52.dp).clip(RoundedCornerShape(20.dp)).background(if (on) paint.high else paint.card)
-                        .clickable(role = Role.Tab) { onPage(page) }.semantics { selected = on }.padding(vertical = 6.dp),
-                    Arrangement.spacedBy(3.dp, Alignment.CenterVertically), Alignment.CenterHorizontally,
-                ) {
-                    Pic(ic, 22.dp, color)
-                    Words(name, 12.sp, if (on) FontWeight.SemiBold else FontWeight.Medium, color)
+                Pic(ic, 22.dp, color)
+                Words(name, 15.sp, if (on) FontWeight.SemiBold else FontWeight.Medium, color)
+            }
+        }
+    }
+}
+
+/** With the gap around it. */
+val sideWidth: Dp @Composable get() = if (LocalConfiguration.current.screenWidthDp >= 1200) 364.dp else 332.dp
+
+/** What plays, on a tablet's right: instead of its page, "Up next" and the lyrics. [onLyrics]: to search other lyrics (1) or edit them (2). */
+@Composable
+fun SidePlayer(tab: Int, onTab: (Int) -> Unit, go: Go, onLyrics: (Int) -> Unit, modifier: Modifier) {
+    val app = app
+    val player by app.player.collectAsStateWithLifecycle()
+    val v = player ?: return
+    val now = v.now ?: return
+    val material = look.material
+    val wave = if (material) null else asked(now.song) { it.wave(now.song, WAVE_BARS.toUInt()) }
+    BoxWithConstraints(
+        modifier.systemBarsPadding().width(sideWidth).padding(0.dp, 16.dp, 16.dp, 16.dp).fillMaxHeight().clip(RoundedCornerShape(if (material) 28.dp else 24.dp)).background(paint.card),
+    ) {
+        // The cover takes what the rest leaves, as long as it is worth it; lyrics need it more.
+        val side = min(maxWidth - 48.dp, maxHeight - 480.dp)
+        val large = side >= 140.dp && (tab == 0 || maxHeight >= 900.dp)
+        Column(Modifier.padding(top = if (large) 24.dp else 16.dp).fillMaxSize()) {
+            Column(Modifier.padding(horizontal = 24.dp)) {
+                if (large) Cover(now.cover, side, RoundedCornerShape(if (material) 28.dp else 12.dp), Modifier.align(Alignment.CenterHorizontally).size(side))
+                Row(Modifier.padding(top = if (large) 12.dp else 0.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+                    if (!large) Cover(now.cover, 64.dp, coverShape)
+                    Column(Modifier.weight(1f)) {
+                        Words(now.title, if (large) 22.sp else 18.sp, FontWeight.SemiBold, modifier = Modifier.semantics { heading() })
+                        Words(now.artist, 15.sp, color = paint.quiet)
+                    }
+                    Row { HeartOnly(now.song); IconBtn(Ic.More, now.more) { go.menu(now.song) } }
                 }
+                Gap(6.dp)
+                Position(v, now, wave)
+                Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+                    ShuffleBtn(v)
+                    IconBtn(Ic.Previous, say.previous, pic = 26.dp, filled = true) { app.send(Action.Previous) }
+                    PlayButton(v.isPlaying, 64.dp, if (material) paint.main else paint.onBack, if (material) paint.onMain else paint.back) { app.send(Action.Toggle) }
+                    IconBtn(Ic.Next, say.next, pic = 26.dp, filled = true) { app.send(Action.Next) }
+                    RepeatBtn(v)
+                }
+            }
+            Row(Modifier.padding(end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.weight(1f)) { Chips(listOf(say.upNext, say.lyrics), tab, onPick = onTab) }
+                SleepLeft()
+                if (tab == 1) {
+                    IconBtn(Ic.Search, say.searchLyrics, pic = 20.dp, color = paint.quiet) { onLyrics(1) }
+                    IconBtn(Ic.Edit, say.editLyrics, pic = 20.dp, color = paint.quiet) { onLyrics(2) }
+                }
+            }
+            if (tab == 0) UpNext { some, about ->
+                Row(Modifier.padding(24.dp, 0.dp, 12.dp, 0.dp).heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Words(if (some) about else "", 13.sp, color = paint.quiet, modifier = Modifier.weight(1f))
+                    if (some) ClearBtn()
+                }
+            } else {
+                Gap(6.dp)
+                Reading(now.song, go::lyricSettings, beside = true)
             }
         }
     }
@@ -216,7 +317,10 @@ fun PlayerPage(onClose: () -> Unit, onMenu: (Long) -> Unit, onUpNext: () -> Unit
             } else {
                 // The cover takes what the rest leaves.
                 val cover = min(wide - 48.dp, high - if (material) 450.dp else 436.dp).coerceIn(120.dp, 480.dp)
-                Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).heightIn(min = high), Arrangement.SpaceBetween, Alignment.CenterHorizontally) {
+                Column(
+                    Modifier.align(Alignment.TopCenter).widthIn(max = 600.dp).fillMaxSize().verticalScroll(rememberScrollState()).heightIn(min = high),
+                    Arrangement.SpaceBetween, Alignment.CenterHorizontally,
+                ) {
                     Top(now, onClose, onMenu)
                     Cover(now.cover, cover, shape)
                     Controls(v, now, wave, next, onUpNext, onSleep, onLyrics)
@@ -342,28 +446,41 @@ private fun WideButtons(v: PlayerView) {
 @Composable
 fun UpNextPage(onBack: () -> Unit) {
     val app = app
-    val queue by app.queue.collectAsStateWithLifecycle()
     val player by app.player.collectAsStateWithLifecycle()
+    Column(Modifier.fillMaxSize().background(paint.back).pointerInput(Unit) {}.systemBarsPadding()) {
+        UpNext { some, about ->
+            BackBar(say.upNext, onBack) { if (some) ClearBtn() }
+            val v = player
+            v?.now?.let { NowStrip(v, it) }
+            if (some) Words(about, 14.sp, color = paint.quiet, modifier = Modifier.padding(20.dp, 16.dp, 20.dp, 6.dp))
+        }
+    }
+}
+
+@Composable
+private fun ClearBtn() {
+    val app = app
+    Box(Modifier.clip(CircleShape).clickable(role = Role.Button) { app.send(Action.ClearUpNext) }.heightIn(min = 48.dp).padding(horizontal = 16.dp), Alignment.Center) {
+        Words(say.clear, 15.sp, FontWeight.SemiBold, paint.main)
+    }
+}
+
+/** [top]: what stands above the songs; it is told whether there are some, and how many. */
+@Composable
+private fun UpNext(top: @Composable (Boolean, String) -> Unit) {
+    val app = app
+    val queue by app.queue.collectAsStateWithLifecycle()
     val answer = asked(queue) { it.upNext() }
     val moving = moving(answer?.songs) { it.entry }
     val songs = moving.rows
     fun move(from: Int, to: Int) = app.send(Action.MoveUpNext(from.toUInt(), to.toUInt()))
-    Column(Modifier.fillMaxSize().background(paint.back).pointerInput(Unit) {}.systemBarsPadding()) {
-        BackBar(say.upNext, onBack) {
-            if (songs.isNotEmpty()) Box(Modifier.clip(CircleShape).clickable(role = Role.Button) { app.send(Action.ClearUpNext) }.heightIn(min = 48.dp).padding(horizontal = 16.dp), Alignment.Center) {
-                Words(say.clear, 15.sp, FontWeight.SemiBold, paint.main)
-            }
-        }
-        val v = player
-        v?.now?.let { NowStrip(v, it) }
-        if (answer != null && songs.isEmpty()) Nothing(say.noUpNext, say.noUpNextAbout)
-        else Words(answer?.about.orEmpty(), 14.sp, color = paint.quiet, modifier = Modifier.padding(20.dp, 16.dp, 20.dp, 6.dp))
-        LazyColumn(Modifier.fillMaxSize(), moving.list, PaddingValues(bottom = 16.dp)) {
-            itemsIndexed(songs, key = { _, s -> s.entry }) { i, s ->
-                SongRow(s.title, s.about, s.cover, movable(moving, i, ::move), active = i == moving.held, onClick = {}) {
-                    IconBtn(Ic.Close, s.remove, pic = 20.dp, color = paint.quiet) { app.send(Action.Unqueue(s.entry)) }
-                    Grip(moving, i, s.drag, ::move)
-                }
+    top(songs.isNotEmpty(), answer?.about.orEmpty())
+    if (answer != null && songs.isEmpty()) return Nothing(say.noUpNext, say.noUpNextAbout)
+    LazyColumn(Modifier.fillMaxSize(), moving.list, PaddingValues(bottom = 16.dp)) {
+        itemsIndexed(songs, key = { _, s -> s.entry }) { i, s ->
+            SongRow(s.title, s.about, s.cover, movable(moving, i, ::move), active = i == moving.held, onClick = {}) {
+                IconBtn(Ic.Close, s.remove, pic = 20.dp, color = paint.quiet) { app.send(Action.Unqueue(s.entry)) }
+                Grip(moving, i, s.drag, ::move)
             }
         }
     }

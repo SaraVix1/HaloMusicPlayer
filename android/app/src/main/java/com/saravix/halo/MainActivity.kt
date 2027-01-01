@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarHost
@@ -38,6 +39,7 @@ import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -92,6 +94,14 @@ import com.saravix.halo.ui.app
 import com.saravix.halo.ui.asked
 import com.saravix.halo.ui.paint
 import com.saravix.halo.ui.say
+import com.saravix.halo.ui.space
+import com.saravix.halo.ui.sideWidth
+import com.saravix.halo.ui.barWidth
+import com.saravix.halo.ui.Space
+import com.saravix.halo.ui.SidePlayer
+import com.saravix.halo.ui.SideBar
+import com.saravix.halo.ui.READABLE
+import com.saravix.halo.ui.LocalPageWidth
 import java.io.File
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
@@ -106,7 +116,6 @@ import uniffi.halo_ffi.Group
 import uniffi.halo_ffi.Halo
 import uniffi.halo_ffi.Handed
 import uniffi.halo_ffi.MainPage
-import uniffi.halo_ffi.Phone
 import uniffi.halo_ffi.TagTarget
 
 /** Halo: the music. */
@@ -199,9 +208,7 @@ private fun Root(app: App, books: Boolean, allowed: Boolean, ask: () -> Unit) {
     val dark = isSystemInDarkTheme()
     val looks by app.looks.collectAsStateWithLifecycle()
     // (A new wallpaper changes the configuration.)
-    val phone = remember(LocalConfiguration.current) {
-        Phone(Build.MANUFACTURER, dark, context.getColor(android.R.color.system_accent1_500).toUInt())
-    }
+    val phone = remember(LocalConfiguration.current) { app.phone(dark) }
     val look = asked(looks, phone) { it.look(phone, books) } ?: return
     SideEffect { (context as HaloActivity).barsOn(look.dark) }
 
@@ -262,6 +269,8 @@ private const val LIBRARY = "library"
 private const val RULES = "rules:"
 private const val TAGS = "tags:"
 private const val PHOTO = "photo:"
+/** What the settings lead to. */
+private val SET_UP = setOf(SETTINGS, APPEARANCE, LYRICS, SOUND, LASTFM, COVERS, LIBRARY)
 
 private fun Group.key() = when (this) {
     is Group.Album -> "album:$name"
@@ -312,6 +321,10 @@ private fun Pages(app: App) {
     var lyrics by rememberSaveable { mutableStateOf(false) }
     /** Whose lyrics; null: the playing song's, whichever that is. */
     var sung by rememberSaveable { mutableStateOf<Long?>(null) }
+    /** To search other lyrics (1), or to edit them (2); see LyricsPage. */
+    var lyricsPart by rememberSaveable { mutableIntStateOf(0) }
+    /** Beside a wide page: "Up next" (0) or the lyrics (1). */
+    var beside by rememberSaveable { mutableIntStateOf(0) }
     var sleep by rememberSaveable { mutableStateOf(false) }
     var details by rememberSaveable { mutableStateOf<Long?>(null) }
     val kept = rememberSaveableStateHolder()
@@ -341,7 +354,7 @@ private fun Pages(app: App) {
             override fun albumTags(name: String) = to("${TAGS}album:$name")
             override fun books() = context.startActivity(Intent(context, BooksActivity::class.java))
             override fun details(song: Long) { details = song }
-            override fun lyrics(song: Long) { sung = song.takeIf { it != app.player.value?.now?.song }; lyrics = true }
+            override fun lyrics(song: Long) { lyricsPart = 0; sung = song.takeIf { it != app.player.value?.now?.song }; lyrics = true }
             override fun addTo(song: Long) { adding = song }
         }
     }
@@ -378,53 +391,72 @@ private fun Pages(app: App) {
     val (song, playing) = now
     val density = LocalDensity.current
     var dock by remember { mutableIntStateOf(0) }
-    val bars = WindowInsets.systemBars.asPaddingValues()
+    val edge = WindowInsets.systemBars.asPaddingValues()
+    val page = open.last()
     // (In an editor, leaving asks first: nothing else leads away.)
-    val editor = open.last().run { startsWith(RULES) || startsWith(TAGS) || startsWith(PHOTO) }
-    val room = PaddingValues(top = bars.calculateTopPadding(), bottom = (if (editor) bars.calculateBottomPadding() else with(density) { dock.toDp() }) + 12.dp)
+    val editor = page.startsWith(RULES) || page.startsWith(TAGS) || page.startsWith(PHOTO)
+    val space = space
+    val wide = space == Space.Wide
+    val docked = !editor && !wide
+    val room = PaddingValues(top = edge.calculateTopPadding(), bottom = maxOf(edge.calculateBottomPadding(), if (docked) with(density) { dock.toDp() } else 0.dp) + 12.dp)
+    val start = if (space == Space.Phone || editor) 0.dp else barWidth
+    val end = if (wide && !editor && song != null) sideWidth else 0.dp
+    // Beside the page there are the lyrics already.
+    LaunchedEffect(wide, lyrics, sung) { if (wide && lyrics && sung == null) { beside = 1; lyrics = false } }
 
     Box(Modifier.fillMaxSize().background(paint.back)) {
-        val page = open.last()
-        kept.SaveableStateProvider(if (page == MAIN) "$MAIN$tab" else "${open.size}$page") {
-            when (page) {
-                MAIN -> when (tab) {
-                    MainPage.HOME -> HomePage(go, room, playing, song)
-                    MainPage.LIBRARY -> LibraryPage(go, room, song)
-                    MainPage.PLAYLISTS -> PlaylistsPage(go, room)
-                    MainPage.SEARCH -> SearchPage(go, room, song)
-                }
-                SETTINGS -> SettingsPage(go, room)
-                APPEARANCE -> AppearancePage(go::back, room)
-                LYRICS -> LyricSettingsPage(go, room)
-                SOUND -> SoundPage(go::back, room)
-                LASTFM -> LastfmPage(go, room)
-                COVERS -> CoversPage(go, room)
-                LIBRARY -> LibrarySettingsPage(go, room)
-                else -> when {
-                    page.startsWith(RULES) -> RulesPage(page.removePrefix(RULES).toLong(), go, room)
-                    page.startsWith(TAGS) -> TagsPage(edited(page.removePrefix(TAGS)), go::back, room)
-                    page.startsWith(PHOTO) -> PhotoPage(page.removePrefix(PHOTO), go::back, room)
-                    else -> ListPage(group(page), go, room, song)
+        Box(Modifier.padding(start = start, end = end).fillMaxSize()) {
+            // (Lists and covers take all the room; what is read does not.)
+            val read = space != Space.Phone && (editor || page in SET_UP)
+            CompositionLocalProvider(LocalPageWidth provides LocalConfiguration.current.screenWidthDp - (start + end).value.toInt()) {
+                Box(Modifier.align(Alignment.TopCenter).then(if (read) Modifier.widthIn(max = READABLE) else Modifier).fillMaxSize()) {
+                    kept.SaveableStateProvider(if (page == MAIN) "$MAIN$tab" else "${open.size}$page") {
+                        when (page) {
+                            MAIN -> when (tab) {
+                                MainPage.HOME -> HomePage(go, room, playing, song)
+                                MainPage.LIBRARY -> LibraryPage(go, room, song)
+                                MainPage.PLAYLISTS -> PlaylistsPage(go, room)
+                                MainPage.SEARCH -> SearchPage(go, room, song)
+                            }
+                            SETTINGS -> SettingsPage(go, room)
+                            APPEARANCE -> AppearancePage(go::back, room)
+                            LYRICS -> LyricSettingsPage(go, room)
+                            SOUND -> SoundPage(go::back, room)
+                            LASTFM -> LastfmPage(go, room)
+                            COVERS -> CoversPage(go, room)
+                            LIBRARY -> LibrarySettingsPage(go, room)
+                            else -> when {
+                                page.startsWith(RULES) -> RulesPage(page.removePrefix(RULES).toLong(), go, room)
+                                page.startsWith(TAGS) -> TagsPage(edited(page.removePrefix(TAGS)), go::back, room)
+                                page.startsWith(PHOTO) -> PhotoPage(page.removePrefix(PHOTO), go::back, room)
+                                else -> ListPage(group(page), go, room, song)
+                            }
+                        }
+                    }
                 }
             }
+            if (docked) Box(Modifier.align(Alignment.BottomCenter).onSizeChanged { dock = it.height }) {
+                Dock(tab, { tab = it; open = listOf(MAIN) }, { player = true }, Modifier, pages = space == Space.Phone)
+            }
         }
-        if (!editor) Dock(tab, { tab = it; open = listOf(MAIN) }, { player = true }, Modifier.align(Alignment.BottomCenter).onSizeChanged { dock = it.height })
-        AnimatedVisibility(player, enter = slideInVertically { it }, exit = slideOutVertically { it }) {
+        if (start > 0.dp) SideBar(tab.takeIf { page !in SET_UP }, { tab = it; open = listOf(MAIN); player = false }, { open = listOf(MAIN, SETTINGS); player = false }, Modifier.align(Alignment.TopStart))
+        if (end > 0.dp) SidePlayer(beside, { beside = it }, go, { lyricsPart = it; sung = song; lyrics = true }, Modifier.align(Alignment.TopEnd))
+        AnimatedVisibility(player && !wide, enter = slideInVertically { it }, exit = slideOutVertically { it }) {
             BackHandler { player = false }
-            PlayerPage({ player = false }, { menu = it to null }, { upNext = true }, { sleep = true }) { sung = null; lyrics = true }
+            PlayerPage({ player = false }, { menu = it to null }, { upNext = true }, { sleep = true }) { sung = null; lyricsPart = 0; lyrics = true }
         }
-        AnimatedVisibility(upNext, enter = slideInVertically { it }, exit = slideOutVertically { it }) {
+        AnimatedVisibility(upNext && !wide, enter = slideInVertically { it }, exit = slideOutVertically { it }) {
             BackHandler { upNext = false }
             UpNextPage { upNext = false }
         }
-        AnimatedVisibility(lyrics, enter = slideInVertically { it }, exit = slideOutVertically { it }) {
-            LyricsPage(sung, go::lyricSettings) { lyrics = false }
+        AnimatedVisibility(lyrics, if (wide) Modifier.padding(start = start, end = end) else Modifier, enter = slideInVertically { it }, exit = slideOutVertically { it }) {
+            LyricsPage(sung, go::lyricSettings, lyricsPart) { lyrics = false }
         }
         menu?.let { (song, row) -> SongSheet(song, row, go) { menu = null } }
         if (sleep) SleepSheet { sleep = false }
         details?.let { DetailsSheet(it) { details = null } }
         adding?.let { PlaylistSheet(it) { adding = null } }
-        Notes(Modifier.align(Alignment.BottomCenter).padding(bottom = room.calculateBottomPadding()))
+        Notes(Modifier.align(Alignment.BottomCenter).padding(start = start, end = end, bottom = room.calculateBottomPadding()).widthIn(max = READABLE))
     }
 }
 

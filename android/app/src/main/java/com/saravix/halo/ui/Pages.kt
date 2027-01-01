@@ -127,7 +127,7 @@ fun HomePage(go: Go, room: PaddingValues, playing: Boolean, song: Long?) {
         item {
             BigTitle(home.greeting) {
                 if (!look.material && home.empty == null) IconBtn(Ic.Shuffle, say.shuffleAllSongs) { app.send(Action.ShuffleList(Group.All)) }
-                IconBtn(Ic.Settings, say.settings, onClick = go::settings)
+                if (space == Space.Phone) IconBtn(Ic.Settings, say.settings, onClick = go::settings)
             }
         }
         home.empty?.let { none ->
@@ -142,7 +142,7 @@ fun HomePage(go: Go, room: PaddingValues, playing: Boolean, song: Long?) {
         scanning?.takeIf { home.empty == null }?.let { item { Words(it.text, 13.sp, color = paint.quiet, modifier = Modifier.padding(20.dp, 0.dp, 20.dp, 10.dp)) } }
         if (home.offerBooks) item { BooksOffer() }
         home.question?.let { item { AddFolder(it) } }
-        home.resume?.let { r -> item { if (look.material) ResumeCard(r, playing) else ResumeHero(r, playing) } }
+        home.resume?.let { r -> item { if (look.material || space != Space.Phone) ResumeCard(r, playing) else ResumeHero(r, playing) } }
         if (material && home.empty == null) item {
             Row(Modifier.padding(16.dp, 12.dp, 16.dp, 0.dp), Arrangement.spacedBy(8.dp)) {
                 Pill(say.shuffleAll, Ic.Shuffle, Modifier.weight(1f), strong = true) { app.send(Action.ShuffleList(Group.All)) }
@@ -153,12 +153,29 @@ fun HomePage(go: Go, room: PaddingValues, playing: Boolean, song: Long?) {
             Column(Modifier.padding(top = 10.dp)) {
                 Heading(shelf.title) { go.list(shelf.all) }
                 val large = look.material
+                if (space != Space.Phone) return@Column TileGrid(shelf.tiles, go)
                 LazyRow(contentPadding = PaddingValues(horizontal = if (large) 16.dp else 20.dp), horizontalArrangement = Arrangement.spacedBy(if (large) 8.dp else 12.dp)) {
                     items(shelf.tiles) { AlbumTile(it, Modifier.width(if (large) 148.dp else 132.dp)) { go.list(it.list) } }
                 }
             }
         }
     }
+}
+
+/** On a tablet: as many as fit in a row, or in two short ones. */
+@Composable
+private fun TileGrid(tiles: List<Tile>, go: Go) {
+    val columns = tileColumns()
+    for (line in tiles.take(if (columns < 4) 2 * columns else columns).chunked(columns)) TileLine(line, columns, go)
+}
+
+@Composable
+private fun tileColumns() = ((pageWidth - 18) / 164).coerceAtLeast(2)
+
+@Composable
+private fun TileLine(line: List<Tile>, columns: Int, go: Go) = Row(Modifier.padding(16.dp, 0.dp, 16.dp, 8.dp), Arrangement.spacedBy(14.dp)) {
+    for (t in line) AlbumTile(t, Modifier.weight(1f)) { go.list(t.list) }
+    repeat(columns - line.size) { Box(Modifier.weight(1f)) }
 }
 
 /** Once, when there are audiobooks among the songs. */
@@ -223,17 +240,19 @@ private fun ResumeHero(r: Resume, playing: Boolean) {
 @Composable
 private fun ResumeCard(r: Resume, playing: Boolean) {
     val app = app
+    val material = look.material
+    val color = if (material) paint.onSoft else paint.onBack
     Row(
-        Modifier.padding(horizontal = 16.dp).fillMaxWidth().clip(cardShape).background(paint.soft).clickable { app.send(Action.Resume) }.padding(14.dp),
+        Modifier.padding(horizontal = 16.dp).fillMaxWidth().clip(cardShape).background(if (material) paint.soft else paint.card).clickable { app.send(Action.Resume) }.padding(14.dp),
         Arrangement.spacedBy(14.dp), Alignment.CenterVertically,
     ) {
-        Cover(r.cover, 84.dp, RoundedCornerShape(18.dp))
+        Cover(r.cover, 84.dp, if (material) RoundedCornerShape(18.dp) else coverShape)
         Column(Modifier.weight(1f)) {
-            Words(if (playing) say.playingNow else say.resumeMusic, 13.sp, color = paint.onSoft)
-            Words(r.title, 18.sp, FontWeight.SemiBold, paint.onSoft, lines = 2)
-            Words(r.about, 14.sp, color = paint.onSoft)
+            Words(if (playing) say.playingNow else say.resumeMusic, 13.sp, color = color)
+            Words(r.title, 18.sp, FontWeight.SemiBold, color, lines = 2)
+            Words(r.about, 14.sp, color = color)
         }
-        PlayButton(playing, 56.dp, paint.onSoft, paint.soft) { app.send(Action.Resume) }
+        PlayButton(playing, 56.dp, if (material) paint.onSoft else paint.main, if (material) paint.soft else paint.onMain) { app.send(Action.Resume) }
     }
 }
 
@@ -276,7 +295,7 @@ fun LibraryPage(go: Go, room: PaddingValues, song: Long?) {
         Column(Modifier.padding(top = room.calculateTopPadding())) {
             BigTitle(say.library) {
                 if (!look.material) IconBtn(Ic.Shuffle, say.shuffleAllSongs) { app.send(Action.ShuffleList(Group.All)) }
-                IconBtn(Ic.Settings, say.settings, onClick = go::settings)
+                if (space == Space.Phone) IconBtn(Ic.Settings, say.settings, onClick = go::settings)
             }
             Chips(pick.library.map { it.name }, at) { at = it }
             val below = PaddingValues(bottom = room.calculateBottomPadding() + if (look.material) 72.dp else 0.dp)
@@ -391,8 +410,8 @@ fun ListPage(group: Group, go: Go, room: PaddingValues, song: Long?) {
     val rich = group is Group.Album || group.isPerson || group is Group.Genre || group is Group.Year || playlist != null
     val moving = moving(list.songs) { it.key }
     fun move(from: Int, to: Int) = app.send(Action.MoveInPlaylist(moving.rows[to].key, to.toUInt()))
-    val hero = group is Group.Album && !look.material && list.cover != null && !lowScreen
-    val columns = ((LocalConfiguration.current.screenWidthDp - 18) / 164).coerceAtLeast(2)
+    val hero = group is Group.Album && !look.material && list.cover != null && space == Space.Phone && LocalConfiguration.current.screenHeightDp >= 500
+    val columns = tileColumns()
     val buttons: @Composable () -> Unit = {
         if (list.songs.isNotEmpty() || list.folders.isNotEmpty()) Row(Modifier.fillMaxWidth().padding(if (look.material) 16.dp else 20.dp, 16.dp, if (look.material) 16.dp else 20.dp, 10.dp), Arrangement.spacedBy(8.dp)) {
             Pill(say.play, Ic.Play, Modifier.weight(1f), strong = true) { app.send(Action.PlayList(group, null)) }
@@ -435,12 +454,7 @@ fun ListPage(group: Group, go: Go, room: PaddingValues, song: Long?) {
                 }
             }
             item { buttons() }
-            items(list.folders.chunked(columns)) { line ->
-                Row(Modifier.padding(16.dp, 0.dp, 16.dp, 8.dp), Arrangement.spacedBy(14.dp)) {
-                    for (t in line) AlbumTile(t, Modifier.weight(1f)) { go.list(t.list) }
-                    repeat(columns - line.size) { Box(Modifier.weight(1f)) }
-                }
-            }
+            items(list.folders.chunked(columns)) { TileLine(it, columns, go) }
             if (list.folders.isNotEmpty() && list.songs.isNotEmpty()) item { Heading(say.songsInFolder) }
             if (list.songs.isEmpty() && list.folders.isEmpty()) item { Nothing(list.empty.title, list.empty.about) }
             val sortable = playlist?.sortable == true
