@@ -82,6 +82,39 @@ texts! {
     playlist: "Playlist",
     remove_from_playlist: "Remove from this playlist",
 
+    // Edit tags
+    edit_tags: "Edit tags",
+    reading_tags: "Reading tags…",
+    undo: "Undo",
+    cover: "Cover",
+    change_cover: "Change cover",
+    keep_cover: "Keep the old cover",
+    pick_picture: "Picture from this phone",
+    find_cover: "Search online",
+    link_cover: "From a web address",
+    link_label: "Web address of a picture",
+    load: "Load",
+    own_cover: "The song’s own cover",
+    crop_cover: "Crop the cover",
+    crop_about: "Move the picture, or pinch to zoom.",
+    use_part: "Use this part",
+    use_all: "Full picture",
+    zoom_in: "Zoom in",
+    zoom_out: "Zoom out",
+    no_picture: "This isn’t a picture Halo can read.",
+    loading_picture: "Loading the picture…",
+    looking_for_covers: "Looking for covers…",
+    artist: "Artist",
+
+    // Settings, Covers
+    covers: "Covers",
+    covers_about: "Shrink those larger than needed",
+    shrink: "Shrink",
+    restore_covers: "Restore original covers",
+    restore_covers_question: "Restore original covers?",
+    restore_covers_warning: "This puts the original covers back into your files. Halo won’t shrink those again.",
+    restore: "Restore",
+
     // Playlists
     playlists: "Playlists",
     add_to_playlist: "Add to playlist",
@@ -217,7 +250,7 @@ texts! {
     lyrics_about: "Where Halo looks for them",
     new_songs: "Look for new songs",
     new_songs_about: "In the Music and Download folders",
-    version: concat!("Halo ", env!("CARGO_PKG_VERSION")),
+    version: concat!("Halo Music ", env!("CARGO_PKG_VERSION")),
     what_is_sent: "What is sent",
     what_is_sent_about: "Only while the lyrics are open and the song has none: its title, album, artist names (never composers) and length. Lyrics in the song’s tags or in a .lrc file beside it are used first.",
 
@@ -235,7 +268,7 @@ texts! {
 
     // The first start
     welcome: "Find the music on this phone",
-    welcome_about: "Halo needs Android’s permission to see your songs. They stay on your phone.",
+    welcome_about: "Halo Music needs Android’s permission to see your songs. They stay on your phone.",
     allow: "Allow and find my music",
 }
 

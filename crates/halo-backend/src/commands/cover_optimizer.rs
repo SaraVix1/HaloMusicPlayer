@@ -18,8 +18,10 @@ use std::time::Duration;
 
 use lofty::picture::{MimeType, Picture, PictureType};
 use rusqlite::{params, Connection, OptionalExtension};
+use sha2::{Digest, Sha256};
 
 use halo_tags::{read_cover, write as write_fields, Field, Value};
+use super::tag_editor::{step_aside, OLD_COVERS};
 use crate::backend::{Backend, BackendEvent};
 
 /// Covers over this are shrunk.
@@ -88,7 +90,7 @@ struct Dirs {
 
 fn dirs(app: &Backend) -> Result<Dirs, String> {
     let cache = app.path().app_cache_dir()?;
-    let d = Dirs { art: cache.join("album-art"), backups: cache.join("cover-backups") };
+    let d = Dirs { art: cache.join("album-art"), backups: app.path().keep_dir("cover-backups") };
     std::fs::create_dir_all(&d.art).map_err(|e| e.to_string())?;
     std::fs::create_dir_all(&d.backups).map_err(|e| e.to_string())?;
     Ok(d)
@@ -319,41 +321,55 @@ pub fn status(db: &Mutex<Connection>) -> Result<Status, String> {
 /// those songs alone from now on. (restored, failed)
 pub fn restore_all(app: &Backend) -> Result<(usize, Vec<String>), String> {
     let _busy = crate::busy::Guard::new();
-    let restored = restore_in(app.db(), &dirs(app)?)?;
+    let restored = restore_in(app.db(), &dirs(app)?, |id, path| step_aside(app, id, path))?;
     app.emit(BackendEvent::LibraryChanged);
     Ok(restored)
 }
 
 /// A backup row: id, track, old pictures (JSON), old / new album-art path.
-type BackupRow = (i64, i64, String, Option<String>, Option<String>);
+type BackupRow = (i64, i64, String, Option<String>, Option<String>, String);
 
-fn restore_in(db: &Mutex<Connection>, d: &Dirs) -> Result<(usize, Vec<String>), String> {
+/// Are these the pictures Halo wrote? (Its files are named by their content.)
+fn still_ours(path: &str, new: &[(String, u8)]) -> Result<bool, String> {
+    let now: Vec<String> = read_cover(path)?.iter().map(|p| hex::encode(Sha256::digest(p.data()))).collect();
+    Ok(now.iter().map(|n| Some(n.as_str())).eq(new.iter().map(|(f, _)| Path::new(f).file_stem().and_then(|s| s.to_str()))))
+}
+
+fn restore_in(db: &Mutex<Connection>, d: &Dirs, before: impl Fn(i64, &str)) -> Result<(usize, Vec<String>), String> {
     let rows: Vec<BackupRow> = {
         let conn = db.lock().map_err(|e| e.to_string())?;
         let mut stmt = conn
             .prepare(
-                "SELECT id, track_id, old_pictures, old_art_path, new_art_path FROM cover_backups
-                 WHERE expired = 0 AND restored = 0 ORDER BY id DESC",
+                "SELECT id, track_id, old_pictures, old_art_path, new_art_path, new_pictures FROM cover_backups
+                 WHERE expired = 0 AND restored = 0 ORDER BY id DESC LIMIT ?1",
             )
             .map_err(|e| e.to_string())?;
         let rows = stmt
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))
+            .query_map([at_once()], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))
             .map_err(|e| e.to_string())?;
         rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?
     };
     let (mut ok, mut failed) = (0, Vec::new());
-    for (id, track_id, json, old_art, new_art) in rows {
-        let result = (|| -> Result<(), String> {
+    for (id, track_id, json, old_art, new_art, new_json) in rows {
+        let result = (|| -> Result<bool, String> {
             let path: String = db
                 .lock()
                 .map_err(|e| e.to_string())?
                 .query_row("SELECT file_path FROM tracks WHERE id = ?1", [track_id], |r| r.get(0))
                 .map_err(|_| "The song is no longer in the library.".to_string())?;
             let old: Vec<(String, u8)> = serde_json::from_str(&json).map_err(|e| e.to_string())?;
+            let new: Vec<(String, u8)> = serde_json::from_str(&new_json).map_err(|e| e.to_string())?;
+            if !still_ours(&path, &new)? {
+                // Another cover was chosen since: that one stays, the backup goes.
+                let conn = db.lock().map_err(|e| e.to_string())?;
+                conn.execute("UPDATE cover_backups SET created_at = 0 WHERE id = ?1", [id]).map_err(|e| e.to_string())?;
+                return Ok(false);
+            }
             if let Some((missing, _)) = old.iter().find(|(f, _)| !Path::new(f).exists()) {
                 return Err(format!("The backup {missing} is gone."));
             }
             crate::watcher::ignore_own_write(Path::new(&path));
+            before(track_id, &path);
             write_fields(&path, &[(Field::Cover, Value::Pictures(old.clone()))])?;
             // Halo's copy: the original again (copied back into album-art).
             if let (Some(o), Some((first, _))) = (&old_art, old.first()) {
@@ -370,14 +386,103 @@ fn restore_in(db: &Mutex<Connection>, d: &Dirs) -> Result<(usize, Vec<String>), 
             .map_err(|e| e.to_string())?;
             conn.execute("UPDATE cover_backups SET restored = 1 WHERE id = ?1", [id]).map_err(|e| e.to_string())?;
             mark(&conn, track_id, RESTORED);
-            Ok(())
+            Ok(true)
         })();
         match result {
-            Ok(()) => ok += 1,
+            Ok(true) => ok += 1,
+            Ok(false) => {}
             Err(e) => failed.push(e),
         }
     }
+    expire_backups(&*db.lock().map_err(|e| e.to_string())?)?;
     Ok((ok, failed))
+}
+
+// ── On demand (a phone) ───────────────────────────────────────────────────────
+
+/// Android asks about at most this many files at once.
+const ASKED_AT_ONCE: i64 = 2000;
+
+fn at_once() -> i64 {
+    if crate::audio::output::is_phone() { ASKED_AT_ONCE } else { -1 }
+}
+
+/// The songs whose cover in the file is too big, but for those whose original
+/// was put back.
+fn oversized(conn: &Connection) -> Result<Vec<(i64, String)>, String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, file_path FROM tracks
+             WHERE cover_bytes > ?1 AND (cover_state IS NULL OR cover_state = ?2) AND kind != 'missing'
+             ORDER BY id LIMIT ?3",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map(params![LIMIT as i64, FAILED, at_once()], |r| Ok((r.get(0)?, r.get(1)?)))
+        .map_err(|e| e.to_string())?;
+    rows.collect::<Result<_, _>>().map_err(|e| e.to_string())
+}
+
+/// What [`shrink_these`] can be given now, and whether the song that plays
+/// would belong to it.
+pub fn to_shrink(app: &Backend) -> Result<(Vec<(i64, String)>, bool), String> {
+    let playing = app.player().snapshot();
+    let playing = playing.track_id.filter(|_| playing.status == crate::audio::PlaybackStatus::Playing);
+    let mut songs = oversized(&*app.db().lock().map_err(|e| e.to_string())?)?;
+    let all = songs.len();
+    songs.retain(|(id, _)| Some(*id) != playing);
+    let waits = songs.len() < all;
+    Ok((songs, waits))
+}
+
+/// The files [`restore_all`] will write.
+pub fn to_restore(db: &Mutex<Connection>) -> Result<Vec<String>, String> {
+    let conn = db.lock().map_err(|e| e.to_string())?;
+    let mut stmt = conn
+        .prepare(
+            "SELECT t.file_path FROM (SELECT id, track_id FROM cover_backups WHERE expired = 0 AND restored = 0 ORDER BY id DESC LIMIT ?1) b
+             JOIN tracks t ON t.id = b.track_id AND t.kind != 'missing' ORDER BY b.id DESC",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = stmt.query_map([at_once()], |r| r.get(0)).map_err(|e| e.to_string())?;
+    rows.collect::<Result<_, _>>().map_err(|e| e.to_string())
+}
+
+/// Shrink the covers of these songs now, one after the other. `progress` gets
+/// how many are done. (shrunk, failed)
+pub fn shrink_these(app: &Backend, songs: &[(i64, String)], progress: impl Fn(usize)) -> Result<(usize, Vec<String>), String> {
+    let _busy = crate::busy::Guard::new();
+    let d = dirs(app)?;
+    let (mut shrunk, mut failed) = (0, Vec::new());
+    for (i, (id, path)) in songs.iter().enumerate() {
+        progress(i);
+        step_aside(app, *id, path);
+        let result = process(app.db(), &d, *id);
+        if let Ok(conn) = app.db().lock() {
+            mark(&conn, *id, if result.is_ok() { DONE } else { FAILED });
+        }
+        match result {
+            Ok(Outcome::Fine) => {}
+            Ok(_) => shrunk += 1,
+            Err(e) => failed.push(format!("{}: {e}", Path::new(path).file_name().unwrap_or_default().to_string_lossy())),
+        }
+    }
+    app.emit(BackendEvent::LibraryChanged);
+    Ok((shrunk, failed))
+}
+
+/// Old backups and pictures nothing uses any more go. (On the desktop the
+/// background job does it.)
+pub fn tidy(app: &Backend) -> Result<(), String> {
+    let d = dirs(app)?;
+    let old = app.path().keep_dir(OLD_COVERS);
+    let conn = app.db().lock().map_err(|e| e.to_string())?;
+    expire_backups(&conn)?;
+    sweep_art_cache(&conn, &d.art)?;
+    if old.exists() {
+        sweep_art_cache(&conn, &old)?;
+    }
+    Ok(())
 }
 
 // ── The background job ────────────────────────────────────────────────────────
@@ -544,7 +649,7 @@ mod tests {
         assert_eq!((st.pending, st.shrunk, st.restorable), (0, 1, 1));
         assert!(st.saved > 0);
 
-        let (ok, failed) = restore_in(&db, &d).unwrap();
+        let (ok, failed) = restore_in(&db, &d, |_, _| {}).unwrap();
         assert_eq!((ok, failed.len()), (1, 0));
         assert_eq!(pictures(&p), before); // byte for byte, types and order
         let art: String = db.lock().unwrap().query_row("SELECT album_art_path FROM tracks", [], |r| r.get(0)).unwrap();
@@ -552,6 +657,36 @@ mod tests {
         let state: i64 = db.lock().unwrap().query_row("SELECT cover_state FROM tracks", [], |r| r.get(0)).unwrap();
         assert_eq!(state, RESTORED); // left alone from now on
         assert_eq!(status(&db).unwrap().restorable, 0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A cover chosen after the shrinking isn't undone by "Restore".
+    #[test]
+    fn restore_leaves_a_newer_cover_alone() {
+        let dir = std::env::temp_dir().join(format!("halo-cover-opt4-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let d = Dirs { art: dir.join("album-art"), backups: dir.join("cover-backups") };
+        std::fs::create_dir_all(&d.art).unwrap();
+        std::fs::create_dir_all(&d.backups).unwrap();
+        let p = wav(&dir);
+        let image = |name: &str, side: u32| {
+            let f = dir.join(name);
+            std::fs::write(&f, big_png(side, side)).unwrap();
+            vec![(f.to_string_lossy().into_owned(), 3u8)]
+        };
+        write_fields(&p, &[(Field::Cover, Value::Pictures(image("big.png", 1200)))]).unwrap();
+        let conn = Connection::open_in_memory().unwrap();
+        crate::db::migrations::run(&conn).unwrap();
+        conn.execute("INSERT INTO tracks (id, file_path) VALUES (1, ?1)", [&p]).unwrap();
+        let db = Mutex::new(conn);
+        assert!(matches!(process(&db, &d, 1).unwrap(), Outcome::Shrunk(..)));
+        write_fields(&p, &[(Field::Cover, Value::Pictures(image("mine.png", 40)))]).unwrap();
+        let mine = pictures(&p);
+        assert_eq!(restore_in(&db, &d, |_, _| {}).unwrap(), (0, Vec::new()));
+        assert_eq!(pictures(&p), mine);
+        assert_eq!(status(&db).unwrap().restorable, 0);
+        assert_eq!(std::fs::read_dir(&d.backups).unwrap().count(), 0);
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -611,6 +746,21 @@ mod tests {
         assert_eq!(status(&db).unwrap().pending, 0);
         db.lock().unwrap().execute("UPDATE tracks SET cover_state = NULL WHERE id = 3", []).unwrap();
         assert_eq!(status(&db).unwrap().pending, 1);
+    }
+
+    #[test]
+    fn a_phone_offers_only_what_is_too_big() {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::db::migrations::run(&conn).unwrap();
+        conn.execute_batch(
+            "INSERT INTO tracks (id, file_path, cover_bytes, cover_state) VALUES
+                 (1, '/small', 400000, NULL), (2, '/big', 600000, NULL), (3, '/unknown', NULL, NULL),
+                 (4, '/failed', 600000, 2), (5, '/restored', 600000, 3);
+             INSERT INTO tracks (id, file_path, cover_bytes, kind) VALUES (6, '/gone', 600000, 'missing');",
+        )
+        .unwrap();
+        let ids: Vec<i64> = oversized(&conn).unwrap().into_iter().map(|(id, _)| id).collect();
+        assert_eq!(ids, vec![2, 4]);
     }
 
     #[test]

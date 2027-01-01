@@ -82,7 +82,7 @@ crates/
 │                               # library, player, sessions (music and the book each keep their place, HAZARDS),
 │                               # audiobooks, book_page (what a book's page says and does, desktop + phone), playlists, smart_playlists, search, eq,
 │                               # lyrics (local synced-first; LRCLIB + lrc.red, each switchable, HAZARDS),
-│                               # metadata_editor, tag_editor (one song / album: load, save, undo; tags via halo-tags),
+│                               # metadata_editor, tag_form (the tag editor's fields, texts and what a save changes, desktop + phone), tag_editor (one song / album: load, save, undo; tags via halo-tags),
 │                               # tagsmith (Halo Tagsmith: find it, open a folder in it, re-read changed files after),
 │                               # musicbrainz (rate limit, User-Agent, name_key), composer_images, cover_optimizer, lastfm, scan, folders, stats, sleep_timer, ui (prefs),
 │                               # mini (mini-player prefs), updater (newer releases: look, download, check, install; HAZARDS)
@@ -160,7 +160,7 @@ crates/
 
 ### Android
 
-`android/` (Kotlin, Compose, Media3) is **UI only**: it draws, and passes on what Android and the user do. Every rule, default and text, however small, goes in Rust: `crates/halo-ffi` (`screens.rs`, `books.rs`, `playlists.rs`, `lyrics.rs`, `sound.rs`, `sleep.rs`, `lastfm.rs`, `details.rs`: what each screen shows; `words.rs`: the fixed texts, `scripts/check-kotlin-texts.py` checks that Kotlin has none), `halo-backend/src/looks.rs` (which look, its colours), `halo-backend/src/phone.rs` (calls, other players, unplugging), `audio/output.rs` (the phone's output). Halo Books is a second activity and icon in the same app, there only while audiobooks are on (HAZARDS). Gradle builds the Rust library and the Kotlin bindings itself. Stages are in docs/ACTIVE_WORK.md, traps in HAZARDS.
+`android/` (Kotlin, Compose, Media3) is **UI only**: it draws, and passes on what Android and the user do. Every rule, default and text, however small, goes in Rust: `crates/halo-ffi` (`screens.rs`, `books.rs`, `playlists.rs`, `lyrics.rs`, `sound.rs`, `sleep.rs`, `lastfm.rs`, `details.rs`, `tags.rs`, `covers.rs`: what each screen shows; `files.rs`: asks Android before music files change, HAZARDS; `words.rs`: the fixed texts, `scripts/check-kotlin-texts.py` checks that Kotlin has none), `halo-backend/src/looks.rs` (which look, its colours), `halo-backend/src/phone.rs` (calls, other players, unplugging), `audio/output.rs` (the phone's output). Halo Books is a second activity and icon in the same app, there only while audiobooks are on (HAZARDS). Gradle builds the Rust library and the Kotlin bindings itself. Stages are in docs/ACTIVE_WORK.md, traps in HAZARDS.
 
 ```bash
 cd android && ./gradlew :app:assembleDebug -Pabis=x86_64   # emulator; needs the SDK, the NDK in app/build.gradle.kts, cargo-ndk

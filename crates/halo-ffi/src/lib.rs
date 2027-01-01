@@ -8,13 +8,16 @@
 #[cfg(target_os = "android")]
 mod android;
 mod books;
+mod covers;
 mod details;
+mod files;
 mod lastfm;
 mod lyrics;
 mod playlists;
 mod screens;
 mod sleep;
 mod sound;
+mod tags;
 mod words;
 
 use std::path::{Path, PathBuf};
@@ -35,13 +38,16 @@ use halo_core::queue::RepeatMode;
 use sessions::QueueEdit;
 
 use books::{BookAction, BookFolder, BookKeys, BookNow, BookSettings, BookTile, BookView, JumpView};
+use covers::CoversView;
 use details::Details;
+use files::Written;
 use lastfm::LastfmView;
 use lyrics::{LyricsHits, LyricsQuery, LyricsView, SourceView};
 use playlists::{PlaylistsView, RuleDraft, RulesStart, Shown};
 use screens::{Group, HomeView, Kind, SearchView, SongList, SongMenu, Tab, TileList, UpNext};
 use sleep::Sleeping;
 use sound::{Preset, SoundView};
+use tags::{CoverHits, Cut, TagForm, TagTarget};
 
 uniffi::setup_scaffolding!();
 
@@ -168,6 +174,14 @@ pub enum Action {
     PickLook { pick: Pick },
     PickMode { mode: Mode },
     Turn { switch: Switch, on: bool },
+    /// `texts`: all of them, in the form's order. `cover`: a new one, from
+    /// [`Halo::cut_cover`]. Asks Android first, as the next three do.
+    SaveTags { target: TagTarget, ids: Vec<i64>, texts: Vec<String>, cover: Option<String> },
+    UndoTags { batch: i64 },
+    ShrinkCovers,
+    RestoreCovers,
+    /// The answer to [`Listener::may_write`].
+    MayWrite { yes: bool },
     AddFolder { path: String },
     RemoveFolder { id: i64 },
     Scan,
@@ -324,6 +338,11 @@ pub trait Listener: Send + Sync {
     fn sleep(&self);
     /// Signed in or out, or a heart.
     fn lastfm(&self);
+    /// Ask Android whether Halo may change these files.
+    fn may_write(&self, paths: Vec<String>);
+    /// Files are being read or changed: what to show meanwhile. `None`: done.
+    fn writing(&self, now: Option<String>);
+    fn written(&self, what: Written);
     /// Show this page in the browser.
     fn browse(&self, link: String);
     fn problem(&self, text: String);
@@ -348,6 +367,12 @@ impl Halo {
         listen(&backend, Arc::clone(&listener))?;
         listener.books(audiobooks::get_settings(backend.db())?.enabled);
         let todo = work(&backend, listener)?;
+        let app = backend.clone();
+        let _ = std::thread::Builder::new().name("halo-tidy".into()).spawn(move || {
+            if let Err(e) = halo_backend::commands::cover_optimizer::tidy(&app) {
+                eprintln!("tidy: {e}");
+            }
+        });
         backend.handle_launch_files(Vec::new());
         Ok(Arc::new(Self { backend, todo: Mutex::new(todo) }))
     }
@@ -487,6 +512,40 @@ impl Halo {
     /// Reads the file.
     pub fn details(&self, song: i64) -> Result<Details, Problem> {
         Ok(details::view(song, &self.backend)?)
+    }
+
+    /// `ids`: from the form that was shown before, or none. Reads the files.
+    pub fn tag_form(&self, target: TagTarget, ids: Vec<i64>) -> Result<TagForm, Problem> {
+        Ok(tags::form(target, ids, &self.backend)?)
+    }
+
+    /// The picture in this song's file.
+    pub fn own_cover(&self, song: i64) -> Result<String, Problem> {
+        Ok(tags::own_cover(song, &self.backend)?)
+    }
+
+    /// The picture at a web address. Slow.
+    pub fn linked_cover(&self, link: String) -> Result<String, Problem> {
+        Ok(tags::from_link(&link, &self.backend)?)
+    }
+
+    /// Slow.
+    pub fn find_covers(&self, artist: String, album: String) -> CoverHits {
+        tags::search(artist, album, &self.backend)
+    }
+
+    /// `link`: of a hit. Slow.
+    pub fn large_cover(&self, link: String) -> Result<String, Problem> {
+        Ok(tags::large(&link, &self.backend)?)
+    }
+
+    /// Makes a cover of a picture. `part`: `None` keeps all of it.
+    pub fn cut_cover(&self, picture: String, part: Option<Cut>) -> Result<String, Problem> {
+        Ok(tags::cut(picture, part, &self.backend)?)
+    }
+
+    pub fn covers(&self) -> Result<CoversView, Problem> {
+        Ok(covers::view(&self.backend)?)
     }
 
     /// Slow the first time for a song: reads all of it.
@@ -662,6 +721,23 @@ fn act(app: &Backend, action: Action, listener: &Arc<dyn Listener>) -> Result<()
         Action::PickLook { pick } => looks::set_pick(pick, app.db()).map(|()| listener.look()),
         Action::PickMode { mode } => looks::set_mode(mode, app.db()).map(|()| listener.look()),
         Action::Turn { switch, on } => looks::set_switch(switch, on, app.db()).map(|()| listener.look()),
+        Action::SaveTags { target, ids, texts, cover } => {
+            let app = b();
+            files::ask(listener, "Saving…", move || tags::plan(target, ids, &texts, cover, &app))
+        }
+        Action::UndoTags { batch } => {
+            let app = b();
+            files::ask(listener, "Putting the old tags back…", move || tags::undo(batch, &app))
+        }
+        Action::ShrinkCovers => {
+            let app = b();
+            files::ask(listener, "Shrinking covers…", move || covers::shrink(&app))
+        }
+        Action::RestoreCovers => {
+            let app = b();
+            files::ask(listener, "Putting the original covers back…", move || covers::restore(&app))
+        }
+        Action::MayWrite { yes } => files::answered(yes, app, listener),
         Action::AddFolder { path } => {
             folders::add_folder(path, b(), app.db())?;
             scan_aside(app, listener)

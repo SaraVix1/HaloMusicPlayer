@@ -13,9 +13,14 @@ import uniffi.halo_ffi.Group
 import uniffi.halo_ffi.Halo
 import uniffi.halo_ffi.JumpView
 import uniffi.halo_ffi.Listener
+import uniffi.halo_ffi.Moved
 import uniffi.halo_ffi.Places
 import uniffi.halo_ffi.PlayerView
 import uniffi.halo_ffi.Scanning
+import uniffi.halo_ffi.Written
+
+/** [undo]: the save that a button beside it takes back. */
+class Note(val text: String, val undo: Long? = null)
 
 /** Holds what Rust reports, for the screens and Android's controls. No decisions here. */
 class App : Application(), Listener {
@@ -49,7 +54,15 @@ class App : Application(), Listener {
     /** For the browser. */
     val links = Channel<String>(Channel.BUFFERED)
     /** To tell the user, once each. */
-    val notes = Channel<String>(Channel.BUFFERED)
+    val notes = Channel<Note>(Channel.BUFFERED)
+    /** Files Halo wants to change: Android asks the user. */
+    val asks = Channel<List<String>>(Channel.BUFFERED)
+    /** What to show while files are read or changed. */
+    val writing = MutableStateFlow<String?>(null)
+    /** Counts up when all that was typed in the tag editor is saved. */
+    val saves = MutableStateFlow(0)
+    /** Albums that have another name now. */
+    val moves = Channel<Moved>(Channel.BUFFERED)
 
     override fun onCreate() {
         super.onCreate()
@@ -59,7 +72,7 @@ class App : Application(), Listener {
             try {
                 halo.value = Halo(Places(filesDir.path, cacheDir.path), sound.output(), this)
             } catch (e: Exception) {
-                notes.trySend(e.message.orEmpty())
+                tell(e.message.orEmpty())
             }
         }
         sound.follow()
@@ -74,6 +87,7 @@ class App : Application(), Listener {
         packageManager.setComponentEnabledSetting(it, state, PackageManager.DONT_KILL_APP)
     }
 
+    fun tell(text: String, undo: Long? = null) { notes.trySend(Note(text, undo)) }
     fun send(action: Action) { halo.value?.send(action) }
 
     override fun player(view: PlayerView) { player.value = view }
@@ -93,7 +107,14 @@ class App : Application(), Listener {
     override fun sleep() { sleeps.update { it + 1 } }
     override fun lastfm() { hearts.update { it + 1 } }
     override fun browse(link: String) { links.trySend(link) }
-    override fun done(text: String) { notes.trySend(text) }
+    override fun mayWrite(paths: List<String>) { asks.trySend(paths) }
+    override fun writing(now: String?) { writing.value = now }
+    override fun written(what: Written) {
+        what.moved?.let { moves.trySend(it) }
+        if (what.saved) saves.update { it + 1 }
+        tell(what.text, what.undo)
+    }
+    override fun done(text: String) { tell(text) }
     override fun open(list: Group, rules: Boolean) { opens.trySend(list to rules) }
-    override fun problem(text: String) { notes.trySend(text) }
+    override fun problem(text: String) { tell(text) }
 }

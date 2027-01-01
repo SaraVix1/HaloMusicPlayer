@@ -5,7 +5,7 @@ use halo_backend::commands::tag_editor::{Field, WriteResult};
 use iced::widget::{button, column, container, row, scrollable, text, text_input};
 use iced::{Alignment, Element, Length, Padding};
 
-use super::{label, narrow, tm, Msg, Row, Stage, State, Target};
+use super::{label, narrow, tm, Form, Msg, Row, Stage, State};
 use crate::app::{Halo, Message};
 use crate::theme::{self, t};
 use crate::ui::{self, spin, spin_angle, Spinner};
@@ -31,7 +31,7 @@ fn input<'a>(placeholder: &str, value: &str, on: impl Fn(String) -> Message + 'a
         .style(theme::input_muted)
 }
 
-fn field<'a>(st: &'a State, f: Field, r: &'a Row) -> Element<'a, Message> {
+fn field<'a>(st: &'a Form, f: Field, r: &'a Row) -> Element<'a, Message> {
     let k = t();
     let head = text(label(f, st.books))
         .size(theme::SMALL)
@@ -45,7 +45,7 @@ fn field<'a>(st: &'a State, f: Field, r: &'a Row) -> Element<'a, Message> {
 }
 
 /// The fields, two to a line where they fit (numbers share a line).
-fn fields(st: &State) -> Element<'_, Message> {
+fn fields(st: &Form) -> Element<'_, Message> {
     let mut col = column![].spacing(10);
     let mut pending: Option<Element<'_, Message>> = None;
     for (f, r) in &st.rows {
@@ -69,8 +69,8 @@ fn fields(st: &State) -> Element<'_, Message> {
 }
 
 /// An album's songs: track # and title each.
-fn songs(st: &State) -> Option<Element<'_, Message>> {
-    if !st.target.as_ref().is_some_and(Target::many) || st.songs.is_empty() {
+fn songs(st: &Form) -> Option<Element<'_, Message>> {
+    if !st.target.many() || st.songs.is_empty() {
         return None;
     }
     let k = t();
@@ -100,26 +100,31 @@ fn songs(st: &State) -> Option<Element<'_, Message>> {
     )
 }
 
-fn editing(st: &State) -> Element<'_, Message> {
+/// What the dialog needs besides its fields: title, the line under them, buttons, margins.
+const AROUND: f32 = 216.0;
+
+fn editing<'a>(st: &'a State, form: &'a Form, window_h: f32) -> Element<'a, Message> {
     if st.loading {
         let body = row![spin(Spinner::Loader, 16.0, spin_angle(), t().muted_fg), ui::muted("Reading tags…", theme::BODY)]
             .spacing(8)
             .align_y(Alignment::Center);
-        return ui::modal(&st.title, body, None, WIDTH, tm(Msg::Close));
+        return ui::modal(form.title(), body, None, WIDTH, tm(Msg::Close));
     }
-    let mut body = column![super::cover::section(st), fields(st)].spacing(16);
-    if let Some(s) = songs(st) {
+    let mut body = column![super::cover::section(st), fields(form)].spacing(16);
+    if let Some(s) = songs(form) {
         body = body.push(s);
     }
     if let Some(e) = &st.error {
         body = body.push(text(e.as_str()).size(theme::SMALL).color(theme::RED_400));
     }
-    let body = scrollable(body.padding(Padding::ZERO.right(12.0)))
+    let body = scrollable(body.padding(Padding::ZERO.right(16.0)))
         .direction(theme::vscroll())
         .style(theme::scroll)
         .height(Length::Shrink);
+    // (A column gives its first child all it asks for: the buttons would fall off a low window.)
+    let body = container(body).max_height((window_h - AROUND).max(120.0));
 
-    let undo: Element<'_, Message> = match &st.last_batch {
+    let undo: Element<'_, Message> = match &form.last_batch {
         Some(b) => button(text(format!("Undo last edit ({})", crate::format::plural(b.files, "file", "files"))).size(theme::SMALL))
             .padding(Padding::from([4.0, 8.0]))
             .style(theme::btn_ghost)
@@ -143,7 +148,7 @@ fn editing(st: &State) -> Element<'_, Message> {
     ]
     .spacing(8)
     .align_y(Alignment::Center);
-    ui::modal(&st.title, body, Some(footer.into()), WIDTH, tm(Msg::Close))
+    ui::modal(form.title(), body, Some(footer.into()), WIDTH, tm(Msg::Close))
 }
 
 fn failures(failed: &[WriteResult]) -> Element<'_, Message> {
@@ -174,7 +179,7 @@ fn blocking<'a>(title: &'a str, body: impl Into<Element<'a, Message>>) -> Elemen
 /// The editor's dialog, drawn over the main window like Halo's other dialogs.
 pub fn overlay(app: &Halo) -> Option<Element<'_, Message>> {
     let st = &app.tag_editor;
-    st.target.as_ref()?;
+    let form = st.form.as_ref()?;
     let k = t();
     let busy = |what: &'static str| {
         let line = row![spin(Spinner::Loader, 16.0, spin_angle(), k.muted_fg), ui::muted(what, theme::BODY)]
@@ -183,7 +188,7 @@ pub fn overlay(app: &Halo) -> Option<Element<'_, Message>> {
         blocking(if what.starts_with("Writing") { "Saving tags" } else { "Undoing" }, line)
     };
     Some(match &st.stage {
-        Stage::Editing => editing(st),
+        Stage::Editing => editing(st, form, app.main_size.height),
         Stage::Cover(mode) => super::cover::dialog(st, *mode),
         Stage::Saving => busy("Writing the tags into the files…"),
         Stage::Undoing => busy("Putting the old tags back…"),
@@ -202,7 +207,7 @@ pub fn overlay(app: &Halo) -> Option<Element<'_, Message>> {
             if *undo {
                 footer = footer.push(btn("OK".into(), theme::btn_primary, Some(tm(Msg::Dismiss))));
             } else {
-                if *ok > 0 && st.last_batch.is_some() {
+                if *ok > 0 && form.last_batch.is_some() {
                     footer = footer.push(btn("Undo".into(), theme::btn_outline, Some(tm(Msg::Undo))));
                 }
                 footer = footer.push(btn("Done".into(), theme::btn_primary, Some(tm(Msg::Close))));

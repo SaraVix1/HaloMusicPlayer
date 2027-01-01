@@ -88,6 +88,13 @@ impl AppPaths {
         Ok(self.cache_dir.clone())
     }
 
+    /// For pictures an undo needs. Android empties an app's cache whenever it
+    /// wants the room, so on a phone they are kept beside the library.
+    pub fn keep_dir(&self, name: &str) -> PathBuf {
+        let phone = crate::audio::output::is_phone();
+        if phone { &self.data_dir } else { &self.cache_dir }.join(name)
+    }
+
     /// Tauri-compatible accessor (`app.path().app_data_dir()`).
     pub fn app_data_dir(&self) -> Result<PathBuf, String> {
         Ok(self.data_dir.clone())

@@ -99,6 +99,9 @@ interface Go {
     /** The other app. */
     fun books()
     fun details(song: Long)
+    fun covers()
+    fun tags(song: Long)
+    fun albumTags(name: String)
     fun lyrics(song: Long)
     /** To a playlist to pick. */
     fun addTo(song: Long)
@@ -398,6 +401,11 @@ fun ListPage(group: Group, go: Go, room: PaddingValues, song: Long?) {
             Ic.Back, say.back, Modifier.statusBarsPadding().padding(if (hero) 12.dp else 4.dp, 8.dp),
             back = if (hero) Color(0xbf0a0a0a) else Color.Transparent, color = if (hero) Color.White else paint.onBack, onClick = go::back,
         )
+        if (group is Group.Album) Box(Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(if (hero) 12.dp else 4.dp, 8.dp)) {
+            var open by remember { mutableStateOf(false) }
+            IconBtn(Ic.More, say.more, back = if (hero) Color(0xbf0a0a0a) else Color.Transparent, color = if (hero) Color.White else paint.onBack) { open = true }
+            Menu(open, { open = false }, listOf(say.editTags)) { go.albumTags(group.name) }
+        }
         if (playlist != null) Tasks(list.title, group, playlist, go, Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(4.dp, 8.dp))
     }
 }
@@ -560,6 +568,7 @@ fun SettingsPage(go: Go, room: PaddingValues) {
             { SettingRow(Ic.Palette, say.appearance, say.appearanceAbout, go::appearance, more) },
             { SettingRow(Ic.Sound, say.sound, say.soundAbout, go::sound, more) },
             { SettingRow(Ic.Lyrics, say.lyrics, say.lyricsAbout, go::lyricSettings, more) },
+            { SettingRow(Ic.Image, say.covers, say.coversAbout, go::covers, more) },
             if (lastfm?.available == true) ({ SettingRow(Ic.Lastfm, say.lastfm, if (lastfm.step == LastfmStep.CONNECTED) lastfm.title else say.lastfmAbout, go::lastfm, more) }) else null,
         )
         Together(*rows.toTypedArray())

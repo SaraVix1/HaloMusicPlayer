@@ -183,6 +183,9 @@ fn cover_pictures(path: &str, cache_dir: &Path) -> Result<Vec<(String, u8)>, Str
         .collect()
 }
 
+/// Where a phone keeps the covers undo puts back.
+pub const OLD_COVERS: &str = "old-covers";
+
 fn cover_changes_in(cache_dir: &Path, tracks: &[TrackTags], new_image: &str) -> Result<Vec<TrackChange>, String> {
     std::fs::create_dir_all(cache_dir).map_err(|e| e.to_string())?;
     let mut out = Vec::new();
@@ -190,8 +193,9 @@ fn cover_changes_in(cache_dir: &Path, tracks: &[TrackTags], new_image: &str) -> 
     let new = vec![(new_image.to_string(), front)];
     for t in tracks.iter().filter(|t| t.error.is_none()) {
         let old = cover_pictures(&t.file_path, cache_dir)?;
-        // Covers are cached by content: the same path means the same image.
-        if old == new {
+        // Pictures are named by their content: the same name, the same image.
+        let name = |p: &[(String, u8)]| p.iter().map(|(f, k)| (Path::new(f).file_name().map(ToOwned::to_owned), *k)).collect::<Vec<_>>();
+        if name(&old) == name(&new) {
             continue;
         }
         out.push(TrackChange {
@@ -214,8 +218,7 @@ fn cover_changes_in(cache_dir: &Path, tracks: &[TrackTags], new_image: &str) -> 
 /// album-art cache, from `metadata_editor::process_art`: at most 750 px and
 /// 500 KB). Each file's current cover is saved first so undo can put it back.
 pub fn cover_changes(app: &Backend, tracks: &[TrackTags], new_image: &str) -> Result<Vec<TrackChange>, String> {
-    let cache_dir = app.path().app_cache_dir().map_err(|e| e.to_string())?.join("album-art");
-    cover_changes_in(&cache_dir, tracks, new_image)
+    cover_changes_in(&app.path().keep_dir(if crate::audio::output::is_phone() { OLD_COVERS } else { "album-art" }), tracks, new_image)
 }
 
 // ── Reading ───────────────────────────────────────────────────────────────────
@@ -355,6 +358,17 @@ pub fn update_db(conn: &Connection, track_id: i64, fields: &[(EditField, Value)]
             Tag(Field::Description) => Some("description"),
             _ => None,
         };
+        if let (Tag(Field::Cover), Value::Pictures(pictures)) = (f, v) {
+            // What the cover optimiser goes by. (None in the file: not known, as
+            // Halo may show one from the folder. 3: the user put the original back.)
+            let bytes = pictures.iter().filter_map(|(p, _)| std::fs::metadata(p).ok()).map(|m| m.len() as i64).max();
+            conn.execute(
+                "UPDATE tracks SET cover_bytes = ?2, cover_state = CASE WHEN cover_state = 3 THEN 3 END WHERE id = ?1",
+                params![track_id, bytes],
+            )
+            .map_err(err)?;
+            continue;
+        }
         if let (Tag(Field::Narrator), Value::List(items)) = (f, v) {
             let joined = Some(split_multi(items, delims).join("; ")).filter(|s| !s.is_empty());
             conn.execute("UPDATE tracks SET narrator = ?2 WHERE id = ?1", params![track_id, joined]).map_err(err)?;
@@ -412,14 +426,15 @@ fn now_unix() -> i64 {
 
 /// Write `changes` to the files and the database, and record the old values
 /// under `batch_id` for undo. A file that fails is reported and skipped; the
-/// rest go on. Call `finish_batch` afterwards.
-pub fn apply_changes(db: &Mutex<Connection>, batch_id: i64, changes: &[TrackChange]) -> Vec<WriteResult> {
+/// rest go on. `before`: called with each song about to be written.
+fn apply_changes(db: &Mutex<Connection>, batch_id: i64, changes: &[TrackChange], before: impl Fn(i64, &str)) -> Vec<WriteResult> {
     let _busy = crate::busy::Guard::new();
     let delims = db.lock().map(|c| delimiters(&c)).unwrap_or_else(|_| ",;|:&".into());
     changes
         .iter()
         .map(|c| {
             let fields: Vec<(EditField, Value)> = c.changes.iter().map(|fc| (fc.field, fc.new.clone())).collect();
+            before(c.track_id, &c.file_path);
             let result = change_file(&c.file_path, &fields).and_then(|()| {
                 let conn = db.lock().map_err(|e| e.to_string())?;
                 update_db(&conn, c.track_id, &fields, &delims)?;
@@ -435,6 +450,32 @@ pub fn apply_changes(db: &Mutex<Connection>, batch_id: i64, changes: &[TrackChan
             WriteResult { track_id: c.track_id, file_path: c.file_path.clone(), error: result.err() }
         })
         .collect()
+}
+
+/// Before a song's file is written: the player reads on from a copy.
+pub fn step_aside(app: &Backend, track_id: i64, path: &str) {
+    app.player().step_aside(track_id, Path::new(path), &app.path().cache_dir);
+}
+
+/// Save: writes `changes`, keeps the old values for undo, tells every view.
+pub fn save(app: &Backend, changes: &[TrackChange]) -> Vec<WriteResult> {
+    let batch = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
+    let results = apply_changes(app.db(), batch, changes, |id, path| step_aside(app, id, path));
+    if let Err(e) = finish_batch(app) {
+        eprintln!("tag editor: {e}");
+    }
+    results
+}
+
+/// What a save changed: what undoing it takes back.
+pub fn batch_changes(conn: &Connection, batch_id: i64) -> Result<Vec<TrackChange>, String> {
+    let mut st = conn.prepare("SELECT track_id, file_path, changes FROM tag_edit_history WHERE batch_id = ?1").map_err(|e| e.to_string())?;
+    let rows = st.query_map([batch_id], |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, String>(2)?))).map_err(|e| e.to_string())?;
+    rows.map(|r| {
+        let (track_id, file_path, json) = r.map_err(|e| e.to_string())?;
+        Ok(TrackChange { track_id, file_path, changes: serde_json::from_str(&json).map_err(|e| e.to_string())? })
+    })
+    .collect()
 }
 
 /// Apply `fields` to the file now at `path`: tags first, then a rename
@@ -477,7 +518,7 @@ const KEEP_BATCHES: i64 = 20;
 
 /// After a save: drop old undo history and tell every view the library
 /// changed (once per save, not once per file).
-pub fn finish_batch(app: &Backend) -> Result<(), String> {
+fn finish_batch(app: &Backend) -> Result<(), String> {
     {
         let conn = app.db().lock().map_err(|e| e.to_string())?;
         conn.execute(
@@ -533,7 +574,7 @@ pub fn last_batch_for(conn: &Connection, ids: &[i64]) -> Result<Option<BatchInfo
 /// Put back the old values of every file in `batch_id`, then forget the
 /// batch. Files that fail keep their history row so undo can be retried.
 pub fn undo_batch(app: &Backend, batch_id: i64) -> Result<Vec<WriteResult>, String> {
-    let results = undo_batch_in(app.db(), batch_id)?;
+    let results = undo_batch_in(app.db(), batch_id, |id, path| step_aside(app, id, path))?;
     {
         let conn = app.db().lock().map_err(|e| e.to_string())?;
         crate::commands::audiobooks::reclassify(&conn)?;
@@ -542,7 +583,7 @@ pub fn undo_batch(app: &Backend, batch_id: i64) -> Result<Vec<WriteResult>, Stri
     Ok(results)
 }
 
-fn undo_batch_in(db: &Mutex<Connection>, batch_id: i64) -> Result<Vec<WriteResult>, String> {
+fn undo_batch_in(db: &Mutex<Connection>, batch_id: i64, before: impl Fn(i64, &str)) -> Result<Vec<WriteResult>, String> {
     let _busy = crate::busy::Guard::new();
     let (rows, delims) = {
         let conn = db.lock().map_err(|e| e.to_string())?;
@@ -573,6 +614,7 @@ fn undo_batch_in(db: &Mutex<Connection>, batch_id: i64) -> Result<Vec<WriteResul
                         })
                         .unwrap_or_else(|| file_path.clone());
                     let fields: Vec<(EditField, Value)> = changes.into_iter().map(|c| (c.field, c.old)).collect();
+                    before(track_id, &now);
                     change_file(&now, &fields)?;
                     let conn = db.lock().map_err(|e| e.to_string())?;
                     update_db(&conn, track_id, &fields, &delims)?;
@@ -752,7 +794,7 @@ mod tests {
         .map(|(f, s)| (f, parse(f, s, D).unwrap()))
         .collect();
         let change = track_change(&before, &fields, D).unwrap();
-        assert!(apply_changes(&db, 42, &[change]).iter().all(|r| r.error.is_none()));
+        assert!(apply_changes(&db, 42, &[change], |_, _| {}).iter().all(|r| r.error.is_none()));
 
         let after = read_file(1, &p);
         assert_eq!(after.tags.title.as_deref(), Some("New"));
@@ -772,7 +814,7 @@ mod tests {
         }
         assert_eq!(composer_ids(&db, "Ilaiyaraaja"), vec![1]);
 
-        assert!(undo_batch_in(&db, 42).unwrap().iter().all(|r| r.error.is_none()));
+        assert!(undo_batch_in(&db, 42, |_, _| {}).unwrap().iter().all(|r| r.error.is_none()));
         assert_eq!(read_file(1, &p), before);
         {
             let conn = db.lock().unwrap();
@@ -810,14 +852,14 @@ mod tests {
             })
             .collect();
         assert_eq!(plan.len(), 2);
-        assert!(apply_changes(&db, 7, &plan).iter().all(|r| r.error.is_none()));
+        assert!(apply_changes(&db, 7, &plan, |_, _| {}).iter().all(|r| r.error.is_none()));
         let (ra, rb) = (read_file(1, &a), read_file(2, &b));
         assert_eq!((ra.tags.album.as_deref(), ra.tags.title.as_deref(), ra.tags.track), (Some("Album (Remastered)"), Some("Song 1"), Some(1)));
         assert_eq!((rb.tags.year, rb.tags.title.as_deref(), rb.tags.track), (Some(2001), Some("Song 2"), Some(2)));
         assert_eq!((ra.tags.artists, rb.tags.artists), (vec!["Singer A".to_string()], vec!["Singer B".to_string()]));
         assert_eq!(album_track_ids(&db.lock().unwrap(), "Album (Remastered)").unwrap(), vec![1, 2]);
 
-        assert!(undo_batch_in(&db, 7).unwrap().iter().all(|r| r.error.is_none()));
+        assert!(undo_batch_in(&db, 7, |_, _| {}).unwrap().iter().all(|r| r.error.is_none()));
         assert_eq!(load_tracks(&db, &ids).unwrap(), tracks);
         assert_eq!(album_track_ids(&db.lock().unwrap(), "Album").unwrap(), vec![1, 2]);
         let _ = std::fs::remove_dir_all(dir);
@@ -843,7 +885,7 @@ mod tests {
         .map(|(f, s)| (f, parse(f, s, D).unwrap()))
         .collect();
         let c = track_change(&t, &fields, D).unwrap();
-        assert!(apply_changes(&db, 9, &[c]).iter().all(|r| r.error.is_none()));
+        assert!(apply_changes(&db, 9, &[c], |_, _| {}).iter().all(|r| r.error.is_none()));
         let r = read_file(1, &p);
         assert_eq!(r.tags.series.as_deref(), Some("The Wheel of Time"));
         assert_eq!(r.tags.description.as_deref(), Some("The second book."));
@@ -873,7 +915,7 @@ mod tests {
 
         let changes = cover_changes_in(&cache, std::slice::from_ref(&t), &img).unwrap();
         assert_eq!(changes[0].changes[0].old, Value::Pictures(vec![])); // no embedded cover yet
-        assert!(apply_changes(&db, 5, &changes).iter().all(|r| r.error.is_none()));
+        assert!(apply_changes(&db, 5, &changes, |_, _| {}).iter().all(|r| r.error.is_none()));
         let embedded = cover_pictures(&p, &cache).unwrap();
         assert_eq!(embedded.len(), 1);
         assert_eq!(embedded[0].1, 3); // front cover
@@ -883,11 +925,13 @@ mod tests {
             db.lock().unwrap().query_row("SELECT album_art_path FROM tracks WHERE id = 1", [], |r| r.get(0)).unwrap()
         };
         assert_eq!(shown(&db).as_deref(), Some(img.as_str()));
+        let size: Option<i64> = db.lock().unwrap().query_row("SELECT cover_bytes FROM tracks WHERE id = 1", [], |r| r.get(0)).unwrap();
+        assert_eq!(size, Some(15));
         // Same image again: nothing to do.
         let again = load_tracks(&db, &[1]).unwrap();
         assert!(cover_changes_in(&cache, &again, &embedded).unwrap().is_empty());
 
-        assert!(undo_batch_in(&db, 5).unwrap().iter().all(|r| r.error.is_none()));
+        assert!(undo_batch_in(&db, 5, |_, _| {}).unwrap().iter().all(|r| r.error.is_none()));
         assert!(cover_pictures(&p, &cache).unwrap().is_empty());
         assert_eq!(shown(&db).as_deref(), Some("/old/folder.jpg"));
         let _ = std::fs::remove_dir_all(dir);
@@ -909,7 +953,7 @@ mod tests {
                 params![old, json],
             )
             .unwrap();
-        assert!(undo_batch_in(&db, 3).unwrap().iter().all(|r| r.error.is_none()));
+        assert!(undo_batch_in(&db, 3, |_, _| {}).unwrap().iter().all(|r| r.error.is_none()));
         assert!(Path::new(&old).exists() && dir.join("song.lrc").exists());
         let p: String = db.lock().unwrap().query_row("SELECT file_path FROM tracks WHERE id = 1", [], |r| r.get(0)).unwrap();
         assert_eq!(p, old);

@@ -15,7 +15,7 @@
         android:name=".App"
         android:allowBackup="false"
         android:icon="@mipmap/icon"
-        android:label="Halo"
+        android:label="Halo Music"
         android:supportsRtl="true"
         android:theme="@style/Halo">
         <activity
