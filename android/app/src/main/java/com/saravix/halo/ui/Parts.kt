@@ -1,5 +1,6 @@
 package com.saravix.halo.ui
 
+import androidx.compose.ui.unit.Density
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.LruCache
@@ -483,20 +484,28 @@ fun DrawScope.line(at: Float, main: Color, track: Color, knob: Color) {
     drawCircle(knob, r, Offset(x, y))
 }
 
+/** In whole pixels, so that all look the same: a bar's width, and from one to the next. */
+private fun Density.bar(): Pair<Int, Int> {
+    val w = 1.8.dp.roundToPx()
+    return w to w + 1.4.dp.roundToPx()
+}
+
+/** How many of the song's waves fit into [width] pixels. */
+fun Density.waveBars(width: Int): Int = bar().let { (w, step) -> ((width + step - w) / step).coerceAtLeast(1) }
+
 private fun DrawScope.waves(at: Float, wave: ByteArray?, main: Color, track: Color) {
-    val n = WAVE_BARS
-    val step = size.width / n
+    val n = waveBars(size.width.toInt())
+    val (w, step) = bar()
+    val left = (size.width.toInt() - (n * step - (step - w))) / 2
     repeat(n) { i ->
         val loud = wave?.takeIf { it.size == n }?.let { (it[i].toInt() and 0xff) / 255f } ?: 0f
-        val h = maxOf(4.dp.toPx(), size.height * 0.9f * loud)
+        val h = maxOf(w.toFloat(), size.height * loud)
         drawRoundRect(
             if ((i + 0.5f) / n <= at) main else track,
-            Offset(i * step + step * 0.2f, (size.height - h) / 2), Size(step * 0.6f, h), CornerRadius(step * 0.3f),
+            Offset((left + i * step).toFloat(), (size.height - h) / 2), Size(w.toFloat(), h), CornerRadius(w / 2f),
         )
     }
 }
-
-const val WAVE_BARS = 64
 
 private fun DrawScope.wavy(at: Float, moving: Boolean, main: Color, track: Color) {
     val mid = size.height / 2

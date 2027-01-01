@@ -295,7 +295,7 @@ pub struct Playing {
     pub cover: Option<String>,
     pub length_ms: u64,
     pub stars: u8,
-    /// "FLAC"
+    /// "FLAC · 912 kbps · 44.1 kHz"
     pub format: String,
     /// "More for Low Tide"
     pub more: String,
@@ -1068,7 +1068,7 @@ fn view(s: &FullPlayerState) -> PlayerView {
             cover: t.album_art_path.clone(),
             length_ms: t.duration_ms.and_then(|ms| u64::try_from(ms).ok()).filter(|ms| *ms > 0).or(s.player.duration_ms).unwrap_or(0),
             stars: t.rating.clamp(0, 5) as u8,
-            format: Path::new(&t.file_path).extension().map(|e| e.to_string_lossy().to_uppercase()).unwrap_or_default(),
+            format: screens::quality(&t.file_path, t.bitrate, t.sample_rate),
         }),
         is_playing: s.player.status == PlaybackStatus::Playing,
         position_ms: s.player.position_ms,

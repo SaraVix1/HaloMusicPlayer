@@ -1,5 +1,8 @@
 package com.saravix.halo.ui
 
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -222,7 +225,6 @@ fun SidePlayer(tab: Int, onTab: (Int) -> Unit, go: Go, onLyrics: (Int) -> Unit, 
     val v = player ?: return
     val now = v.now ?: return
     val material = look.material
-    val wave = if (material) null else asked(now.song) { it.wave(now.song, WAVE_BARS.toUInt()) }
     BoxWithConstraints(
         modifier.systemBarsPadding().width(sideWidth).padding(0.dp, 16.dp, 16.dp, 16.dp).fillMaxHeight().clip(RoundedCornerShape(if (material) 28.dp else 24.dp)).background(paint.card),
     ) {
@@ -241,7 +243,7 @@ fun SidePlayer(tab: Int, onTab: (Int) -> Unit, go: Go, onLyrics: (Int) -> Unit, 
                     Row { HeartOnly(now.song); IconBtn(Ic.More, now.more) { go.menu(now.song) } }
                 }
                 Gap(6.dp)
-                Position(v, now, wave)
+                Position(v, now)
                 Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
                     ShuffleBtn(v)
                     IconBtn(Ic.Previous, say.previous, pic = 26.dp, filled = true) { app.send(Action.Previous) }
@@ -282,7 +284,6 @@ fun PlayerPage(onClose: () -> Unit, onMenu: (Long) -> Unit, onUpNext: () -> Unit
     val now = v.now ?: return LaunchedEffect(Unit) { delay(700); onClose() }
     val close by rememberUpdatedState(onClose)
     val material = look.material
-    val wave = if (material) null else asked(now.song) { it.wave(now.song, WAVE_BARS.toUInt()) }
     val queue by app.queue.collectAsStateWithLifecycle()
     val next = asked(queue) { it.upNext() }?.first
     // Pulling the page down closes it.
@@ -315,7 +316,7 @@ fun PlayerPage(onClose: () -> Unit, onMenu: (Long) -> Unit, onUpNext: () -> Unit
                 Box(Modifier.padding(start = 24.dp)) { Cover(now.cover, cover, shape) }
                 Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).heightIn(min = high), Arrangement.SpaceEvenly, Alignment.CenterHorizontally) {
                     Top(now, onClose, onMenu)
-                    Controls(v, now, wave, next, onUpNext, onSleep, onLyrics)
+                    Controls(v, now, next, onUpNext, onSleep, onLyrics)
                 }
             } else {
                 // The cover takes what the rest leaves.
@@ -326,7 +327,7 @@ fun PlayerPage(onClose: () -> Unit, onMenu: (Long) -> Unit, onUpNext: () -> Unit
                 ) {
                     Top(now, onClose, onMenu)
                     Cover(now.cover, cover, shape)
-                    Controls(v, now, wave, next, onUpNext, onSleep, onLyrics)
+                    Controls(v, now, next, onUpNext, onSleep, onLyrics)
                 }
             }
         }
@@ -348,14 +349,14 @@ private fun Top(now: Playing, onClose: () -> Unit, onMenu: (Long) -> Unit) {
 }
 
 @Composable
-private fun Controls(v: PlayerView, now: Playing, wave: ByteArray?, next: String?, onUpNext: () -> Unit, onSleep: () -> Unit, onLyrics: () -> Unit) {
+private fun Controls(v: PlayerView, now: Playing, next: String?, onUpNext: () -> Unit, onSleep: () -> Unit, onLyrics: () -> Unit) {
     val app = app
     val material = look.material
     Column(Modifier.padding(horizontal = 24.dp).fillMaxWidth()) {
         Words(now.title, if (material) 26.sp else 28.sp, FontWeight.SemiBold, modifier = Modifier.semantics { heading() })
         Words(now.artist, 16.sp, color = if (material) paint.quiet else paint.onBack)
         Gap(8.dp)
-        Position(v, now, wave)
+        Position(v, now)
     }
     if (material) WideButtons(v) else RoundButtons(v)
     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -386,17 +387,22 @@ private fun Controls(v: PlayerView, now: Playing, wave: ByteArray?, next: String
 }
 
 @Composable
-private fun Position(v: PlayerView, now: Playing, wave: ByteArray?) {
+private fun Position(v: PlayerView, now: Playing) {
     val app = app
+    val density = LocalDensity.current
+    var bars by remember { mutableIntStateOf(0) }
+    val wave = if (look.material || bars == 0) null else asked(now.song, bars) { it.wave(now.song, bars.toUInt()) }
     var dragged by remember(now.song) { mutableStateOf<Float?>(null) }
     val length = now.lengthMs.toLong()
     val shown = dragged?.let { (it * length).toLong().toULong() } ?: v.positionMs
-    SeekBar(dragged ?: v.at, wave, v.isPlaying, clockOf(shown, now.lengthMs), onDrag = { dragged = it }) {
-        app.send(Action.Seek((it * length).toLong().toULong()))
+    Box(Modifier.onSizeChanged { bars = density.waveBars(it.width) }) {
+        SeekBar(dragged ?: v.at, wave, v.isPlaying, clockOf(shown, now.lengthMs), onDrag = { dragged = it }) {
+            app.send(Action.Seek((it * length).toLong().toULong()))
+        }
     }
-    Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
+    Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(12.dp)) {
         Words(clock(shown), 13.sp, color = paint.quiet)
-        Words(now.format, 13.sp, color = paint.quiet)
+        Words(now.format, capped(13.sp, 1.3f), color = paint.quiet, modifier = Modifier.weight(1f), align = TextAlign.Center)
         Words(clock(now.lengthMs), 13.sp, color = paint.quiet)
     }
 }
