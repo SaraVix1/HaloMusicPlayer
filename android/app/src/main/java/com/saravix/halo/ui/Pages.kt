@@ -3,6 +3,7 @@ package com.saravix.halo.ui
 import android.provider.Settings
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -53,6 +54,8 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -106,7 +109,7 @@ interface Go {
     fun albumTags(name: String)
     fun lyrics(song: Long)
     /** To a playlist to pick. */
-    fun addTo(song: Long)
+    fun addTo(songs: List<Long>)
 }
 
 // ── Home ─────────────────────────────────────────────────────────────────────
@@ -292,12 +295,15 @@ fun ListPage(group: Group, go: Go, room: PaddingValues, song: Long?) {
     val rich = group is Group.Album || group.isPerson || group is Group.Genre || group is Group.Year || playlist != null
     val moving = moving(list.songs) { it.key }
     fun move(from: Int, to: Int) = app.send(Action.MoveInPlaylist(moving.rows[to].key, to.toUInt()))
+    val sortable = playlist?.sortable == true
+    Offer(list.songs, sortable)
+    val picking = picking
     val hero = group is Group.Album && !look.material && list.cover != null && space == Space.Phone && LocalConfiguration.current.screenHeightDp >= 500
     val columns = tileColumns()
     val buttons: @Composable () -> Unit = {
         if (list.songs.isNotEmpty() || list.folders.isNotEmpty()) Row(Modifier.fillMaxWidth().padding(if (look.material) 16.dp else 20.dp, 16.dp, if (look.material) 16.dp else 20.dp, 10.dp), Arrangement.spacedBy(8.dp)) {
-            Pill(say.play, Ic.Play, Modifier.weight(1f), strong = true) { app.send(Action.PlayList(group, null)) }
-            Pill(say.shuffle, Ic.Shuffle, Modifier.weight(1f)) { app.send(Action.ShuffleList(group)) }
+            Pill(say.play, Ic.Play, Modifier.weight(1f), strong = true, on = !picking.on) { app.send(Action.PlayList(group, null)) }
+            Pill(say.shuffle, Ic.Shuffle, Modifier.weight(1f), on = !picking.on) { app.send(Action.ShuffleList(group)) }
         }
     }
     Box(Modifier.fillMaxSize()) {
@@ -339,14 +345,14 @@ fun ListPage(group: Group, go: Go, room: PaddingValues, song: Long?) {
             items(list.folders.chunked(columns)) { TileLine(it, columns, go) }
             if (list.folders.isNotEmpty() && list.songs.isNotEmpty()) item { Heading(say.songsInFolder) }
             if (list.songs.isEmpty() && list.folders.isEmpty()) item { Nothing(list.empty.title, list.empty.about) }
-            val sortable = playlist?.sortable == true
             itemsIndexed(moving.rows, key = { _, s -> s.key }) { i, s ->
                 ListSong(
-                    s, s.id == song || i == moving.held, { go.menu(s.id, s.key.takeIf { sortable }) }, if (sortable) movable(moving, i, ::move) else Modifier,
+                    s, s.id == song || i == moving.held, { go.menu(s.id, s.key.takeIf { sortable }) }, if (sortable && !picking.on) movable(moving, i, ::move) else Modifier,
                     if (sortable) ({ Grip(moving, i, s.drag, ::move) }) else null,
                 ) { app.send(Action.PlayList(group, s.key)) }
             }
         }
+        if (picking.on) return@Box PickBar(Modifier.background(paint.back).statusBarsPadding())
         if (rich) IconBtn(
             Ic.Back, say.back, Modifier.statusBarsPadding().padding(if (hero) 12.dp else 4.dp, 8.dp),
             back = if (hero) Color(0xbf0a0a0a) else Color.Transparent, color = if (hero) Color.White else paint.onBack, onClick = go::back,
@@ -403,13 +409,17 @@ fun SearchPage(go: Go, room: PaddingValues, song: Long?) {
         }
     }
     Column(Modifier.padding(top = room.calculateTopPadding())) {
-        SearchField(text, say.searchLabel, say.searchHint) { text = it }
+        val picking = picking
+        Box {
+            SearchField(text, say.searchLabel, say.searchHint) { text = it }
+            if (picking.on) PickBar(Modifier.matchParentSize())
+        }
         // Above the bar, or the keyboard.
         val keys = WindowInsets.ime.asPaddingValues().calculateBottomPadding()
         val below = PaddingValues(bottom = maxOf(room.calculateBottomPadding(), keys))
         if (settled.isBlank()) Recent(below) { text = it }
         else {
-            Chips(pick.search.map { it.name }, only) { only = it }
+            Chips(pick.search.map { it.name }, only) { picking.end(); only = it }
             Results(settled, pick.search[only].only, below, song, ::use) { focus.clearFocus(); go.menu(it) }
         }
     }
@@ -453,19 +463,28 @@ private fun Recent(room: PaddingValues, onPick: (String) -> Unit) {
 private fun Results(text: String, only: Kind?, room: PaddingValues, song: Long?, onUse: (Hit) -> Unit, onMenu: (Long) -> Unit) {
     val changes by app.changes.collectAsStateWithLifecycle()
     val found = asked(text, only, changes) { it.find(text, only) } ?: return
+    val picking = picking
+    OfferRows(remember(found) { (listOfNotNull(found.top) + found.more).mapNotNull { (it.found as? Found.Song)?.id }.map { Pick(it, it) } })
     LazyColumn(Modifier.fillMaxSize(), contentPadding = room) {
         val top = found.top
         if (top == null && found.more.isEmpty()) item { Nothing(say.nothingFound, say.nothingFoundAbout) }
         if (top != null) {
             item { Label(say.topResult) }
-            item { TopHit(top) { onUse(top) } }
+            val id = (top.found as? Found.Song)?.id
+            val turn = { if (id != null) picking.turn(id) }
+            item { TopHit(top, if (picking.on && id != null) id in picking.keys else null, turn) { if (picking.on) turn() else onUse(top) } }
         }
         if (found.more.isNotEmpty()) item { Label(found.moreTitle) }
         items(found.more) { hit ->
             val id = (hit.found as? Found.Song)?.id
             val artist = (hit.found as? Found.Songs)?.list?.isPerson == true
-            SongRow(hit.title, hit.about, hit.cover, active = id != null && id == song, round = artist, onHold = id?.let { { onMenu(it) } }, onClick = { onUse(hit) }) {
-                if (id != null) IconBtn(Ic.More, hit.more, pic = 20.dp, color = paint.quiet) { onMenu(id) }
+            val picked = if (picking.on && id != null) id in picking.keys else null
+            SongRow(
+                hit.title, hit.about, hit.cover, active = id != null && id == song, round = artist, picked = picked,
+                onHold = id?.let { { picking.turn(it) } }, onClick = { if (!picking.on) onUse(hit) else if (id != null) picking.turn(id) },
+            ) {
+                if (picked != null) Tick(picked)
+                else if (id != null) IconBtn(Ic.More, hit.more, pic = 20.dp, color = paint.quiet) { onMenu(id) }
                 else Box(Modifier.size(48.dp), Alignment.Center) { Pic(Ic.Right, 20.dp, paint.quiet) }
             }
         }
@@ -477,12 +496,13 @@ private fun Label(text: String) =
     Words(text, 14.sp, FontWeight.SemiBold, paint.quiet, Modifier.padding(20.dp, 18.dp, 20.dp, 8.dp).semantics { heading() })
 
 @Composable
-private fun TopHit(hit: Hit, onUse: () -> Unit) {
+private fun TopHit(hit: Hit, picked: Boolean?, onHold: () -> Unit, onUse: () -> Unit) {
     val app = app
     val back = if (look.material) paint.soft else paint.card
     val color = if (look.material) paint.onSoft else paint.onBack
     Row(
-        Modifier.padding(horizontal = 16.dp).fillMaxWidth().clip(cardShape).background(back).clickable(onClick = onUse).padding(14.dp),
+        Modifier.padding(horizontal = 16.dp).fillMaxWidth().clip(cardShape).background(back).combinedClickable(onClick = onUse, onLongClick = onHold.takeIf { hit.found is Found.Song }, onLongClickLabel = say.select)
+            .semantics { if (picked != null) { role = Role.Checkbox; toggleableState = ToggleableState(picked) } }.padding(14.dp),
         Arrangement.spacedBy(14.dp), Alignment.CenterVertically,
     ) {
         Cover(hit.cover, 84.dp, RoundedCornerShape(if (look.material) 18.dp else 10.dp))
@@ -490,7 +510,8 @@ private fun TopHit(hit: Hit, onUse: () -> Unit) {
             Words(hit.title, 19.sp, FontWeight.SemiBold, color, lines = 2)
             Words(hit.about, 14.sp, color = color, lines = 2)
         }
-        IconBtn(
+        if (picked != null) Tick(picked)
+        else IconBtn(
             Ic.Play, hit.play, size = 52.dp, back = paint.main, color = paint.onMain, filled = true,
             shape = if (look.material) RoundedCornerShape(18.dp) else CircleShape,
         ) {

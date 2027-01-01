@@ -30,9 +30,10 @@ Every desktop feature on the phone, Android 12 and newer. Two looks, switchable 
    7. **Bit depth in the player and the details** (branch `feat/bit-depth`, details on the desktop too): `metadata::bit_depth`, read from the file when asked, so no rescan is needed. Lossless files only; an MP3 stores none.
    8. **Play / pause show at once** (branch `fix/android-lag`, HAZARDS): in the player and the widgets, also for books with a thousand files. Works on a real phone.
    9. **Online cover search with a second source** (branch `fix/cover-search`, desktop too, HAZARDS): iTunes beside MusicBrainz, which is often too busy to answer.
-   10. **Full level on the phone, a limiter** (branch `fix/phone-sound-level`, limiter on the desktop too, HAZARDS). Left: listening on a real phone.
-   11. **Bass, treble, voice clarity** (branch `feat/bass-treble-clarity`, desktop too, HAZARDS): first on the Sound page, the equalizer below folds away while it is off. Audiobooks keep their own equalizer. Left: listening on a real phone. Next: more than 16 bit from the decoder.
-  12. **An easier Library** (branch `feat/easier-library`): strip with letters, years or dates (`strip.rs`), a title that shrinks, Play and Shuffle above the songs, tabs to swipe, hide and reorder (`tabs.rs`), a filter for the open list, "Now playing" leads back to the song. Next: picking several songs at once, in every song list.
+   10. **Full level on the phone, a limiter** (branch `fix/phone-sound-level`, limiter on the desktop too, HAZARDS). Heard on a real phone.
+   11. **Bass, treble, voice clarity** (branch `feat/bass-treble-clarity`, desktop too, HAZARDS): first on the Sound page, the equalizer below folds away while it is off. Audiobooks keep their own equalizer. Heard on a real phone. Next: more than 16 bit from the decoder.
+  12. **An easier Library** (branch `feat/easier-library`): strip with letters, years or dates (`strip.rs`), a title that shrinks, Play and Shuffle above the songs, tabs to swipe, hide and reorder (`tabs.rs`), a filter for the open list, "Now playing" leads back to the song.
+   13. **Picking several songs** (branch `feat/pick-songs`): hold a song in any song list (not Up next), then tap others; play, play next, queue, playlist, shuffle, stars, remove from a playlist (`several.rs`, `Picking.kt`). The song's menu is now only on its ⋮ button. Left: trying it on a real phone, a screen reader. Not on the desktop.
 Later: Android Auto, moving the library over from the desktop.
 
 The desktop app's name (branch `feat/desktop-name`): "Halo Music Player" in the title bar, taskbar, tray, Settings and on Windows (`APP_NAME` in `halo-backend/src/lib.rs`); the command stays `halo`. Left: a look on a real Windows PC (Start menu, media panel, Task Manager).

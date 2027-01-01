@@ -198,38 +198,34 @@ pub fn add_to_playlist(
     Ok(())
 }
 
-pub fn remove_from_playlist(
-    playlist_track_id: i64,
-    db: &Mutex<Connection>,
-) -> Result<(), String> {
+pub fn remove_from_playlist(playlist_track_id: i64, db: &Mutex<Connection>) -> Result<(), String> {
+    remove_rows(&[playlist_track_id], db)
+}
+
+/// Takes these rows (`playlist_tracks.id`) out of their playlist, all or none;
+/// the others move up. One that is gone already is fine.
+pub fn remove_rows(rows: &[i64], db: &Mutex<Connection>) -> Result<(), String> {
     let conn = db.lock().map_err(|e| e.to_string())?;
-    let row: Option<(i64, i64)> = conn
-        .query_row(
-            "SELECT playlist_id, position FROM playlist_tracks WHERE id = ?1",
-            [playlist_track_id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .ok();
-    let Some((playlist_id, position)) = row else {
-        return Ok(());
-    };
-    conn.execute(
-        "DELETE FROM playlist_tracks WHERE id = ?1",
-        [playlist_track_id],
-    )
-    .map_err(|e| e.to_string())?;
-    conn.execute(
-        "UPDATE playlist_tracks SET position = position - 1
-         WHERE playlist_id = ?1 AND position > ?2",
-        params![playlist_id, position],
-    )
-    .map_err(|e| e.to_string())?;
-    conn.execute(
-        "UPDATE playlists SET updated_at = CURRENT_TIMESTAMP WHERE id = ?1",
-        [playlist_id],
-    )
-    .map_err(|e| e.to_string())?;
-    Ok(())
+    let err = |e: rusqlite::Error| e.to_string();
+    let tx = conn.unchecked_transaction().map_err(err)?;
+    let mut lists = std::collections::BTreeSet::new();
+    for row in rows {
+        let list: Option<i64> = tx.query_row("SELECT playlist_id FROM playlist_tracks WHERE id = ?1", [row], |r| r.get(0)).ok();
+        lists.extend(list);
+        tx.execute("DELETE FROM playlist_tracks WHERE id = ?1", [row]).map_err(err)?;
+    }
+    for list in lists {
+        let left: Vec<i64> = tx
+            .prepare("SELECT id FROM playlist_tracks WHERE playlist_id = ?1 ORDER BY position")
+            .and_then(|mut s| s.query_map([list], |r| r.get(0))?.collect())
+            .map_err(err)?;
+        let mut place = tx.prepare("UPDATE playlist_tracks SET position = ?1 WHERE id = ?2 AND position <> ?1").map_err(err)?;
+        for (at, id) in left.iter().enumerate() {
+            place.execute(params![at as i64, id]).map_err(err)?;
+        }
+        tx.execute("UPDATE playlists SET updated_at = CURRENT_TIMESTAMP WHERE id = ?1", [list]).map_err(err)?;
+    }
+    tx.commit().map_err(err)
 }
 
 pub fn reorder_playlist_track(

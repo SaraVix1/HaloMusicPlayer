@@ -127,20 +127,25 @@ fun LibraryPage(go: Go, room: PaddingValues, song: Long?) {
 
     val shrink = rememberSaveable(saver = Shrink.saver) { Shrink(0f) }
     Column(Modifier.padding(top = room.calculateTopPadding())) {
-        if (searching) {
-            val asked = remember { FocusRequester() }
-            val name = tabs.getOrNull(pager.targetPage)?.search.orEmpty()
-            // (Not again when coming back to the page with something typed.)
-            LaunchedEffect(Unit) { if (text.isEmpty()) asked.requestFocus() }
-            Row(Modifier.padding(4.dp, 4.dp, 16.dp, 4.dp), Arrangement.spacedBy(4.dp), Alignment.CenterVertically) {
-                IconBtn(Ic.Back, say.closeSearch) { searching = false; text = "" }
-                SearchField(text, name, name, asked, Modifier.weight(1f)) { text = it }
+        val picking = picking
+        Box {
+            if (searching) {
+                val asked = remember { FocusRequester() }
+                val name = tabs.getOrNull(pager.targetPage)?.search.orEmpty()
+                // (Not again when coming back to the page with something typed.)
+                LaunchedEffect(Unit) { if (text.isEmpty()) asked.requestFocus() }
+                Row(Modifier.padding(4.dp, 4.dp, 16.dp, 4.dp), Arrangement.spacedBy(4.dp), Alignment.CenterVertically) {
+                    IconBtn(Ic.Back, say.closeSearch) { searching = false; text = "" }
+                    SearchField(text, name, name, asked, Modifier.weight(1f)) { text = it }
+                }
+            } else ShrinkingTitle(say.library, shrink) {
+                IconBtn(Ic.Search, tabs.getOrNull(pager.targetPage)?.search.orEmpty()) { searching = true }
+                if (space == Space.Phone) IconBtn(Ic.Settings, say.settings, onClick = go::settings)
             }
-        } else ShrinkingTitle(say.library, shrink) {
-            IconBtn(Ic.Search, tabs.getOrNull(pager.targetPage)?.search.orEmpty()) { searching = true }
-            if (space == Space.Phone) IconBtn(Ic.Settings, say.settings, onClick = go::settings)
+            if (picking.on) PickBar(Modifier.matchParentSize())
         }
         Chips(tabs.map { it.name }, pager.targetPage, end = { IconBtn(Ic.Edit, say.libraryTabs, pic = 20.dp, color = paint.quiet, onClick = go::tabs) }) {
+            picking.end()
             scope.launch { pager.animateScrollToPage(it) }
         }
         // Above the bar, or the keyboard.
@@ -148,7 +153,7 @@ fun LibraryPage(go: Go, room: PaddingValues, song: Long?) {
         val below = PaddingValues(bottom = maxOf(room.calculateBottomPadding(), keys))
         HorizontalPager(
             pager, Modifier.weight(1f).then(if (searching) Modifier else Modifier.nestedScroll(shrink.scroll)),
-            key = { tabs.getOrNull(it)?.tab ?: it }, verticalAlignment = Alignment.Top,
+            key = { tabs.getOrNull(it)?.tab ?: it }, verticalAlignment = Alignment.Top, userScrollEnabled = !picking.on,
         ) { page ->
             when (val tab = tabs.getOrNull(page)?.tab) {
                 null -> {}
@@ -225,13 +230,14 @@ private fun Songs(text: String, go: Go, room: PaddingValues, song: Long?) {
     val state = rememberLazyListState()
     FromTheTop(text, list.sort) { state.requestScrollToItem(0) }
     if (list.songs.isEmpty()) return Nothing(list.empty.title, list.empty.about)
+    Offer(list.songs, false)
     val before = 2
     WithStrip(list.places, list.songs.size * 64, before, { state.firstVisibleItemIndex }, room, { state.requestScrollToItem(it) }) { side ->
         LazyColumn(Modifier.fillMaxSize(), state, room) {
             item(HEAD) {
                 if (text.isBlank()) Row(Modifier.fillMaxWidth().padding(if (look.material) 16.dp else 20.dp, 12.dp, side + if (look.material) 16.dp else 20.dp, 4.dp), Arrangement.spacedBy(8.dp)) {
-                    Pill(say.play, Ic.Play, Modifier.weight(1f), strong = true) { app.send(Action.PlayList(Group.All, null)) }
-                    Pill(say.shuffle, Ic.Shuffle, Modifier.weight(1f)) { app.send(Action.ShuffleList(Group.All)) }
+                    Pill(say.play, Ic.Play, Modifier.weight(1f), strong = true, on = !picking.on) { app.send(Action.PlayList(Group.All, null)) }
+                    Pill(say.shuffle, Ic.Shuffle, Modifier.weight(1f), on = !picking.on) { app.send(Action.ShuffleList(Group.All)) }
                 }
             }
             item(SORT) { SortLine(list.about, list.sort, Tab.SONGS, Modifier.padding(start = if (look.material) 16.dp else 20.dp, end = side + 8.dp)) }
