@@ -37,6 +37,35 @@ pub struct EqState {
     pub dynamic_enabled: AtomicBool,
 }
 
+/// Music and audiobooks sound different: each has an equalizer of its own.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum Sound {
+    #[default]
+    Music,
+    Book,
+}
+
+impl Sound {
+    pub const ALL: [Sound; 2] = [Sound::Music, Sound::Book];
+}
+
+/// Both equalizers, always as set. A file takes its own when it is loaded, so
+/// what fades out under it keeps the sound it had.
+#[derive(Default)]
+pub struct Sounds {
+    music: Arc<EqState>,
+    book: Arc<EqState>,
+}
+
+impl Sounds {
+    pub fn of(&self, sound: Sound) -> &Arc<EqState> {
+        match sound {
+            Sound::Music => &self.music,
+            Sound::Book => &self.book,
+        }
+    }
+}
+
 impl Default for EqState {
     fn default() -> Self {
         Self::new()

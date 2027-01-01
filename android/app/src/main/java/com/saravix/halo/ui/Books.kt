@@ -143,7 +143,7 @@ fun Books(app: App) {
                 SEARCH -> BookSearch(room, beside, { if (two) open = listOf(SHELF) + open.filter { it.startsWith(BOOK) } else back() }, ::book)
                 SETTINGS -> BookSettingsPage(room, ::back, { to(APPEARANCE) }) { to(SOUND) }
                 APPEARANCE -> AppearancePage(::back, room)
-                SOUND -> SoundPage(::back, room)
+                SOUND -> SoundPage(books = true, ::back, room)
                 else -> if (page.startsWith(TAGS)) TagsPage(TagTarget.Book(page.removePrefix(TAGS)), ::back, room)
                 else BookPage(page.removePrefix(BOOK), room, if (two) null else ::back, { to("$TAGS${page.removePrefix(BOOK)}") }) { sleep = true }
             }

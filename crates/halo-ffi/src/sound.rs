@@ -1,6 +1,7 @@
 //! The Sound page: equalizer, stereo width, crossfade, one sound per output.
+//! Halo Music's sets the music, Halo Books' the audiobooks.
 
-use halo_backend::audio::eq::{MAX_GAIN_DB, STEREO_WIDTH_DEFAULT, STEREO_WIDTH_MAX};
+use halo_backend::audio::eq::{Sound, MAX_GAIN_DB, STEREO_WIDTH_DEFAULT, STEREO_WIDTH_MAX};
 use halo_backend::commands::eq::{self, EqConfig, UserPreset};
 use halo_backend::commands::player;
 use halo_backend::Backend;
@@ -52,8 +53,8 @@ pub struct SoundView {
     pub own: Option<OwnPreset>,
     pub dynamic: bool,
     pub width: Dial,
-    /// In seconds.
-    pub crossfade: Dial,
+    /// In seconds. `None` for books: their files follow each other.
+    pub crossfade: Option<Dial>,
     /// This output has a sound of its own.
     pub profile: bool,
     /// "Headphones: Bass boost"
@@ -89,13 +90,18 @@ fn presets(cfg: &EqConfig, own: &[UserPreset], custom: Option<[f32; 10]>) -> (Ve
     (all.into_iter().map(|(v, _)| v).collect(), Some(chosen as u32))
 }
 
-pub fn view(app: &Backend) -> Result<SoundView, String> {
-    let cfg = eq::get_eq(app.db())?;
+/// Which equalizer the app that asks means.
+pub fn of(books: bool) -> Sound {
+    if books { Sound::Book } else { Sound::Music }
+}
+
+pub fn view(of: Sound, app: &Backend) -> Result<SoundView, String> {
+    let cfg = eq::get_eq(app.db(), of)?;
     let own = eq::list_user_presets(app.db())?;
-    let (presets, chosen) = presets(&cfg, &own, eq::custom_curve(app.db()));
+    let (presets, chosen) = presets(&cfg, &own, eq::custom_curve(app.db(), of));
     let now = chosen.and_then(|i| presets.get(i as usize)).map(|p| (p.preset.clone(), p.name.clone()));
     let device = eq::get_current_device_name().unwrap_or_else(|| "This phone".into());
-    let profile = eq::has_profile(app.db());
+    let profile = eq::has_profile(app.db(), of);
     let sound = if cfg.bypass { "equalizer off".into() } else { now.as_ref().map(|(_, n)| n.clone()).unwrap_or_default() };
     Ok(SoundView {
         on: !cfg.bypass,
@@ -110,52 +116,55 @@ pub fn view(app: &Backend) -> Result<SoundView, String> {
         chosen,
         dynamic: cfg.dynamic,
         width: Dial { min: 0.0, at: if cfg.stereo { cfg.stereo_width } else { STEREO_WIDTH_DEFAULT }, max: STEREO_WIDTH_MAX, step: 0.1 },
-        crossfade: Dial { min: 0.0, at: player::get_crossfade_ms(app.db())? as f32 / 1000.0, max: CROSSFADE_MAX_MS as f32 / 1000.0, step: 0.5 },
+        crossfade: match of {
+            Sound::Music => Some(Dial { min: 0.0, at: player::get_crossfade_ms(app.db())? as f32 / 1000.0, max: CROSSFADE_MAX_MS as f32 / 1000.0, step: 0.5 }),
+            Sound::Book => None,
+        },
         profile,
         output: if profile { format!("{device}: {sound}") } else { format!("{device}: shares the general equalizer") },
     })
 }
 
-pub fn choose(preset: Preset, app: &Backend) -> Result<(), String> {
+pub fn choose(of: Sound, preset: Preset, app: &Backend) -> Result<(), String> {
     match preset {
-        Preset::Custom => eq::set_custom_curve(app.db(), app.player()),
-        Preset::BuiltIn { name } => eq::set_eq_preset(app.db(), app.player(), name),
-        Preset::Own { id } => eq::load_user_preset(app.db(), app.player(), id),
+        Preset::Custom => eq::set_custom_curve(app.db(), app.player(), of),
+        Preset::BuiltIn { name } => eq::set_eq_preset(app.db(), app.player(), of, name),
+        Preset::Own { id } => eq::load_user_preset(app.db(), app.player(), of, id),
     }?;
-    keep(app)
+    keep(of, app)
 }
 
-pub fn turn(on: bool, app: &Backend) -> Result<(), String> {
-    eq::set_eq_bypass(app.db(), app.player(), !on)?;
-    keep(app)
+pub fn turn(of: Sound, on: bool, app: &Backend) -> Result<(), String> {
+    eq::set_eq_bypass(app.db(), app.player(), of, !on)?;
+    keep(of, app)
 }
 
-pub fn set_band(band: u32, db: f32, app: &Backend) -> Result<(), String> {
-    eq::set_eq_band(app.db(), app.player(), band as usize, db)?;
-    keep(app)
+pub fn set_band(of: Sound, band: u32, db: f32, app: &Backend) -> Result<(), String> {
+    eq::set_eq_band(app.db(), app.player(), of, band as usize, db)?;
+    keep(of, app)
 }
 
 /// 1 is as recorded: nothing to do then.
-pub fn set_width(times: f32, app: &Backend) -> Result<(), String> {
-    eq::set_eq_stereo(app.db(), app.player(), (times - STEREO_WIDTH_DEFAULT).abs() > 0.01, times)
+pub fn set_width(of: Sound, times: f32, app: &Backend) -> Result<(), String> {
+    eq::set_eq_stereo(app.db(), app.player(), of, (times - STEREO_WIDTH_DEFAULT).abs() > 0.01, times)
 }
 
-pub fn save(name: String, app: &Backend) -> Result<(), String> {
-    eq::save_user_preset(app.db(), app.player(), name).map(|_| ())
+pub fn save(of: Sound, name: String, app: &Backend) -> Result<(), String> {
+    eq::save_user_preset(app.db(), app.player(), of, name).map(|_| ())
 }
 
-pub fn own_output(on: bool, app: &Backend) -> Result<(), String> {
+pub fn own_output(of: Sound, on: bool, app: &Backend) -> Result<(), String> {
     if on {
-        return eq::save_device_eq_profile(app.db(), app.player()).map(|_| ());
+        return eq::save_device_eq_profile(app.db(), app.player(), of).map(|_| ());
     }
     let Some(name) = eq::get_current_device_name() else { return Ok(()) };
-    eq::delete_device_eq_profile(app.db(), app.player(), name).map(|_| ())
+    eq::delete_device_eq_profile(app.db(), app.player(), of, name).map(|_| ())
 }
 
 /// An output with a sound of its own remembers each change.
-fn keep(app: &Backend) -> Result<(), String> {
-    if eq::has_profile(app.db()) {
-        eq::save_device_eq_profile(app.db(), app.player())?;
+fn keep(of: Sound, app: &Backend) -> Result<(), String> {
+    if eq::has_profile(app.db(), of) {
+        eq::save_device_eq_profile(app.db(), app.player(), of)?;
     }
     Ok(())
 }

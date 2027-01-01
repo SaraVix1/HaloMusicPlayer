@@ -157,20 +157,21 @@ pub enum Action {
     /// Plays `song` from a line of its lyrics.
     PlayFrom { song: i64, ms: u64 },
     TurnLyrics { source: String, on: bool },
-    TurnEqualizer { on: bool },
+    /// `books`, here and below: the audiobooks' equalizer, not the music's.
+    TurnEqualizer { books: bool, on: bool },
     /// `band`: from 0, the lowest.
-    SetBand { band: u32, db: f32 },
-    PickPreset { preset: Preset },
+    SetBand { books: bool, band: u32, db: f32 },
+    PickPreset { books: bool, preset: Preset },
     /// All bands to 0.
-    ResetBands,
-    SavePreset { name: String },
+    ResetBands { books: bool },
+    SavePreset { books: bool, name: String },
     DeletePreset { id: i64 },
-    TurnDynamic { on: bool },
+    TurnDynamic { books: bool, on: bool },
     /// 1: as recorded.
-    SetWidth { times: f32 },
+    SetWidth { books: bool, times: f32 },
     SetCrossfade { seconds: f32 },
     /// The output that plays now gets a sound of its own.
-    TurnProfile { on: bool },
+    TurnProfile { books: bool, on: bool },
     /// `minutes`: `None` stops at the end of the song.
     Sleep { minutes: Option<u32>, fade: bool },
     CancelSleep,
@@ -530,8 +531,8 @@ impl Halo {
         lyrics::sources(&self.backend)
     }
 
-    pub fn sound(&self) -> Result<SoundView, Problem> {
-        Ok(sound::view(&self.backend)?)
+    pub fn sound(&self, books: bool) -> Result<SoundView, Problem> {
+        Ok(sound::view(sound::of(books), &self.backend)?)
     }
 
     /// `None`: no sleep timer runs.
@@ -763,16 +764,16 @@ fn act(app: &Backend, action: Action, listener: &Arc<dyn Listener>) -> Result<()
             player::seek_to(b(), ms)
         }
         Action::TurnLyrics { source, on } => words_of::set_source_enabled(app.db(), source, on).map(|()| listener.library()),
-        Action::TurnEqualizer { on } => sound::turn(on, app).map(|()| listener.sound()),
-        Action::SetBand { band, db } => sound::set_band(band, db, app).map(|()| listener.sound()),
-        Action::PickPreset { preset } => sound::choose(preset, app).map(|()| listener.sound()),
-        Action::ResetBands => sound::choose(Preset::BuiltIn { name: eq::FLAT.into() }, app).map(|()| listener.sound()),
-        Action::SavePreset { name } => sound::save(name, app).map(|()| listener.sound()),
+        Action::TurnEqualizer { books, on } => sound::turn(sound::of(books), on, app).map(|()| listener.sound()),
+        Action::SetBand { books, band, db } => sound::set_band(sound::of(books), band, db, app).map(|()| listener.sound()),
+        Action::PickPreset { books, preset } => sound::choose(sound::of(books), preset, app).map(|()| listener.sound()),
+        Action::ResetBands { books } => sound::choose(sound::of(books), Preset::BuiltIn { name: eq::FLAT.into() }, app).map(|()| listener.sound()),
+        Action::SavePreset { books, name } => sound::save(sound::of(books), name, app).map(|()| listener.sound()),
         Action::DeletePreset { id } => eq::delete_user_preset(app.db(), id).map(|()| listener.sound()),
-        Action::TurnDynamic { on } => eq::set_eq_dynamic(app.db(), app.player(), on).map(|()| listener.sound()),
-        Action::SetWidth { times } => sound::set_width(times, app).map(|()| listener.sound()),
+        Action::TurnDynamic { books, on } => eq::set_eq_dynamic(app.db(), app.player(), sound::of(books), on).map(|()| listener.sound()),
+        Action::SetWidth { books, times } => sound::set_width(sound::of(books), times, app).map(|()| listener.sound()),
         Action::SetCrossfade { seconds } => player::set_crossfade_ms(b(), (seconds * 1000.0) as i64).map(|()| listener.sound()),
-        Action::TurnProfile { on } => sound::own_output(on, app).map(|()| listener.sound()),
+        Action::TurnProfile { books, on } => sound::own_output(sound::of(books), on, app).map(|()| listener.sound()),
         Action::Sleep { minutes, fade } => sleep::start(minutes, fade, app),
         Action::CancelSleep => sleep_timer::cancel_sleep_timer(b()).map(|()| listener.done("Sleep timer cancelled".into())),
         Action::ConnectLastfm => lastfm::connect(app, listener),
@@ -1028,7 +1029,7 @@ fn listen(backend: &Backend, listener: Arc<dyn Listener>) -> Result<(), String> 
                         refresh(&app);
                     }
                     BackendEvent::ComposerImage { .. } => listener.photo(),
-                    BackendEvent::EqStateChanged(_) => listener.sound(),
+                    BackendEvent::EqStateChanged => listener.sound(),
                     BackendEvent::SleepTimer(_) => listener.sleep(),
                     BackendEvent::ScanProgress(p) => {
                         listener.scanning((!p.done).then(|| {

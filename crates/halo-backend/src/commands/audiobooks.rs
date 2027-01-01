@@ -16,6 +16,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+use crate::audio::eq::Sound;
 use crate::backend::{Backend, BackendEvent};
 use crate::commands::library::{norm_path, track_row, Track, TRACK_COLUMNS};
 use crate::commands::{player, sessions};
@@ -1198,8 +1199,7 @@ pub fn reset_book(key: String, db: &Mutex<Connection>) -> Result<(), String> {
 /// The speed a file plays at: its book's saved speed (else the default speed
 /// from Settings) for an audiobook, 1.0 for music.
 pub fn speed_for_track(conn: &Connection, track_id: i64) -> f32 {
-    let kind: Option<String> = conn.query_row("SELECT kind FROM tracks WHERE id = ?1", [track_id], |r| r.get(0)).ok();
-    if kind.as_deref() != Some("audiobook") {
+    if !is_book_file(conn, track_id) {
         return 1.0;
     }
     let saved: Option<f64> = conn
@@ -1218,9 +1218,15 @@ pub fn speed_for_track(conn: &Connection, track_id: i64) -> f32 {
     }
 }
 
-/// Before loading `track_id`: set the player to that file's speed.
-pub fn apply_speed(conn: &Connection, player: &crate::audio::PlayerHandle, track_id: i64) {
+/// Before loading `track_id`: set the player to that file's speed, and to the
+/// equalizer of music or of audiobooks.
+pub fn prepare(conn: &Connection, player: &crate::audio::PlayerHandle, track_id: i64) {
     player.set_speed(speed_for_track(conn, track_id));
+    player.set_sound(if is_book_file(conn, track_id) { Sound::Book } else { Sound::Music });
+}
+
+fn is_book_file(conn: &Connection, track_id: i64) -> bool {
+    conn.query_row("SELECT kind = 'audiobook' FROM tracks WHERE id = ?1", [track_id], |r| r.get(0)).unwrap_or(false)
 }
 
 /// Remember `speed` for a book; applied right away when the book is playing.

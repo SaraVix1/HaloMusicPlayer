@@ -430,7 +430,7 @@ private fun Pages(app: App) {
                             APPEARANCE -> AppearancePage(go::back, room)
                             UPDATES -> UpdatesPage(go::back, room)
                             LYRICS -> LyricSettingsPage(go, room)
-                            SOUND -> SoundPage(go::back, room)
+                            SOUND -> SoundPage(books = false, go::back, room)
                             LASTFM -> LastfmPage(go, room)
                             COVERS -> CoversPage(go, room)
                             LIBRARY -> LibrarySettingsPage(go, room)

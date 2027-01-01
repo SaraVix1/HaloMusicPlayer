@@ -36,7 +36,6 @@ pub mod smart_playlist;
 pub mod songs;
 pub mod tracks;
 
-use halo_backend::commands::eq::EqConfig;
 use halo_backend::commands::library::{FolderTrack, Track, TracksQuery};
 use halo_backend::scanner::ScanProgress;
 use iced::{event, mouse, Element, Subscription, Task};
@@ -387,8 +386,8 @@ pub fn on_scan_progress(app: &mut Halo, p: ScanProgress) -> Task<Message> {
     settings::on_scan_progress(app, p)
 }
 
-pub fn on_eq_changed(app: &mut Halo, cfg: EqConfig) -> Task<Message> {
-    settings::on_eq_changed(app, cfg)
+pub fn on_eq_changed(app: &mut Halo) -> Task<Message> {
+    settings::on_eq_changed(app)
 }
 
 pub fn on_rating_changed(app: &mut Halo, track_id: i64, rating: i64) -> Task<Message> {

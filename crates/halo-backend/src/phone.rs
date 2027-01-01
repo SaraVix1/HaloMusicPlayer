@@ -47,9 +47,8 @@ pub fn handle(app: &Backend, event: PhoneEvent) -> Result<(), String> {
         // Its equalizer right away: a change made now is meant for this output.
         let name = route.name.clone();
         output::set_route(route);
-        let followed = app.db().lock().ok().and_then(|conn| eq::follow_device(&conn, &name, &app.player().eq_state));
-        if let Some(cfg) = followed {
-            app.emit(BackendEvent::EqStateChanged(cfg));
+        if app.db().lock().is_ok_and(|conn| eq::follow_device(&conn, &name, &app.player().sounds)) {
+            app.emit(BackendEvent::EqStateChanged);
         }
     }
     let done = match play {

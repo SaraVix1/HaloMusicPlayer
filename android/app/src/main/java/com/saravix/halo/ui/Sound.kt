@@ -62,37 +62,37 @@ import uniffi.halo_ffi.crossfadeText
 import uniffi.halo_ffi.decibels
 import uniffi.halo_ffi.widthText
 
+/** [books]: the audiobooks' sound, not the music's. */
 @Composable
-fun SoundPage(onBack: () -> Unit, room: PaddingValues) {
+fun SoundPage(books: Boolean, onBack: () -> Unit, room: PaddingValues) {
     val app = app
     val sounds by app.sounds.collectAsStateWithLifecycle()
-    val v = asked(sounds) { it.sound() } ?: return
+    val v = asked(sounds) { it.sound(books) } ?: return
     var naming by rememberSaveable { mutableStateOf(false) }
     var deleting by rememberSaveable { mutableStateOf(false) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(room), Arrangement.spacedBy(12.dp)) {
         Column {
-            BackBar(say.sound, onBack) { SwitchBtn(say.equalizer, v.on) { app.send(Action.TurnEqualizer(it)) } }
-            Chips(v.presets.map { it.name }, v.chosen?.toInt() ?: -1) { app.send(Action.PickPreset(v.presets[it].preset)) }
+            BackBar(say.sound, onBack) { SwitchBtn(say.equalizer, v.on) { app.send(Action.TurnEqualizer(books, it)) } }
+            Chips(v.presets.map { it.name }, v.chosen?.toInt() ?: -1) { app.send(Action.PickPreset(books, v.presets[it].preset)) }
         }
         Row(Modifier.padding(horizontal = 16.dp).fillMaxWidth().clip(cardShape).background(paint.card).padding(6.dp, 14.dp)) {
-            v.bands.forEachIndexed { i, band -> BandSlider(band, v.maxDb, v.on, Modifier.weight(1f)) { app.send(Action.SetBand(i.toUInt(), it)) } }
+            v.bands.forEachIndexed { i, band -> BandSlider(band, v.maxDb, v.on, Modifier.weight(1f)) { app.send(Action.SetBand(books, i.toUInt(), it)) } }
         }
         Row(Modifier.padding(horizontal = 16.dp).height(IntrinsicSize.Min), Arrangement.spacedBy(8.dp)) {
             if (v.own == null) Pill(say.savePreset, Ic.Plus, Modifier.weight(1.4f).fillMaxHeight()) { naming = true }
             else Pill(say.deletePreset, Ic.Delete, Modifier.weight(1.4f).fillMaxHeight()) { deleting = true }
-            Pill(say.reset, Ic.Refresh, Modifier.weight(1f).fillMaxHeight(), on = !v.flat) { app.send(Action.ResetBands) }
+            Pill(say.reset, Ic.Refresh, Modifier.weight(1f).fillMaxHeight(), on = !v.flat) { app.send(Action.ResetBands(books)) }
         }
+        val width = @Composable { DialRow(say.stereoWidth, v.width, ::widthText) { app.send(Action.SetWidth(books, it)) } }
+        val fade = v.crossfade
+        if (fade == null) Together(width) else Together(width, { DialRow(say.crossfade, fade, ::crossfadeText) { app.send(Action.SetCrossfade(it)) } })
         Together(
-            { DialRow(say.stereoWidth, v.width, ::widthText) { app.send(Action.SetWidth(it)) } },
-            { DialRow(say.crossfade, v.crossfade, ::crossfadeText) { app.send(Action.SetCrossfade(it)) } },
-        )
-        Together(
-            { SwitchRow(Ic.Sound, say.dynamic, say.dynamicAbout, v.dynamic) { app.send(Action.TurnDynamic(it)) } },
-            { SwitchRow(Ic.Phone, say.outputProfile, v.output, v.profile) { app.send(Action.TurnProfile(it)) } },
+            { SwitchRow(Ic.Sound, say.dynamic, say.dynamicAbout, v.dynamic) { app.send(Action.TurnDynamic(books, it)) } },
+            { SwitchRow(Ic.Phone, say.outputProfile, v.output, v.profile) { app.send(Action.TurnProfile(books, it)) } },
         )
         Gap(4.dp)
     }
-    if (naming) NameDialog(say.savePreset, say.save, "", { naming = false }, say.presetName) { app.send(Action.SavePreset(it)) }
+    if (naming) NameDialog(say.savePreset, say.save, "", { naming = false }, say.presetName) { app.send(Action.SavePreset(books, it)) }
     if (deleting) v.own?.let { own -> AskDialog(own.question, null, say.delete, say.cancel, { deleting = false }) { app.send(Action.DeletePreset(own.id)) } } ?: run { deleting = false }
 }
 
