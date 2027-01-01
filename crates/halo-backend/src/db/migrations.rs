@@ -132,5 +132,10 @@ pub fn run(conn: &Connection) -> Result<()> {
         conn.execute_batch("PRAGMA user_version = 24;")?;
     }
 
+    if version < 25 {
+        conn.execute_batch(include_str!("../../migrations/025_book_sound.sql"))?;
+        conn.execute_batch("PRAGMA user_version = 25;")?;
+    }
+
     Ok(())
 }

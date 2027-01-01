@@ -24,7 +24,6 @@ pub mod library;
 pub mod lyrics;
 pub mod playback;
 
-use halo_backend::commands::eq::EqConfig;
 use halo_backend::scanner::ScanProgress;
 use iced::widget::{button, column, container, row, text};
 use iced::{Alignment, Element, Length, Padding, Subscription, Task};
@@ -121,8 +120,8 @@ pub fn on_scan_progress(app: &mut Halo, p: ScanProgress) -> Task<Message> {
     library::on_progress(app, p)
 }
 
-pub fn on_eq_changed(app: &mut Halo, cfg: EqConfig) -> Task<Message> {
-    equalizer::on_changed(app, cfg)
+pub fn on_eq_changed(app: &mut Halo) -> Task<Message> {
+    equalizer::on_changed(app)
 }
 
 pub fn subscription(app: &Halo) -> Option<Subscription<Message>> {

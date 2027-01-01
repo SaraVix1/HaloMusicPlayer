@@ -25,7 +25,7 @@ use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 
 use crate::audio::{self, media_controls::MediaControlsHandle, PlayerHandle};
 use crate::commands::{
-    self, eq::EqConfig, lastfm::LastFmState, player::FullPlayerState, player::ShuffleState,
+    self, lastfm::LastFmState, player::FullPlayerState, player::ShuffleState,
     sleep_timer::SleepTimer, sleep_timer::SleepTimerInfo,
 };
 use crate::open_files::{self, OpenFilesState};
@@ -50,7 +50,8 @@ pub enum BackendEvent {
     LibraryChanged,
     ScanProgress(ScanProgress),
     /// Output device changed and its saved EQ profile was applied.
-    EqStateChanged(EqConfig),
+    /// The output changed, and with it the equalizer of music or books.
+    EqStateChanged,
     ThemeChanged(String),
     SleepTimer(SleepTimerInfo),
     RatingChanged { track_id: i64, rating: i64 },
@@ -196,18 +197,18 @@ impl Backend {
 
         // Restore EQ settings from DB before creating the player, so the
         // first track's EqSource already has the correct coefficients.
-        let eq_state = Arc::new(audio::eq::EqState::new());
-        commands::eq::restore_eq_state(&conn, &eq_state);
+        let sounds = Arc::new(audio::eq::Sounds::default());
+        commands::eq::restore(&conn, &sounds);
         crate::profile::mark("eq restored");
         // The output may have a profile of its own, or had one last time.
         if let Some(dev) = commands::eq::get_current_device_name() {
-            commands::eq::follow_device(&conn, &dev, &eq_state);
+            commands::eq::follow_device(&conn, &dev, &sounds);
         }
         crate::profile::mark("output device name (per-device EQ)");
         let lastfm = LastFmState::load(&conn);
         crate::profile::mark("last.fm state loaded");
 
-        let player = PlayerHandle::new(saved_volume, Arc::clone(&eq_state))
+        let player = PlayerHandle::new(saved_volume, Arc::clone(&sounds))
             .map_err(|e| format!("failed to init audio: {e}"))?;
         crate::profile::mark("audio player created");
 
@@ -387,16 +388,11 @@ impl Backend {
                                         eprintln!("output device follow failed: {e}");
                                     }
                                 }
-                                let cfg = match app.db().lock() {
-                                    Ok(conn) => commands::eq::follow_device(
-                                        &conn,
-                                        &dev,
-                                        &app.player().eq_state,
-                                    ),
-                                    Err(_) => None,
-                                };
-                                if let Some(cfg) = cfg {
-                                    app.emit(BackendEvent::EqStateChanged(cfg));
+                                let changed = app.db().lock().is_ok_and(|conn| {
+                                    commands::eq::follow_device(&conn, &dev, &app.player().sounds)
+                                });
+                                if changed {
+                                    app.emit(BackendEvent::EqStateChanged);
                                 }
                                 last_device = dev;
                             }

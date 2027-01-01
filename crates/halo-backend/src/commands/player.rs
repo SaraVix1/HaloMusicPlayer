@@ -360,17 +360,17 @@ pub const BOOK_GONE: &str = "Can't find the audiobook file";
 /// Load and play a file at its speed. When it can't be opened, what was
 /// playing goes on unchanged: load first, change the queue after.
 pub(crate) fn load_track(player: &PlayerHandle, conn: &Connection, track_id: i64, path: &str) -> Result<(), String> {
-    use crate::commands::audiobooks::apply_speed;
+    use crate::commands::audiobooks::prepare;
     let path = PathBuf::from(path);
     if !path.exists() {
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         let gone = if audiobooks::one_book(conn, &[track_id]).is_some() { BOOK_GONE } else { SONG_GONE };
         return Err(format!("{gone} \"{name}\". If files were renamed or moved, a rescan finds them again."));
     }
-    apply_speed(conn, player, track_id);
+    prepare(conn, player, track_id);
     player.load_and_play(track_id, path).inspect_err(|_| {
         if let Some(id) = player.snapshot().track_id {
-            apply_speed(conn, player, id);
+            prepare(conn, player, id);
         }
     })
 }
@@ -456,7 +456,7 @@ pub fn resume_on_launch(app: &Backend) {
 
     let (track_id, file_path) = track;
     if let Ok(conn) = db.lock() {
-        crate::commands::audiobooks::apply_speed(&conn, player, track_id);
+        crate::commands::audiobooks::prepare(&conn, player, track_id);
     }
     if player.load_and_play(track_id, PathBuf::from(file_path)).is_err() {
         return;
@@ -1321,7 +1321,7 @@ fn on_near_end(app: &Backend, track_id: i64, remaining_ms: u64) -> bool {
         return false;
     };
 
-    crate::commands::audiobooks::apply_speed(&conn, player_handle, next_track_id);
+    crate::commands::audiobooks::prepare(&conn, player_handle, next_track_id);
     if player_handle
         .load_and_crossfade(next_track_id, PathBuf::from(file_path), fade_ms)
         .is_ok()
@@ -1394,6 +1394,28 @@ mod tests {
             assert_eq!(now.track_id, if sleep { None } else { Some(2) });
             app.player().stop();
         }
+    }
+
+    /// HALO_CLICK_FILE (a quiet 1 kHz tone) as a song, a book and a song again,
+    /// 1.5 s each: at 1 kHz music is +6 dB and books are −12 dB.
+    #[test]
+    #[ignore = "needs an output that records"]
+    fn a_song_a_book_a_song() {
+        use crate::audio::eq::Sound;
+        use crate::commands::eq::set_eq_band;
+        let file = std::env::var("HALO_CLICK_FILE").unwrap();
+        let dir = std::env::temp_dir().join(format!("halo-test-two-sounds-{}", std::process::id()));
+        let app = Backend::start_with(crate::AppPaths { data_dir: dir.join("data"), cache_dir: dir.join("cache") }).unwrap();
+        set_eq_band(app.db(), app.player(), Sound::Music, 5, 6.0).unwrap();
+        set_eq_band(app.db(), app.player(), Sound::Book, 5, -12.0).unwrap();
+        let conn = app.db().lock().unwrap();
+        conn.execute_batch("INSERT INTO tracks (id, file_path, kind) VALUES (1, '/x/1', 'music'), (2, '/x/2', 'audiobook');").unwrap();
+        for id in [1, 2, 1] {
+            load_track(app.player(), &conn, id, &file).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(1500));
+        }
+        app.player().stop();
+        std::thread::sleep(std::time::Duration::from_millis(300));
     }
 
     /// Real on-disk DB (WAL, real migrations) with `n` tracks, in a fresh temp dir.

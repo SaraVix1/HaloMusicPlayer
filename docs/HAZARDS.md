@@ -503,7 +503,7 @@ A book is a folder: `reclassify` also sets `tracks.book_key` (the folder; folder
 
 **Symptom.** Progress, seeking or chapters drift at speeds other than 1x, or music gets a time-stretch artefact.
 
-**Cause / rule.** [crates/halo-backend/src/audio/stretch.rs](../crates/halo-backend/src/audio/stretch.rs) is WSOLA after `PositionSource`, so the sample counter keeps counting *file* time while the speaker gets the stretched audio — keep that order (decoder → resampler → position → speed → EQ). At speed 1.0 it is a bit-exact pass-through; the speed is set per file before loading (`audiobooks::apply_speed` at the three load sites in `commands/player.rs`): a book's saved speed, 1.0 for music. The position leads the heard audio by up to ~50 ms (lookahead).
+**Cause / rule.** [crates/halo-backend/src/audio/stretch.rs](../crates/halo-backend/src/audio/stretch.rs) is WSOLA after `PositionSource`, so the sample counter keeps counting *file* time while the speaker gets the stretched audio — keep that order (decoder → resampler → position → speed → EQ). At speed 1.0 it is a bit-exact pass-through; the speed is set per file before loading (`audiobooks::prepare` at the three load sites in `commands/player.rs`): a book's saved speed, 1.0 for music. The position leads the heard audio by up to ~50 ms (lookahead).
 
 ---
 
@@ -619,7 +619,7 @@ A book is a folder: `reclassify` also sets `tracks.book_key` (the folder; folder
 - A song's length comes from its tags reader (`file_length`), not from rodio, which is wrong for some formats.
 - The volume is applied in [audio/edges.rs](../crates/halo-backend/src/audio/edges.rs) (`Fader::set_volume`, a 50 ms glide). rodio's own `Sink::set_volume` jumps every 5 ms and stays at 1.
 - The sleep timer *pauses* at its time. It waits 100 ms before the pause (the glide reaches silence) and after it (the pause reaches the sound) before giving the volume back.
-- Equalizer: `eq.general` keeps the setting of the outputs without a profile while one with a profile plays; go through `eq::follow_device`.
+- Equalizer: music and audiobooks each have one (`eq::Sound`, keys `eq.…` and `eq.book.…`, profiles by `book`). Both `EqState`s are always live (`PlayerHandle::sounds`); a file takes its own when it is loaded, as `audiobooks::prepare` says. So every new place that loads a file must call `prepare` first. To measure the switch: the ignored test `a_song_a_book_a_song`. `eq.general` keeps the setting of the outputs without a profile while one with a profile plays; go through `eq::follow_device`.
 
 **Measuring.** The ignored tests `a_crossfade_counts_the_song_and_lets_the_sleep_timer_stop_it` and `when_the_time_is_up_the_song_keeps_its_place`, recorded as under "Clicks when seeking".
 

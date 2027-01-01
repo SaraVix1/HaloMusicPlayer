@@ -589,7 +589,7 @@ impl Halo {
                 pages::on_library_changed(self)
             }
             BackendEvent::ScanProgress(p) => pages::on_scan_progress(self, p),
-            BackendEvent::EqStateChanged(cfg) => pages::on_eq_changed(self, cfg),
+            BackendEvent::EqStateChanged => pages::on_eq_changed(self),
             BackendEvent::SleepTimer(info) => {
                 self.player.sleep_timer = info;
                 Task::none()

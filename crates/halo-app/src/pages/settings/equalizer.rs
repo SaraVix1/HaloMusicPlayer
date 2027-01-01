@@ -3,7 +3,7 @@
 //! current curve as…"), ten vertical ±12 dB band sliders with a dB axis,
 //! and the sound enhancements (stereo expander + width, dynamic EQ).
 
-use halo_backend::audio::eq::STEREO_WIDTH_MAX;
+use halo_backend::audio::eq::{Sound, STEREO_WIDTH_MAX};
 use halo_backend::commands::eq::{self, match_preset, same_curve, DeviceEqProfile, EqConfig, UserPreset, BAND_LABELS, FLAT, PRESETS};
 use halo_backend::Backend;
 use iced::widget::{button, column, container, row, slider, text, text_input, vertical_slider, Space};
@@ -16,6 +16,8 @@ use crate::theme::{self, a, t};
 use crate::ui::{self, hline, toggle};
 
 pub struct State {
+    /// Whose equalizer is shown.
+    pub sound: Sound,
     pub eq: EqConfig,
     pub user_presets: Vec<UserPreset>,
     pub device: Option<DeviceEqProfile>,
@@ -27,6 +29,7 @@ pub struct State {
 impl Default for State {
     fn default() -> Self {
         Self {
+            sound: Sound::Music,
             eq: EqConfig {
                 bypass: false,
                 bands: [0.0; 10],
@@ -43,9 +46,12 @@ impl Default for State {
     }
 }
 
+type Loaded = (Sound, Option<EqConfig>, Vec<UserPreset>, Option<DeviceEqProfile>);
+
 #[derive(Debug, Clone)]
 pub enum Msg {
-    Loaded(Box<(Option<EqConfig>, Vec<UserPreset>, Option<DeviceEqProfile>)>),
+    Show(Sound),
+    Loaded(Box<Loaded>),
     Eq(Result<EqConfig, String>),
     Device(Option<DeviceEqProfile>),
     Bypass,
@@ -72,14 +78,21 @@ fn em(m: Msg) -> Message {
     msg(SMsg::Eq(m))
 }
 
+/// Opens with the equalizer of what is active.
 pub fn load(app: &mut Halo) -> Task<Message> {
+    load_sound(&app.backend, None)
+}
+
+fn load_sound(b: &Backend, sound: Option<Sound>) -> Task<Message> {
     bg(
-        &app.backend,
-        |b| {
+        b,
+        move |b| {
+            let of = sound.unwrap_or_else(|| eq::current(b.db()));
             (
-                eq::get_eq(b.db()).ok(),
+                of,
+                eq::get_eq(b.db(), of).ok(),
                 eq::list_user_presets(b.db()).unwrap_or_default(),
-                eq::get_current_device(b.db()).ok(),
+                eq::get_current_device(b.db(), of).ok(),
             )
         },
         |r| em(Msg::Loaded(Box::new(r))),
@@ -87,21 +100,23 @@ pub fn load(app: &mut Halo) -> Task<Message> {
 }
 
 /// `eq-state-changed` (output device switched and its profile applied).
-pub fn on_changed(app: &mut Halo, cfg: EqConfig) -> Task<Message> {
-    app.pages.settings.eq.eq = cfg;
-    refresh_device(&app.backend)
+pub fn on_changed(app: &mut Halo) -> Task<Message> {
+    load_sound(&app.backend, Some(app.pages.settings.eq.sound))
 }
 
-fn refresh_device(b: &Backend) -> Task<Message> {
-    bg(b, |b| eq::get_current_device(b.db()).ok(), |d| em(Msg::Device(d)))
+fn refresh_device(b: &Backend, of: Sound) -> Task<Message> {
+    bg(b, move |b| eq::get_current_device(b.db(), of).ok(), |d| em(Msg::Device(d)))
 }
 
 pub fn update(app: &mut Halo, m: Msg) -> Task<Message> {
     let st = &mut app.pages.settings.eq;
     let b = &app.backend;
+    let of = st.sound;
     match m {
+        Msg::Show(sound) => load_sound(b, Some(sound)),
         Msg::Loaded(r) => {
-            let (cfg, presets, dev) = *r;
+            let (sound, cfg, presets, dev) = *r;
+            st.sound = sound;
             if let Some(c) = cfg {
                 st.eq = c;
             }
@@ -123,11 +138,11 @@ pub fn update(app: &mut Halo, m: Msg) -> Task<Message> {
         Msg::Bypass => {
             let next = !st.eq.bypass;
             st.eq.bypass = next;
-            bg(b, move |b| eq::set_eq_bypass(b.db(), b.player(), next), done)
+            bg(b, move |b| eq::set_eq_bypass(b.db(), b.player(), of, next), done)
         }
         Msg::Preset(p) => bg(
             b,
-            move |b| eq::set_eq_preset(b.db(), b.player(), p.to_string()),
+            move |b| eq::set_eq_preset(b.db(), b.player(), of, p.to_string()),
             |r| em(Msg::Eq(r)),
         ),
         Msg::Band(i, g) => {
@@ -136,12 +151,12 @@ pub fn update(app: &mut Halo, m: Msg) -> Task<Message> {
         }
         Msg::BandCommit(i) => {
             let g = st.eq.bands[i];
-            bg(b, move |b| eq::set_eq_band(b.db(), b.player(), i, g), done)
+            bg(b, move |b| eq::set_eq_band(b.db(), b.player(), of, i, g), done)
         }
         Msg::Stereo(on) => {
             st.eq.stereo = on;
             let w = st.eq.stereo_width;
-            bg(b, move |b| eq::set_eq_stereo(b.db(), b.player(), on, w), done)
+            bg(b, move |b| eq::set_eq_stereo(b.db(), b.player(), of, on, w), done)
         }
         Msg::Width(w) => {
             st.eq.stereo_width = w;
@@ -149,15 +164,15 @@ pub fn update(app: &mut Halo, m: Msg) -> Task<Message> {
         }
         Msg::WidthCommit => {
             let (on, w) = (st.eq.stereo, st.eq.stereo_width);
-            bg(b, move |b| eq::set_eq_stereo(b.db(), b.player(), on, w), done)
+            bg(b, move |b| eq::set_eq_stereo(b.db(), b.player(), of, on, w), done)
         }
         Msg::Dynamic(on) => {
             st.eq.dynamic = on;
-            bg(b, move |b| eq::set_eq_dynamic(b.db(), b.player(), on), done)
+            bg(b, move |b| eq::set_eq_dynamic(b.db(), b.player(), of, on), done)
         }
         Msg::LoadUser(id) => bg(
             b,
-            move |b| eq::load_user_preset(b.db(), b.player(), id),
+            move |b| eq::load_user_preset(b.db(), b.player(), of, id),
             |r| em(Msg::Eq(r)),
         ),
         Msg::DeleteUser(id) => bg(
@@ -184,7 +199,7 @@ pub fn update(app: &mut Halo, m: Msg) -> Task<Message> {
             st.saving_preset = true;
             bg(
                 b,
-                move |b| eq::save_user_preset(b.db(), b.player(), name),
+                move |b| eq::save_user_preset(b.db(), b.player(), of, name),
                 |r| em(Msg::UserSaved(r)),
             )
         }
@@ -208,7 +223,7 @@ pub fn update(app: &mut Halo, m: Msg) -> Task<Message> {
             st.saving_device = true;
             bg(
                 b,
-                |b| eq::save_device_eq_profile(b.db(), b.player()),
+                move |b| eq::save_device_eq_profile(b.db(), b.player(), of),
                 |r| em(Msg::DeviceSaved(r)),
             )
         }
@@ -225,7 +240,7 @@ pub fn update(app: &mut Halo, m: Msg) -> Task<Message> {
         Msg::DeleteDevice => {
             let Some(d) = &st.device else { return Task::none() };
             let name = d.device_name.clone();
-            bg(b, move |b| eq::delete_device_eq_profile(b.db(), b.player(), name), |r| em(Msg::DeviceDeleted(r)))
+            bg(b, move |b| eq::delete_device_eq_profile(b.db(), b.player(), of, name), |r| em(Msg::DeviceDeleted(r)))
         }
         Msg::DeviceDeleted(r) => {
             match r {
@@ -233,7 +248,7 @@ pub fn update(app: &mut Halo, m: Msg) -> Task<Message> {
                 Ok(None) => {}
                 Err(e) => return Task::done(err(e)),
             }
-            refresh_device(b)
+            refresh_device(b, of)
         }
     }
 }
@@ -287,7 +302,15 @@ pub fn view(app: &Halo) -> Element<'_, Message> {
     ]
     .padding(Padding::ZERO.bottom(24.0));
 
-    let mut col = column![header].spacing(0);
+    let mut col = column![].spacing(0);
+    // Music and audiobooks each have their own.
+    if app.pages.audiobooks.settings.as_ref().is_some_and(|s| s.enabled) {
+        let pick = |label, sound| (label, None, st.sound == sound, em(Msg::Show(sound)));
+        col = col
+            .push(super::appearance::segmented(vec![pick("Music", Sound::Music), pick("Audiobooks", Sound::Book)]))
+            .push(ui::vspace(20.0));
+    }
+    col = col.push(header);
 
     // ── Device profile ────────────────────────────────────────────────────────
     if let Some(d) = &st.device {

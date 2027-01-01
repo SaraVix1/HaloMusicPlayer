@@ -101,6 +101,8 @@ enum Command {
     },
     SetVolume(f32),
     SetSpeed(f32),
+    /// For the files loaded from now on.
+    SetSound(eq::Sound),
     /// Reopen the output stream on the current system-default device, resuming
     /// the current track in place. Sent when the OS default output changes.
     RebuildOutput {
@@ -137,7 +139,9 @@ struct Worker {
     state: Arc<Mutex<PlayerState>>,
     output_sample_rate: u32,
     event_tx: Sender<AudioEvent>,
-    eq_state: Arc<eq::EqState>,
+    sounds: Arc<eq::Sounds>,
+    /// Which of them the next file gets.
+    sound: eq::Sound,
     spectrum_buf: SpectrumBuffer,
 }
 
@@ -246,7 +250,7 @@ pub struct PlayerHandle {
     cmd_tx: Mutex<Sender<Command>>,
     state: Arc<Mutex<PlayerState>>,
     event_rx: Mutex<mpsc::Receiver<AudioEvent>>,
-    pub eq_state: Arc<eq::EqState>,
+    pub sounds: Arc<eq::Sounds>,
     pub spectrum_buf: SpectrumBuffer,
     /// Output sample rate captured at startup; used for Goertzel bin math.
     spectrum_sample_rate: u32,
@@ -263,7 +267,7 @@ impl PlayerHandle {
 }
 
 impl PlayerHandle {
-    pub fn new(initial_volume: Option<f32>, eq_state: Arc<eq::EqState>) -> Result<Self, String> {
+    pub fn new(initial_volume: Option<f32>, sounds: Arc<eq::Sounds>) -> Result<Self, String> {
         let (cmd_tx, cmd_rx) = mpsc::channel::<Command>();
         let state = Arc::new(Mutex::new(PlayerState {
             volume: initial_volume.unwrap_or(0.75),
@@ -274,7 +278,7 @@ impl PlayerHandle {
         let state_for_thread = Arc::clone(&state);
         let initial_vol = initial_volume.unwrap_or(0.75);
         let output_sample_rate = output::sample_rate();
-        let eq_state_for_thread = Arc::clone(&eq_state);
+        let sounds_for_thread = Arc::clone(&sounds);
 
         let spectrum_buf = spectrum::new_buffer();
         let spectrum_buf_for_worker = Arc::clone(&spectrum_buf);
@@ -320,7 +324,8 @@ impl PlayerHandle {
                     state: state_for_thread,
                     output_sample_rate,
                     event_tx,
-                    eq_state: eq_state_for_thread,
+                    sounds: sounds_for_thread,
+                    sound: eq::Sound::default(),
                     spectrum_buf: spectrum_buf_for_worker,
                 };
 
@@ -433,6 +438,7 @@ impl PlayerHandle {
                                 let _ = reply.send(result);
                             }
                             Command::SetSpeed(v) => worker.speed.set(v),
+                            Command::SetSound(v) => worker.sound = v,
                             Command::SetVolume(v) => {
                                 let clamped = v.clamp(0.0, 1.0);
                                 worker.volume = clamped;
@@ -505,7 +511,7 @@ impl PlayerHandle {
             cmd_tx: Mutex::new(cmd_tx),
             state,
             event_rx: Mutex::new(event_rx),
-            eq_state,
+            sounds,
             spectrum_buf,
             spectrum_sample_rate: output_sample_rate,
         })
@@ -592,6 +598,11 @@ impl PlayerHandle {
     /// Playback speed, 0.5 – 3.0 (pitch stays); music always plays at 1.0.
     pub fn set_speed(&self, speed: f32) {
         let _ = self.send(Command::SetSpeed(speed));
+    }
+
+    /// The equalizer of the files loaded from now on.
+    pub fn set_sound(&self, sound: eq::Sound) {
+        let _ = self.send(Command::SetSound(sound));
     }
 
     /// Reopen the output on the current system-default device, resuming the
@@ -790,7 +801,7 @@ fn load_decoder(
     paused: bool,
 ) -> Result<(), String> {
     let counter = Arc::new(AtomicU64::new(0));
-    let eq = Arc::clone(&worker.eq_state);
+    let eq = Arc::clone(worker.sounds.of(worker.sound));
     let fader = Fader::new(worker.volume);
     let (source, duration_ms) = decode_resampled(decoder, worker.output_sample_rate, counter.clone(), eq, Arc::clone(&worker.spectrum_buf), skip_ms, Arc::clone(&worker.speed))?;
     let source = SoftEdges::new(source, fader.clone(), start_ms > 0);
@@ -828,7 +839,7 @@ fn start_crossfade(
     }
 
     let counter = Arc::new(AtomicU64::new(0));
-    let eq = Arc::clone(&worker.eq_state);
+    let eq = Arc::clone(worker.sounds.of(worker.sound));
     let fader = Fader::new(0.0);
     let (source, duration_ms) = decode_resampled(open_decoder(input)?, worker.output_sample_rate, counter.clone(), eq, Arc::clone(&worker.spectrum_buf), 0, Arc::clone(&worker.speed))?;
     let source = SoftEdges::new(source, fader.clone(), false);
@@ -905,7 +916,7 @@ mod tests {
         if std::env::var("HALO_CLICK_PHONE").is_ok() {
             output::set_route(output::Route { name: "test".into(), sample_rate: 48_000 });
         }
-        let player = PlayerHandle::new(Some(1.0), Arc::new(eq::EqState::new())).unwrap();
+        let player = PlayerHandle::new(Some(1.0), Arc::default()).unwrap();
         player.load_and_play(1, file).unwrap();
         for ms in [20_003, 5_001, 40_002, 10_004, 30_001, 50_003] {
             std::thread::sleep(Duration::from_millis(700));
@@ -922,7 +933,7 @@ mod tests {
         if std::env::var("HALO_CLICK_PHONE").is_ok() {
             output::set_route(output::Route { name: "test".into(), sample_rate: 48_000 });
         }
-        let player = PlayerHandle::new(Some(1.0), Arc::new(eq::EqState::new())).unwrap();
+        let player = PlayerHandle::new(Some(1.0), Arc::default()).unwrap();
         player.load_and_play(1, file).unwrap();
         for speed in [1.0, 0.5, 1.25, 2.0, 3.0] {
             player.set_speed(speed);
@@ -940,7 +951,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join(from.file_name().unwrap());
         std::fs::copy(&from, &file).unwrap();
-        let player = PlayerHandle::new(Some(1.0), Arc::new(eq::EqState::new())).unwrap();
+        let player = PlayerHandle::new(Some(1.0), Arc::default()).unwrap();
         player.load_and_play(1, file.clone()).unwrap();
         for (i, size) in [200_000usize, 900_000, 1_000].into_iter().enumerate() {
             std::thread::sleep(Duration::from_millis(1200));
