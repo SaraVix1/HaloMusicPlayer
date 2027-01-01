@@ -6,8 +6,10 @@ use std::borrow::Cow;
 use std::io::Cursor;
 
 use lofty::config::{ParseOptions, WriteOptions};
-use lofty::file::{AudioFile, FileType};
-use lofty::tag::{Tag, TagExt};
+use lofty::file::{AudioFile, FileType, TaggedFile, TaggedFileExt};
+use lofty::id3::v2::{Frame as Item, FrameId, KeyValueFrame};
+use lofty::tag::{ItemKey, Tag, TagExt, TagType};
+use lofty::TextEncoding;
 
 use super::{be32, Disk, Part, LOOK};
 use crate::guarded;
@@ -534,6 +536,47 @@ fn mpeg(b: &[u8]) -> Option<usize> {
     })
 }
 
+/// lofty reads these credits (an IPLS or TIPL frame) into its general tag, but
+/// leaves them out when it saves one.
+const CREDITS: [(ItemKey, &str); 5] = [
+    (ItemKey::Producer, "producer"),
+    (ItemKey::Arranger, "arranger"),
+    (ItemKey::Engineer, "engineer"),
+    (ItemKey::MixDj, "DJ-mix"),
+    (ItemKey::MixEngineer, "mix"),
+];
+
+/// Puts the credits of `tagged` into the just saved `file`, if it has any.
+pub(super) fn credits(tagged: &TaggedFile, file: &mut Cursor<Vec<u8>>) -> Result<(), String> {
+    let Some(tag) = tagged.tag(TagType::Id3v2) else { return Ok(()) };
+    let mut pairs: Vec<(String, String)> =
+        CREDITS.iter().flat_map(|(k, name)| tag.get_strings(k).map(|v| (name.to_string(), v.to_string()))).collect();
+    if pairs.is_empty() {
+        return Ok(());
+    }
+    let wrong = |e: lofty::error::LoftyError| format!("Failed to save tags: {e}");
+    let options = ParseOptions::new().read_properties(false);
+    file.set_position(0);
+    let now = match tagged.file_type() {
+        FileType::Mpeg => lofty::mpeg::MpegFile::read_from(file, options).map_err(wrong)?.id3v2().cloned(),
+        FileType::Aac => lofty::aac::AacFile::read_from(file, options).map_err(wrong)?.id3v2().cloned(),
+        FileType::Wav => lofty::iff::wav::WavFile::read_from(file, options).map_err(wrong)?.id3v2().cloned(),
+        FileType::Aiff => lofty::iff::aiff::AiffFile::read_from(file, options).map_err(wrong)?.id3v2().cloned(),
+        _ => None,
+    };
+    let Some(mut now) = now else { return Ok(()) };
+    let id = || FrameId::Valid("TIPL".into());
+    // (Other roles are still there.)
+    for f in now.remove(&id()) {
+        if let Item::KeyValue(f) = f {
+            pairs.extend(f.key_value_pairs);
+        }
+    }
+    now.insert(Item::KeyValue(KeyValueFrame::new(id(), TextEncoding::UTF8, pairs)));
+    file.set_position(0);
+    now.save_to(file, WriteOptions::default()).map_err(wrong)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -613,6 +656,44 @@ mod tests {
         let frames = [text(4, b"TIT2", b"Old"), text(4, b"TALB", b"Kept")].concat();
         let junk = b"TIT2\0\0\0\x05\0\0\0Rest".repeat(200);
         survives("leftovers", &[tag(4, 0, &frames), junk, sound()].concat());
+    }
+
+    /// A song from the web: an advert in every field, also in a date, which
+    /// made lofty refuse the file ("Timestamp segment contains non-digit
+    /// characters"). Its credits stay too.
+    #[test]
+    fn an_advert_for_a_date() {
+        let path = std::env::temp_dir().join(format!("halo-tags-mend-advert-{}.mp3", std::process::id()));
+        let p = path.to_str().unwrap();
+        let wide = |s: &str| [&[0xff, 0xfe][..], &s.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>()].concat();
+        let make = |id: &[u8], encoding: u8, body: &[u8]| {
+            [id, &(body.len() as u32 + 1).to_be_bytes()[..], &[0, 0, encoding], body].concat()
+        };
+        let body = [
+            make(b"IPLS", 0, b"engineer\0Anna\0violin\0Ben\0mix\0Cleo\0"),
+            make(b"TALB", 0, b"Snegithiye - Advert.com"),
+            make(b"TBPM", 1, &wide("Advert.Com")),
+            make(b"TDRL", 1, &wide("Advert.Com")),
+            make(b"TIT2", 0, b"Radhai - Advert.com"),
+            make(b"TYER", 1, &wide("2000")),
+        ]
+        .concat();
+        std::fs::write(p, [tag(3, 0, &body), sound()].concat()).unwrap();
+        assert!(!crate::healthy(&path));
+        let t = read(p).unwrap();
+        assert_eq!((t.title.as_deref(), t.year), (Some("Radhai - Advert.com"), Some(2000)));
+        for new in ["New", "Newer"] {
+            write(p, &title(new)).unwrap();
+            let t = read(p).unwrap();
+            assert_eq!((t.title.as_deref(), t.album.as_deref(), t.year), (Some(new), Some("Snegithiye - Advert.com"), Some(2000)));
+            assert!(crate::healthy(&path) && std::fs::read(p).unwrap().ends_with(&sound()));
+            let id3 = super::super::id3v2(&path).unwrap();
+            let Some(Item::KeyValue(f)) = id3.get(&FrameId::Valid("TIPL".into())) else { panic!("no credits") };
+            let mut all: Vec<_> = f.key_value_pairs.iter().map(|(k, v)| format!("{k} {v}")).collect();
+            all.sort();
+            assert_eq!(all, ["engineer Anna", "mix Cleo", "violin Ben"]);
+        }
+        std::fs::remove_file(path).unwrap();
     }
 
     /// A second tag's album isn't replaced by lofty, which then reads it again.

@@ -329,6 +329,7 @@ pub(crate) fn save(path: &Path, mut change: impl FnMut(&mut TaggedFile) -> Resul
                 Some(new) => new,
                 None => {
                     o.tagged.save_to(&mut file, WriteOptions::default()).map_err(|e| format!("Failed to save tags: {e}"))?;
+                    id3::credits(&o.tagged, &mut file)?;
                     file.into_inner()
                 }
             };

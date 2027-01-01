@@ -133,6 +133,7 @@ The per-user **session** (`lastfm.session_key` / `lastfm.username` in `app_state
 - lofty cuts off as much as an ID3 tag says it is long, also when that is wrong, and with it the start of the sound. So `mend::save` compares the sound before it writes (`same_sound`, `same_ogg`).
 - lofty writes Ogg wrong when a header packet's size is a multiple of 255 (about one save in 255, also of healthy files). Ogg pages are written by `vorbis.rs` itself (`save_ogg`).
 - lofty's FLAC writer needs PADDING as the last block: without it it panics, or marks a wrong byte as the last block's, which damages the file without a word. `vorbis::with_room` adds it first.
+- lofty reads ID3 credits (IPLS / TIPL: engineer, producer, arranger, mixers) into its general tag, but leaves them out when it saves one. `id3::credits` puts them back. Of several WOAR links (artist's page) it keeps only the last.
 - M4A: nothing may move (`stco` has places in the file), so bad items become `free` boxes where they are, behind the good ones.
 - After a change here run `cargo test -p halo-tags --test damaged -- --ignored --nocapture` (ffmpeg, a minute): every kind of file with its tags damaged in about 90 ways (`HALO_RANDOM` for more, `HALO_KINDS=mp3,flac`, `HALO_KEEP=<folder>` keeps what fails). Each must read, take a new title and keep its sound.
 - Songs an older Halo knew by file name only are read once more at the first start (`scanner/damaged.rs`): a scan skips them, as their files haven't changed.
