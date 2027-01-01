@@ -22,3 +22,9 @@ pub mod smart_rules;
 pub mod watcher;
 
 pub use backend::{AppPaths, Backend, BackendEvent, APP_IDENTIFIER};
+
+/// The desktop app's name wherever it stands as a name (window, tray, media
+/// controls, Start menu); inside sentences it is just "Halo". The same as
+/// `productName` in halo-app's Cargo.toml and `Name` in the .desktop files.
+/// The command stays `halo`.
+pub const APP_NAME: &str = "Halo Music Player";

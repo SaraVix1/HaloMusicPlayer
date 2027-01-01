@@ -28,11 +28,11 @@ Each entry: **symptom → cause → fix**.
 
 ## SMTC shows "Unknown app" without an AUMID shortcut
 
-**Symptom.** Windows Media Controls / SMTC panel shows "Unknown app" instead of "Halo" when something is playing.
+**Symptom.** Windows Media Controls / SMTC panel shows "Unknown app" instead of "Halo Music Player" when something is playing.
 
 **Cause.** Windows SMTC looks up the display name by matching the process's AppUserModel.ID against a Start Menu shortcut whose `System.AppUserModel.ID` property matches the same string. No shortcut → no name.
 
-**Fix.** `set_app_user_model_id()` in [crates/halo-backend/src/platform.rs](../crates/halo-backend/src/platform.rs) (called first thing in `main`) installs the shortcut itself (the same approach Spotify / Discord / VS Code use). Don't remove it.
+**Fix.** `set_app_user_model_id()` in [crates/halo-backend/src/platform.rs](../crates/halo-backend/src/platform.rs) (called first thing in `main`) installs the shortcut itself (the same approach Spotify / Discord / VS Code use). Don't remove it. The name shown is the shortcut's file name (`APP_NAME`); the ID itself stays `Halo`. The shortcut was `Halo.lnk` up to 0.1.10: that one is removed if it starts this same program. A debug build leaves an existing shortcut alone, so it doesn't take over the installed app's.
 
 ---
 
@@ -293,7 +293,7 @@ The per-user **session** (`lastfm.session_key` / `lastfm.username` in `app_state
 | Older XFCE / Budgie, MATE | XEmbed fallback (X11 only) |
 | GNOME | none, unless the AppIndicator extension is installed (`gnome-shell-extension-appindicator`; the .deb Suggests it) |
 
-- SNI hosts usually open the menu on **right**-click (left-click on KDE, since appindicator items set `ItemIsMenu`). There is no left-click "Show" event on Linux; use the menu's "Show Halo".
+- SNI hosts usually open the menu on **right**-click (left-click on KDE, since appindicator items set `ItemIsMenu`). There is no left-click "Show" event on Linux; use the menu's "Show Halo Music Player".
 - **No tray, no hiding:** with "minimize to tray", the close button first calls `tray::host_available()`. It checks for a D-Bus `org.kde.StatusNotifierWatcher` with `IsStatusNotifierHostRegistered`, or an X11 `_NET_SYSTEM_TRAY_S<n>` owner, and minimizes instead of hiding when neither exists. Otherwise plain GNOME users would lose the window until they relaunch Halo.
 - **Headless testing:** `dbus-launch` fails in the sandbox; use `dbus-run-session -- …`. `stalonetray` provides an XEmbed tray and `gtk-sni-tray-standalone --watcher` an SNI tray; both are on Ubuntu's apt.
 
@@ -301,7 +301,7 @@ The per-user **session** (`lastfm.session_key` / `lastfm.username` in `app_state
 
 ## Tray actions are lost if `tray::events()` starts before the channel exists
 
-**Symptom.** The tray icon and menu appear, but clicking Play/Pause, Show Halo, Mini player or Quit does nothing.
+**Symptom.** The tray icon and menu appear, but clicking Play/Pause, Show Halo Music Player, Mini player or Quit does nothing.
 
 **Cause.** `tray::events()` takes the receiver out of a static once, when iced starts the subscription — which is *before* `tray::create()` runs (on the main window's first `WindowOpened`). If the channel didn't exist yet, the stream got `None`, idled forever, and iced never rebuilds a subscription whose identity didn't change.
 
@@ -586,7 +586,7 @@ A book is a folder: `reclassify` also sets `tracks.book_key` (the folder; folder
 - Set `XDG_RUNTIME_DIR` to an existing 0700 directory.
 - **With a real window manager (KWin):** run a copy of `kwin_wayland` (the original has `cap_sys_nice`, which a sandbox won't execute) as `kwin_wayland --virtual --xwayland --no-lockscreen --exit-with-session script.sh` inside `unshare -r -n -m` + `dbus-run-session`. In the namespace, mount a tmpfs on `/tmp/.X11-unix` first (KWin refuses a socket dir it doesn't own). `-n` also keeps the abstract single-instance socket away from a running Halo. Keep `XDG_RUNTIME_DIR` short: the Wayland socket path must fit in 108 bytes. The script then sees `DISPLAY` and can use `xdotool`, `xprop` and `xwininfo` (e.g. `Map State`, `_NET_WM_STATE_ABOVE`).
   - The copy must keep the file name `kwin_wayland` (otherwise Qt can't load the `wayland-org.kde.kwin.qpa` plugin), and unset the desktop's `WAYLAND_DISPLAY` / `DISPLAY` first.
-  - Screenshots: grabbing the root window (`x11grab`, `import -window root`) gives black under Xwayland; grab Halo's window: `xwd -id $(xdotool search --name '^Halo$') -silent > s.xwd && ffmpeg -i s.xwd s.png`.
+  - Screenshots: grabbing the root window (`x11grab`, `import -window root`) gives black under Xwayland; grab Halo's window: `xwd -id $(xdotool search --name '^Halo Music Player$') -silent > s.xwd && ffmpeg -i s.xwd s.png`.
   - Without `-n` (to reach the network, e.g. for lyrics) `unshare -r` still keeps the single-instance socket apart (its name has the uid, 0 inside), but there is **no PID namespace**: stop the test Halo by its PID, never `pkill -f …halo`, which also hits a Halo running on the desktop.
   - MPRIS works on the `dbus-run-session` bus: `dbus-send --session --dest=org.mpris.MediaPlayer2.halo /org/mpris/MediaPlayer2 org.mpris.MediaPlayer2.Player.Pause` (or `Seek int64:<µs>`) to pause right after launch and move to a lyric line.
 

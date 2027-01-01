@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use halo_backend::audio::PlaybackStatus;
 use halo_backend::commands::{self, player::FullPlayerState};
-use halo_backend::{Backend, BackendEvent};
+use halo_backend::{Backend, BackendEvent, APP_NAME};
 use halo_core::queue::RepeatMode;
 use iced::keyboard::{self, key, Key, Modifiers};
 use iced::widget::{column, container, mouse_area, row, stack};
@@ -350,9 +350,9 @@ impl Halo {
 
     pub fn title(&self, id: window::Id) -> String {
         if Some(id) == self.mini_id {
-            "Halo Mini".into()
+            format!("{APP_NAME} (mini)")
         } else {
-            "Halo".into()
+            APP_NAME.into()
         }
     }
 

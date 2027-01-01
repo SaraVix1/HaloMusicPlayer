@@ -102,7 +102,7 @@ pub fn spawn(
             // ~/.local/share/applications/ should use the same name.
             let config = PlatformConfig {
                 dbus_name: "halo",
-                display_name: "Halo Music Player",
+                display_name: crate::APP_NAME,
                 desktop_entry: "halo",
                 hwnd: hwnd_ptr,
             };

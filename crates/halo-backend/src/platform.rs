@@ -1,10 +1,12 @@
 //! Process-level OS setup that must run before any window is created.
 
+/// Never shown, and never to be changed: pinned icons and the media panel find
+/// Halo by it. The name people see is the shortcut's, [`crate::APP_NAME`].
 #[cfg(windows)]
 const AUMID: &str = "Halo";
 
-/// Windows: register the AppUserModelID so the SMTC media panel shows "Halo"
-/// instead of "Unknown app". No-op elsewhere.
+/// Windows: register the AppUserModelID so the SMTC media panel shows "Halo
+/// Music Player" instead of "Unknown app". No-op elsewhere.
 #[cfg(windows)]
 pub fn set_app_user_model_id() {
     use windows::core::HSTRING;
@@ -35,7 +37,12 @@ fn ensure_aumid_shortcut() -> Result<(), String> {
     let shortcut_dir =
         std::path::PathBuf::from(&appdata).join(r"Microsoft\Windows\Start Menu\Programs");
     std::fs::create_dir_all(&shortcut_dir).map_err(|e| format!("create_dir_all: {e}"))?;
-    let shortcut_path = shortcut_dir.join(format!("{AUMID}.lnk"));
+    let shortcut_path = shortcut_dir.join(format!("{}.lnk", crate::APP_NAME));
+    // The installer's own entry can have this name: a build from the sources
+    // doesn't turn it to itself.
+    if cfg!(debug_assertions) && shortcut_path.exists() {
+        return Ok(());
+    }
 
     let exe_path = std::env::current_exe().map_err(|e| format!("current_exe: {e}"))?;
     let exe_dir = exe_path
@@ -63,8 +70,38 @@ fn ensure_aumid_shortcut() -> Result<(), String> {
         persist
             .Save(&HSTRING::from(shortcut_path.as_os_str()), true)
             .map_err(|e| format!("Save: {e}"))?;
+
+        // Up to 0.1.10 the shortcut was called "Halo": don't leave two.
+        let old = shortcut_dir.join("Halo.lnk");
+        if old.exists() && shortcut_target(&old).is_some_and(|t| same_file(&t, &exe_path)) {
+            let _ = std::fs::remove_file(&old);
+        }
     }
     Ok(())
+}
+
+/// The program a shortcut starts. COM must be initialised.
+#[cfg(windows)]
+unsafe fn shortcut_target(shortcut: &std::path::Path) -> Option<std::path::PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows::core::{Interface, HSTRING};
+    use windows::Win32::System::Com::{CoCreateInstance, IPersistFile, CLSCTX_INPROC_SERVER, STGM_READ};
+    use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
+    let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
+    let file: IPersistFile = link.cast().ok()?;
+    file.Load(&HSTRING::from(shortcut.as_os_str()), STGM_READ).ok()?;
+    let mut target = [0u16; 1024];
+    link.GetPath(&mut target, std::ptr::null_mut(), 0).ok()?;
+    let len = target.iter().position(|c| *c == 0)?;
+    (len > 0).then(|| std::ffi::OsString::from_wide(&target[..len]).into())
+}
+
+#[cfg(windows)]
+fn same_file(a: &std::path::Path, b: &std::path::Path) -> bool {
+    match (a.canonicalize(), b.canonicalize()) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
 }
 
 #[cfg(not(windows))]

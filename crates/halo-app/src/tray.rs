@@ -1,5 +1,5 @@
 //! System tray icon + menu (port of the old `tray.rs`): Play / Pause,
-//! Previous, Next, Show Halo, Mini player, Quit; left-click switches between
+//! Previous, Next, Show Halo Music Player, Mini player, Quit; left-click switches between
 //! the main window and the mini player ([`toggle_target`]).
 //!
 //! Linux: tray-icon needs a GTK main loop, so the icon lives on its own GTK
@@ -9,6 +9,7 @@
 
 use std::sync::{Mutex, OnceLock};
 
+use halo_backend::APP_NAME;
 use iced::Subscription;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
@@ -81,7 +82,7 @@ fn build() -> Result<tray_icon::TrayIcon, String> {
     let play_pause = MenuItem::with_id("tray_play_pause", "Play / Pause", true, None);
     let prev = MenuItem::with_id("tray_prev", "Previous", true, None);
     let next = MenuItem::with_id("tray_next", "Next", true, None);
-    let show = MenuItem::with_id("tray_show", "Show Halo", true, None);
+    let show = MenuItem::with_id("tray_show", format!("Show {APP_NAME}"), true, None);
     let mini = MenuItem::with_id("tray_mini", "Mini player", true, None);
     let quit = MenuItem::with_id("tray_quit", "Quit", true, None);
     let menu = Menu::new();
@@ -124,7 +125,7 @@ fn build() -> Result<tray_icon::TrayIcon, String> {
 
     let mut builder = TrayIconBuilder::new()
         .with_id("halo-tray")
-        .with_tooltip("Halo")
+        .with_tooltip(APP_NAME)
         .with_menu(Box::new(menu))
         .with_menu_on_left_click(false);
     if let Some(icon) = load_icon() {
@@ -146,6 +147,8 @@ pub fn create() {
         std::thread::Builder::new()
             .name("halo-tray".into())
             .spawn(|| {
+                // What the panel shows when you point at the icon (there is no tooltip on Linux).
+                gtk::glib::set_application_name(APP_NAME);
                 if gtk::init().is_err() {
                     eprintln!("tray setup failed: GTK init failed");
                     return;
