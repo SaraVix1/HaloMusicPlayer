@@ -57,7 +57,7 @@ pub fn view(app: &Halo, id: window::Id) -> Element<'_, Message> {
     .align_y(Alignment::Center);
 
     let drag = mouse_area(
-        container(text("Halo").size(theme::BODY).font(theme::SEMIBOLD))
+        container(text(halo_backend::APP_NAME).size(theme::BODY).font(theme::SEMIBOLD))
             .padding(Padding::from([0.0, 12.0]))
             .width(Length::Fill)
             .height(Length::Fill)

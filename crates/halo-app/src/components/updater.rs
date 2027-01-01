@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use halo_backend::commands::updater::{self as up, After, Progress, Update};
+use halo_backend::APP_NAME;
 use iced::widget::{column, container, row, scrollable, text};
 use iced::{Alignment, Element, Length, Padding, Subscription, Task};
 
@@ -293,7 +294,7 @@ pub fn view(app: &Halo) -> Option<Element<'_, Message>> {
         }
     }
     let footer = (!matches!(st.step, Step::Installing)).then(|| footer.into());
-    Some(ui::modal("New version of Halo", body, footer, WIDTH, um(Msg::Close)))
+    Some(ui::modal(format!("New version of {APP_NAME}"), body, footer, WIDTH, um(Msg::Close)))
 }
 
 /// Release notes: headings and list items of the Markdown, as plain text.
@@ -327,7 +328,7 @@ pub fn settings(app: &Halo) -> Element<'_, Message> {
     };
     column![
         section_header("Updates", "New versions come from Halo's page on GitHub."),
-        setting_row(concat!("Halo ", env!("CARGO_PKG_VERSION")), said, check),
+        setting_row(format!("{APP_NAME} {}", up::THIS), said, check),
         setting_row(
             "Check for updates automatically",
             "Once a day. Nothing about you is sent, and nothing is installed before you say so.",

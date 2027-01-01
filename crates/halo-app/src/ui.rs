@@ -397,7 +397,7 @@ pub fn kbd<'a, M: 'a>(label: &'a str) -> Element<'a, M> {
 /// (`max-w-sm` = 384px by default, `p-4 gap-4 rounded-xl`), title and a
 /// ghost close button in the top-right corner.
 pub fn modal<'a, M: Clone + 'a>(
-    title: &'a str,
+    title: impl text::IntoFragment<'a>,
     body: impl Into<Element<'a, M>>,
     footer: Option<Element<'a, M>>,
     width: f32,

@@ -150,7 +150,7 @@ pub fn section_header<'a>(title: &'a str, description: &'a str) -> Element<'a, M
 /// `SettingRow`: label + description on the left, control on the right,
 /// `py-3`, bottom border at 50%.
 pub fn setting_row<'a>(
-    label: &'a str,
+    label: impl text::IntoFragment<'a>,
     description: &'a str,
     control: impl Into<Element<'a, Message>>,
 ) -> Element<'a, Message> {

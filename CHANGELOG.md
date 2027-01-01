@@ -15,6 +15,7 @@ A section describes the version as it ships, compared with the previous regular 
 ### Changed
 - **Music and audiobooks each have their own equalizer**, with stereo width, dynamic equalizer and output profiles. On the desktop, switch between them at the top of Settings → Equalizer. Audiobooks start with the sound you had.
 - *Sleep timer:* while an audiobook plays, "End of song" is now "End of this chapter" and stops there, not at the end of a file that can last hours.
+- The desktop app is called **Halo Music Player** everywhere: in the title bar, taskbar, tray and, on Windows, the Start menu, media panel and Task Manager. The command is still `halo`.
 
 ### Fixed
 - OGG files play. They showed up in the library, but Halo couldn't open them.
