@@ -18,6 +18,7 @@ A section describes the version as it ships, compared with the previous regular 
 - The desktop app is called **Halo Music Player** everywhere: in the title bar, taskbar, tray and, on Windows, the Start menu, media panel and Task Manager. The command is still `halo`.
 
 ### Fixed
+- Play and pause show at once, and audiobooks with hundreds of files open faster.
 - OGG files play. They showed up in the library, but Halo couldn't open them.
 - No more click or crackle when you jump to another place in a song, or skip to another song.
 - Smart playlists: a *Last played* rule with a date finds the right songs.

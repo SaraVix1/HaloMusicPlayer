@@ -74,6 +74,33 @@ impl Default for PlayerState {
     }
 }
 
+/// What the app sees of the player. What the user asked for shows at once: the
+/// worker may need a moment (a phone's output is closed while nothing plays), and
+/// its own account waits until it has done all of it (HAZARDS).
+#[derive(Default)]
+struct Shown {
+    now: PlayerState,
+    /// Asked for, not done yet.
+    waiting: u32,
+}
+
+impl Shown {
+    fn ask(&mut self, change: impl FnOnce(&mut PlayerState)) {
+        change(&mut self.now);
+        self.waiting += 1;
+    }
+
+    fn done(&mut self) {
+        self.waiting = self.waiting.saturating_sub(1);
+    }
+
+    fn report(&mut self, real: PlayerState) {
+        if self.waiting == 0 {
+            self.now = real;
+        }
+    }
+}
+
 enum Command {
     Load {
         track_id: i64,
@@ -136,7 +163,7 @@ struct Worker {
     near_end_sent: Option<Instant>,
     volume: f32,
     speed: Arc<SpeedControl>,
-    state: Arc<Mutex<PlayerState>>,
+    state: Arc<Mutex<Shown>>,
     output_sample_rate: u32,
     event_tx: Sender<AudioEvent>,
     sounds: Arc<eq::Sounds>,
@@ -168,12 +195,14 @@ impl Worker {
 
     fn write_state(&self) {
         if let Ok(mut s) = self.state.lock() {
-            s.status = self.status();
-            s.track_id = self.track_id;
-            s.position_ms = self.current_position_ms();
-            s.duration_ms = self.duration_ms;
-            s.volume = self.volume;
-            s.speed = self.speed.get();
+            s.report(PlayerState {
+                status: self.status(),
+                track_id: self.track_id,
+                position_ms: self.current_position_ms(),
+                duration_ms: self.duration_ms,
+                volume: self.volume,
+                speed: self.speed.get(),
+            });
         }
     }
 
@@ -248,7 +277,7 @@ pub trait AudioBackend: Send + Sync {
 
 pub struct PlayerHandle {
     cmd_tx: Mutex<Sender<Command>>,
-    state: Arc<Mutex<PlayerState>>,
+    state: Arc<Mutex<Shown>>,
     event_rx: Mutex<mpsc::Receiver<AudioEvent>>,
     pub sounds: Arc<eq::Sounds>,
     pub spectrum_buf: SpectrumBuffer,
@@ -264,15 +293,22 @@ impl PlayerHandle {
             .send(cmd)
             .map_err(|e| e.to_string())
     }
+
+    /// Nobody waits for `cmd`: what it will `change` shows right away.
+    fn ask(&self, cmd: Command, change: impl FnOnce(&mut PlayerState)) {
+        let Ok(mut s) = self.state.lock() else { return };
+        // (Sent under the lock: what was asked last is also done last.)
+        if self.send(cmd).is_ok() {
+            s.ask(change);
+        }
+    }
 }
 
 impl PlayerHandle {
     pub fn new(initial_volume: Option<f32>, sounds: Arc<eq::Sounds>) -> Result<Self, String> {
         let (cmd_tx, cmd_rx) = mpsc::channel::<Command>();
-        let state = Arc::new(Mutex::new(PlayerState {
-            volume: initial_volume.unwrap_or(0.75),
-            ..PlayerState::default()
-        }));
+        let now = PlayerState { volume: initial_volume.unwrap_or(0.75), ..PlayerState::default() };
+        let state = Arc::new(Mutex::new(Shown { now, waiting: 0 }));
         let (event_tx, event_rx) = mpsc::channel::<AudioEvent>();
 
         let state_for_thread = Arc::clone(&state);
@@ -350,6 +386,11 @@ impl PlayerHandle {
                                 eprintln!("{e}");
                             }
                         }
+                        // (Those with a reply: the state first, the asker reads it right after.)
+                        let asked = matches!(
+                            cmd,
+                            Command::Pause | Command::Resume | Command::Stop | Command::SetVolume(_) | Command::SetSpeed(_)
+                        );
                         match cmd {
                             Command::Load { track_id, path, reply } => {
                                 let result = LocalFsInput::open(&path)
@@ -358,6 +399,7 @@ impl PlayerHandle {
                                     worker.duration_ms = file_length(&path).or(worker.duration_ms);
                                     worker.current_path = Some(path);
                                 }
+                                worker.write_state();
                                 let _ = reply.send(result);
                             }
                             Command::LoadAndCrossfade { track_id, path, fade_ms, reply } => {
@@ -367,6 +409,7 @@ impl PlayerHandle {
                                     worker.duration_ms = file_length(&path).or(worker.duration_ms);
                                     worker.current_path = Some(path);
                                 }
+                                worker.write_state();
                                 let _ = reply.send(result);
                             }
                             Command::RebuildOutput { reply } => {
@@ -376,6 +419,7 @@ impl PlayerHandle {
                                 } else {
                                     Ok(())
                                 };
+                                worker.write_state();
                                 let _ = reply.send(result);
                             }
                             Command::Pause => {
@@ -423,6 +467,7 @@ impl PlayerHandle {
                                 } else {
                                     Err("seek: no current track".to_string())
                                 };
+                                worker.write_state();
                                 let _ = reply.send(result);
                             }
                             Command::StepAside { track_id, copy, reply } => {
@@ -435,6 +480,7 @@ impl PlayerHandle {
                                     }
                                     None => Ok(()),
                                 };
+                                worker.write_state();
                                 let _ = reply.send(result);
                             }
                             Command::SetSpeed(v) => worker.speed.set(v),
@@ -446,6 +492,9 @@ impl PlayerHandle {
                                     worker.fader.set_volume(clamped);
                                 }
                             }
+                        }
+                        if let (true, Ok(mut s)) = (asked, worker.state.lock()) {
+                            s.done();
                         }
                     }
 
@@ -518,7 +567,7 @@ impl PlayerHandle {
     }
 
     pub fn snapshot(&self) -> PlayerState {
-        self.state.lock().map(|s| s.clone()).unwrap_or_default()
+        self.state.lock().map(|s| s.now.clone()).unwrap_or_default()
     }
 
     /// Returns 24 frequency-band magnitudes in [0, 1] for the current frame.
@@ -552,15 +601,25 @@ impl PlayerHandle {
     }
 
     pub fn pause(&self) {
-        let _ = self.send(Command::Pause);
+        self.ask(Command::Pause, |s| {
+            if s.track_id.is_some() {
+                s.status = PlaybackStatus::Paused;
+            }
+        });
     }
 
     pub fn resume(&self) {
-        let _ = self.send(Command::Resume);
+        self.ask(Command::Resume, |s| {
+            if s.track_id.is_some() {
+                s.status = PlaybackStatus::Playing;
+            }
+        });
     }
 
     pub fn stop(&self) {
-        let _ = self.send(Command::Stop);
+        self.ask(Command::Stop, |s| {
+            *s = PlayerState { volume: s.volume, speed: s.speed, ..PlayerState::default() };
+        });
     }
 
     pub fn seek(&self, position_ms: u64) -> Result<(), String> {
@@ -592,12 +651,12 @@ impl PlayerHandle {
     }
 
     pub fn set_volume(&self, volume: f32) {
-        let _ = self.send(Command::SetVolume(volume));
+        self.ask(Command::SetVolume(volume), |s| s.volume = volume.clamp(0.0, 1.0));
     }
 
     /// Playback speed, 0.5 – 3.0 (pitch stays); music always plays at 1.0.
     pub fn set_speed(&self, speed: f32) {
-        let _ = self.send(Command::SetSpeed(speed));
+        self.ask(Command::SetSpeed(speed), |s| s.speed = speed);
     }
 
     /// The equalizer of the files loaded from now on.
@@ -887,6 +946,23 @@ mod tests {
         let late: Vec<f32> = out.skip(48_000).collect();
         let rms = (late.iter().map(|s| s * s).sum::<f32>() / late.len() as f32).sqrt();
         20.0 * (rms / (3000.0 / 32_768.0 / 2f32.sqrt())).log10()
+    }
+
+    #[test]
+    fn what_was_asked_shows_until_all_of_it_is_done() {
+        let real = |status| PlayerState { status, track_id: Some(1), ..PlayerState::default() };
+        let mut s = Shown { now: real(PlaybackStatus::Playing), waiting: 0 };
+        s.ask(|p| p.status = PlaybackStatus::Paused);
+        assert_eq!(s.now.status, PlaybackStatus::Paused, "at once");
+        s.report(real(PlaybackStatus::Playing));
+        assert_eq!(s.now.status, PlaybackStatus::Paused, "the worker hasn't got to it yet");
+        s.ask(|p| p.status = PlaybackStatus::Playing);
+        s.done();
+        s.report(real(PlaybackStatus::Paused));
+        assert_eq!(s.now.status, PlaybackStatus::Playing, "the second tap still waits");
+        s.done();
+        s.report(real(PlaybackStatus::Paused));
+        assert_eq!(s.now.status, PlaybackStatus::Paused, "it couldn't play: shown as it is");
     }
 
     #[test]

@@ -156,8 +156,8 @@ impl BookTime {
 /// times a second, its files are not read again for that.
 struct Read {
     book: Book,
-    files: Vec<(i64, i64)>,
-    chapters: Vec<Chapter>,
+    files: Arc<Vec<(i64, i64)>>,
+    chapters: Arc<Vec<Chapter>>,
     progress: HashMap<i64, Progress>,
 }
 
@@ -165,35 +165,59 @@ struct Read {
 struct Kept {
     /// The last few.
     books: Vec<Arc<Read>>,
+    /// Those from before: only how far they are heard is read again.
+    heard_on: Vec<Arc<Read>>,
+    /// Counts what was forgotten: what was being read meanwhile isn't kept.
+    round: u64,
     /// The book to go on with, once looked up.
     last: Option<Option<String>>,
 }
 
-static KEPT: Mutex<Kept> = Mutex::new(Kept { books: Vec::new(), last: None });
+static KEPT: Mutex<Kept> = Mutex::new(Kept { books: Vec::new(), heard_on: Vec::new(), round: 0, last: None });
 
 fn kept() -> MutexGuard<'static, Kept> {
     KEPT.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// The library or a book's progress changed.
+/// The library changed.
 pub fn forget() {
-    *kept() = Kept::default();
+    let mut k = kept();
+    *k = Kept { round: k.round + 1, ..Kept::default() };
+}
+
+/// A book's progress changed: its files and chapters are the same.
+pub fn heard_on() {
+    let mut k = kept();
+    let mut old = std::mem::take(&mut k.books);
+    old.extend(std::mem::take(&mut k.heard_on).into_iter().filter(|o| old.iter().all(|b| b.book.key != o.book.key)).collect::<Vec<_>>());
+    old.truncate(3);
+    *k = Kept { round: k.round + 1, heard_on: old, ..Kept::default() };
 }
 
 fn read(key: &str, app: &Backend) -> Result<Arc<Read>, String> {
-    if let Some(r) = kept().books.iter().find(|r| r.book.key == key) {
-        return Ok(Arc::clone(r));
-    }
+    let (round, old) = {
+        let k = kept();
+        let find = |all: &[Arc<Read>]| all.iter().find(|r| r.book.key == key).cloned();
+        if let Some(r) = find(&k.books) {
+            return Ok(r);
+        }
+        (k.round, find(&k.heard_on))
+    };
     let db = app.db();
-    let book = audiobooks::get_books(db)?.into_iter().find(|b| b.key == key).ok_or("This book isn’t in your library.")?;
-    let files = audiobooks::get_book_tracks(key.into(), db)?.iter().map(|t| (t.id, t.duration_ms.unwrap_or(0))).collect();
-    let fresh = Arc::new(Read {
-        book,
-        files,
-        chapters: audiobooks::get_book_chapters(key.into(), db)?,
-        progress: audiobooks::get_book_progress(key.into(), db)?,
-    });
-    let books = &mut kept().books;
+    let book = audiobooks::get_book(key, db)?.ok_or("This book isn’t in your library.")?;
+    let (files, chapters) = match old {
+        Some(r) => (Arc::clone(&r.files), Arc::clone(&r.chapters)),
+        None => (
+            Arc::new(audiobooks::get_book_tracks(key.into(), db)?.iter().map(|t| (t.id, t.duration_ms.unwrap_or(0))).collect()),
+            Arc::new(audiobooks::get_book_chapters(key.into(), db)?),
+        ),
+    };
+    let fresh = Arc::new(Read { book, files, chapters, progress: audiobooks::get_book_progress(key.into(), db)? });
+    let mut k = kept();
+    if k.round != round {
+        return Ok(fresh);
+    }
+    let books = &mut k.books;
     books.retain(|b| b.book.key != key);
     books.push(Arc::clone(&fresh));
     if books.len() > 3 {
@@ -476,11 +500,12 @@ fn jump(q: &Question) -> JumpView {
 pub fn act(app: &Backend, action: BookAction, listener: &Arc<dyn Listener>, scan: impl Fn() -> Result<(), String>) -> Result<(), String> {
     match action {
         BookAction::Toggle { key } => {
-            let (_, p) = at(&key, app)?;
-            match (p.loaded, p.playing) {
-                (true, true) => phone::pause(app),
-                (true, false) => phone::play(app),
-                _ => audiobooks::play_book(app.clone(), key, None, None, Mode::Progress),
+            // (Nothing of the book is read before: the tap is meant for now.)
+            let s = state(app)?;
+            match s.player.status {
+                _ if s.book.as_ref() != Some(&key) || s.player.track_id.is_none() => audiobooks::play_book(app.clone(), key, None, None, Mode::Progress),
+                PlaybackStatus::Playing => phone::pause(app),
+                _ => phone::play(app),
             }
         }
         BookAction::Step { key, forward } => {
@@ -605,8 +630,8 @@ mod tests {
                 duration_ms: 10_000_000, listened_ms: 0, finished_tracks: 0, last_listened_at: None, resume_track_id: Some(1),
                 narrator: None, series: None, series_part: None, description: None,
             },
-            files: vec![(1, 6_000_000), (2, 4_000_000)],
-            chapters: vec![ch(1, 0, 2_000_000, "Lamplight"), ch(1, 2_000_000, 6_000_000, "The Ferryman"), ch(2, 0, 4_000_000, "Part 3")],
+            files: Arc::new(vec![(1, 6_000_000), (2, 4_000_000)]),
+            chapters: Arc::new(vec![ch(1, 0, 2_000_000, "Lamplight"), ch(1, 2_000_000, 6_000_000, "The Ferryman"), ch(2, 0, 4_000_000, "Part 3")]),
             progress: HashMap::from([(1, Progress { position_ms: 3_000_000, finished })]),
         }
     }

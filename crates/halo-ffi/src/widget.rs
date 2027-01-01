@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use halo_backend::audio::PlaybackStatus;
 use halo_backend::commands::player::{self, FullPlayerState};
 use halo_backend::commands::sessions;
 use halo_backend::looks::{self, Colors};
@@ -176,10 +177,13 @@ pub fn press(press: Press, app: &Backend, listener: &Arc<dyn Listener>) -> Resul
             Some(n) => lastfm::love_or_not(n.song, app, listener),
             None => Ok(()),
         },
-        Press::PlayBook { key } => match books::now(&player::get_player_state(b())?, app)? {
-            Some(b) if b.key == key && b.is_playing => Ok(()),
-            _ => books::act(app, BookAction::Toggle { key }, listener, || Ok(())),
-        },
+        Press::PlayBook { key } => {
+            let s = player::get_player_state(b())?;
+            if s.book.as_ref() == Some(&key) && s.player.status == PlaybackStatus::Playing {
+                return Ok(());
+            }
+            books::act(app, BookAction::Toggle { key }, listener, || Ok(()))
+        }
     }
 }
 

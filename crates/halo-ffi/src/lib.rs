@@ -966,14 +966,25 @@ fn listen(backend: &Backend, listener: Arc<dyn Listener>) -> Result<(), String> 
             let mut book: Option<Option<BookNow>> = None;
             let mut file = None;
             let mut widgets = widget::Shown::default();
-            while let Some(event) = events.blocking_recv() {
+            let mut next = None;
+            while let Some(event) = next.take().or_else(|| events.blocking_recv()) {
                 match event {
-                    BackendEvent::PlayerState(s) => {
+                    BackendEvent::PlayerState(mut s) => {
+                        // Several wait: only how it is now counts.
+                        while let Ok(later) = events.try_recv() {
+                            match later {
+                                BackendEvent::PlayerState(newer) => s = newer,
+                                other => {
+                                    next = Some(other);
+                                    break;
+                                }
+                            }
+                        }
                         let at = s.book.clone().map(|b| (b, s.player.track_id));
                         if file != at {
                             // The file before may be done, or the book was left at its place.
                             file = at;
-                            books::forget();
+                            books::heard_on();
                             listener.books(audiobooks::get_settings(app.db()).is_ok_and(|s| s.enabled));
                         }
                         // (The waiting music doesn't move: read once.)
@@ -1028,7 +1039,7 @@ fn listen(backend: &Backend, listener: Arc<dyn Listener>) -> Result<(), String> 
                         refresh(&app);
                     }
                     BackendEvent::BookProgress => {
-                        books::forget();
+                        books::heard_on();
                         listener.books(audiobooks::get_settings(app.db()).is_ok_and(|s| s.enabled));
                         refresh(&app);
                     }

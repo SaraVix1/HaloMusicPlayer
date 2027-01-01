@@ -467,6 +467,16 @@ fn most_common_author(album_artist: Option<String>, artist: Option<String>) -> S
 
 pub fn get_books(db: &Mutex<Connection>) -> Result<Vec<Book>, String> {
     let conn = db.lock().map_err(|e| e.to_string())?;
+    books(&conn, None)
+}
+
+pub fn get_book(key: &str, db: &Mutex<Connection>) -> Result<Option<Book>, String> {
+    let conn = db.lock().map_err(|e| e.to_string())?;
+    Ok(books(&conn, Some(key))?.pop())
+}
+
+/// All, or only the one.
+fn books(conn: &Connection, only: Option<&str>) -> Result<Vec<Book>, String> {
     let sql = format!(
         "SELECT {BOOK_KEY} AS book,
                 COUNT(t.id),
@@ -492,8 +502,9 @@ pub fn get_books(db: &Mutex<Connection>) -> Result<Vec<Book>, String> {
                 {narrator}, {series}, {series_part}, {description}
          FROM tracks t
          LEFT JOIN audiobook_progress p ON p.track_id = t.id
-         WHERE t.kind = 'audiobook'
+         WHERE t.kind = 'audiobook' {and}
          GROUP BY book",
+        and = if only.is_some() { "AND t.book_key = ?1" } else { "" },
         narrator = most_common("narrator"),
         series = most_common("series"),
         series_part = most_common("series_part"),
@@ -501,7 +512,7 @@ pub fn get_books(db: &Mutex<Connection>) -> Result<Vec<Book>, String> {
     );
     let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
     let rows = stmt
-        .query_map([], |r| {
+        .query_map(rusqlite::params_from_iter(only), |r| {
             let album_artists: Option<String> = r.get(7)?;
             let artists: Option<String> = r.get(8)?;
             let key: String = r.get(0)?;
@@ -1376,9 +1387,14 @@ pub struct Chapter {
 
 /// Chapter marks of an MP4 / M4B file: the Nero `chpl` atom (`moov/udta/chpl`).
 /// Returns `(start_ms, title)`, empty when the file has none. Only the box
-/// headers are read, so even a very large file is quick.
+/// headers are read, so even a very large file is quick. Other kinds of files
+/// aren't even opened: on a phone that takes a second for a thousand.
 pub fn read_mp4_chapters(path: &std::path::Path) -> Vec<(i64, String)> {
     use std::io::{Read, Seek, SeekFrom};
+    let kind = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    if !["m4b", "m4a", "mp4", "aac"].contains(&kind.as_str()) {
+        return vec![];
+    }
     fn find(f: &mut std::fs::File, mut pos: u64, end: u64, name: &[u8; 4]) -> Option<(u64, u64)> {
         while pos + 8 <= end {
             f.seek(SeekFrom::Start(pos)).ok()?;
@@ -1442,14 +1458,47 @@ pub fn parse_chpl(d: &[u8]) -> Vec<(i64, String)> {
     out
 }
 
+/// The chapter marks of a file, and its modified time when they were read.
+type Marks = (Option<String>, Vec<(i64, String)>);
+
+/// The chapter marks of a book's files: read from the disk once per file, and
+/// again when a scan found it changed.
+fn book_marks(key: &str, db: &Mutex<Connection>) -> Result<HashMap<String, Vec<(i64, String)>>, String> {
+    static READ: Mutex<Option<HashMap<String, Marks>>> = Mutex::new(None);
+    let files = {
+        let conn = db.lock().map_err(|e| e.to_string())?;
+        let mut stmt = conn
+            .prepare("SELECT file_path, CAST(modified_at AS TEXT) FROM tracks WHERE kind = 'audiobook' AND book_key = ?1")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt.query_map([key], |r| Ok((r.get(0)?, r.get(1)?))).map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<(String, Option<String>)>, _>>().map_err(|e| e.to_string())?
+    };
+    let mut read = READ.lock().unwrap_or_else(|e| e.into_inner());
+    let read = read.get_or_insert_default();
+    let mut out = HashMap::new();
+    for (path, modified) in files {
+        let marks = match read.get(&path) {
+            Some((at, marks)) if *at == modified => marks.clone(),
+            _ => {
+                let marks = read_mp4_chapters(std::path::Path::new(&path));
+                read.insert(path.clone(), (modified, marks.clone()));
+                marks
+            }
+        };
+        out.insert(path, marks);
+    }
+    Ok(out)
+}
+
 /// All chapters of a book in play order: the chapter marks inside each file
 /// (an `.m4b` with chapters) or, for a file without marks, the file itself.
 pub fn get_book_chapters(key: String, db: &Mutex<Connection>) -> Result<Vec<Chapter>, String> {
+    let marks_of = book_marks(&key, db)?;
     let tracks = get_book_tracks(key, db)?;
     let mut out = Vec::new();
     for (i, t) in tracks.iter().enumerate() {
         let dur = t.duration_ms.unwrap_or(0);
-        let marks = read_mp4_chapters(std::path::Path::new(&t.file_path));
+        let marks = marks_of.get(&t.file_path).map_or(&[][..], Vec::as_slice);
         if marks.len() >= 2 {
             for (n, (start, title)) in marks.iter().enumerate() {
                 let end = marks.get(n + 1).map(|m| m.0).unwrap_or(dur);
@@ -1983,6 +2032,9 @@ mod tests {
         let path = dir.join("b.m4b");
         std::fs::write(&path, &file).unwrap();
         assert_eq!(read_mp4_chapters(&path), vec![(0, "One".to_string()), (60_000, "Two".to_string())]);
+        let mp3 = dir.join("b.mp3");
+        std::fs::write(&mp3, &file).unwrap();
+        assert!(read_mp4_chapters(&mp3).is_empty(), "not even opened");
         assert!(read_mp4_chapters(&dir.join("missing.m4b")).is_empty());
 
         // A book with this file (2 chapters) and a plain second file (1 chapter).
@@ -2057,6 +2109,11 @@ mod tests {
         let mut titles: Vec<String> = get_books(&db).unwrap().into_iter().map(|b| b.title).collect();
         titles.sort();
         assert_eq!(titles, ["Dune", "Emma", "KI PI", "One"]);
+        for b in get_books(&db).unwrap() {
+            let one = get_book(&b.key, &db).unwrap().unwrap();
+            assert_eq!((one.key, one.tracks, one.listened_ms), (b.key, b.tracks, b.listened_ms), "the same one alone");
+        }
+        assert!(get_book("no such book", &db).unwrap().is_none());
     }
 
     #[test]
