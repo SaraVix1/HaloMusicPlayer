@@ -3,6 +3,7 @@ use lofty::picture::Picture;
 use lofty::probe::Probe;
 use lofty::tag::{Accessor, ItemKey};
 use std::path::Path;
+use std::sync::Mutex;
 
 #[derive(Default)]
 pub struct TrackMetadata {
@@ -103,13 +104,32 @@ pub fn extract(path: &Path) -> Result<TrackMetadata, String> {
     Ok(meta)
 }
 
-/// The audio properties only, titled by the file name (tags unreadable).
-fn extract_without_tags(path: &Path) -> Result<TrackMetadata, String> {
-    let file = Probe::open(path)
+/// Bits per sample ("bit depth"): 16, 24… Only lossless files have one; MP3, AAC,
+/// Vorbis and Opus store none. Read from the file, not kept in the library, so
+/// that songs scanned long ago have it too. The last answer is remembered: the
+/// player asks several times a second.
+pub fn bit_depth(path: &str) -> Option<u8> {
+    static LAST: Mutex<Option<(String, Option<u8>)>> = Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, bits)) = last.as_ref().filter(|(p, _)| p == path) {
+        return *bits;
+    }
+    let bits = properties_only(Path::new(path)).ok().and_then(|f| f.properties().bit_depth()).filter(|b| *b > 0);
+    *last = Some((path.to_string(), bits));
+    bits
+}
+
+fn properties_only(path: &Path) -> Result<lofty::file::TaggedFile, String> {
+    Probe::open(path)
         .map_err(|e| e.to_string())?
         .options(lofty::config::ParseOptions::new().read_tags(false))
         .read()
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| e.to_string())
+}
+
+/// The audio properties only, titled by the file name (tags unreadable).
+fn extract_without_tags(path: &Path) -> Result<TrackMetadata, String> {
+    let file = properties_only(path)?;
     let properties = file.properties();
     Ok(TrackMetadata {
         title: path.file_stem().map(|s| s.to_string_lossy().trim().to_string()),
@@ -119,4 +139,49 @@ fn extract_without_tags(path: &Path) -> Result<TrackMetadata, String> {
         file_format: Some(format!("{:?}", file.file_type())),
         ..Default::default()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn wav(path: &Path, bits: u16) {
+        let frame = bits / 8;
+        let data = vec![0u8; 441 * frame as usize];
+        let mut b = Vec::new();
+        b.extend(b"RIFF");
+        b.extend(&(36 + data.len() as u32).to_le_bytes());
+        b.extend(b"WAVEfmt ");
+        b.extend(&16u32.to_le_bytes());
+        b.extend(&1u16.to_le_bytes()); // PCM
+        b.extend(&1u16.to_le_bytes()); // mono
+        b.extend(&44_100u32.to_le_bytes());
+        b.extend(&(44_100 * frame as u32).to_le_bytes());
+        b.extend(&frame.to_le_bytes());
+        b.extend(&bits.to_le_bytes());
+        b.extend(b"data");
+        b.extend(&(data.len() as u32).to_le_bytes());
+        b.extend(&data);
+        std::fs::write(path, b).unwrap();
+    }
+
+    #[test]
+    fn bit_depth_comes_from_the_file() {
+        let dir = std::env::temp_dir().join(format!("halo-bit-depth-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for bits in [16, 24] {
+            let file = dir.join(format!("{bits}.wav"));
+            wav(&file, bits);
+            assert_eq!(bit_depth(&file.to_string_lossy()), Some(bits as u8));
+        }
+        // An MP3 (one silent frame, 128 kbps, 44.1 kHz, repeated) has none.
+        let mut frame = vec![0xFF, 0xFB, 0x90, 0x00];
+        frame.resize(417, 0);
+        let mp3 = dir.join("a.mp3");
+        std::fs::write(&mp3, frame.repeat(4)).unwrap();
+        assert!(properties_only(&mp3).is_ok());
+        assert_eq!(bit_depth(&mp3.to_string_lossy()), None);
+        assert_eq!(bit_depth(&dir.join("gone.flac").to_string_lossy()), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

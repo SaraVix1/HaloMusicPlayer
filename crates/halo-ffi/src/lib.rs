@@ -37,6 +37,7 @@ use halo_backend::commands::player::FullPlayerState;
 use halo_backend::commands::{audiobooks, composer_images, eq, folders, library as songs_of, lyrics as words_of, player, playlists as lists, scan, search, sessions, sleep_timer, stats};
 use halo_backend::looks::{self, Colors, Mode, Pick, Switch};
 use halo_backend::phone::{self, PhoneEvent};
+use halo_backend::scanner::metadata;
 use halo_backend::{AppPaths, Backend, BackendEvent};
 use halo_core::queue::RepeatMode;
 
@@ -1071,7 +1072,7 @@ fn view(s: &FullPlayerState) -> PlayerView {
             cover: t.album_art_path.clone(),
             length_ms: t.duration_ms.and_then(|ms| u64::try_from(ms).ok()).filter(|ms| *ms > 0).or(s.player.duration_ms).unwrap_or(0),
             stars: t.rating.clamp(0, 5) as u8,
-            format: screens::quality(&t.file_path, t.bitrate, t.sample_rate),
+            format: screens::quality(&t.file_path, t.bitrate, metadata::bit_depth(&t.file_path), t.sample_rate),
         }),
         is_playing: s.player.status == PlaybackStatus::Playing,
         position_ms: s.player.position_ms,
