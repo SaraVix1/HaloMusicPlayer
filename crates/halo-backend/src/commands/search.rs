@@ -5,6 +5,7 @@
 //! a word starts-with > contains, title above artist above album — with
 //! play count and then name breaking ties, and picks the Top result.
 
+use super::library::{self, split_csv};
 use super::ui;
 use rusqlite::{Connection, ToSql};
 use serde::Serialize;
@@ -163,10 +164,6 @@ fn all_words(n: usize, cond: &str) -> String {
     (1..=n).map(|i| format!("({})", cond.replace("?W", &format!("?{i}")))).collect::<Vec<_>>().join(" AND ")
 }
 
-fn split_csv(s: Option<String>) -> Vec<String> {
-    s.map(|s| s.split("||").filter(|p| !p.is_empty()).map(String::from).collect()).unwrap_or_default()
-}
-
 pub fn search_library(query: String, db: &Mutex<Connection>) -> Result<SearchResults, String> {
     let q = query.trim().to_string();
     let words: Vec<String> = q.split_whitespace().take(MAX_WORDS).map(like).collect();
@@ -226,16 +223,8 @@ pub fn search_library(query: String, db: &Mutex<Connection>) -> Result<SearchRes
         "SELECT t.album_name, COUNT(t.id), MIN(t.year), SUM(t.play_count),
                 (SELECT t2.album_art_path FROM tracks t2
                  WHERE t2.album_name = t.album_name AND t2.album_art_path IS NOT NULL LIMIT 1),
-                (SELECT GROUP_CONCAT(name, '||') FROM (
-                 SELECT DISTINCT aa.name FROM tracks t3
-                 JOIN track_album_artists taa ON taa.track_id = t3.id
-                 JOIN album_artists aa ON aa.id = taa.album_artist_id
-                 WHERE t3.album_name = t.album_name ORDER BY aa.name COLLATE NOCASE)),
-                (SELECT GROUP_CONCAT(name, '||') FROM (
-                 SELECT DISTINCT a.name FROM tracks t4
-                 JOIN track_artists ta ON ta.track_id = t4.id
-                 JOIN artists a ON a.id = ta.artist_id
-                 WHERE t4.album_name = t.album_name ORDER BY a.name COLLATE NOCASE))
+                {album_artists},
+                {song_artists}
          FROM tracks t
          WHERE t.kind = 'music' AND t.album_name IS NOT NULL AND t.album_name != ''
          GROUP BY t.album_name
@@ -248,7 +237,9 @@ pub fn search_library(query: String, db: &Mutex<Connection>) -> Result<SearchRes
                         JOIN track_album_artists taa ON taa.track_id = t5.id
                         JOIN album_artists aa ON aa.id = taa.album_artist_id
                         WHERE t5.album_name = t.album_name AND aa.name LIKE ?W ESCAPE '\\')"
-        )
+        ),
+        album_artists = library::album_artists_sql("t.album_name"),
+        song_artists = library::album_song_artists_sql("t.album_name"),
     );
     let mut albums: Vec<(u32, i64, String, SearchAlbumHit)> = conn
         .prepare(&sql)

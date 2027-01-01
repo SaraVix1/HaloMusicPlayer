@@ -74,7 +74,31 @@ pub(crate) const TRACK_COLUMNS: &str = "t.id, t.title, t.album_name, t.duration_
          WHERE ta.track_id = t.id ORDER BY ta.rowid)) AS artists_csv,
         (SELECT GROUP_CONCAT(name, '||') FROM (
          SELECT g.name FROM track_genres tg JOIN genres g ON g.id = tg.genre_id
-         WHERE tg.track_id = t.id ORDER BY g.name COLLATE NOCASE)) AS genres_csv";
+         WHERE tg.track_id = t.id ORDER BY tg.rowid)) AS genres_csv";
+
+/// SQL for the names an album (`album`: a column or parameter) has on its
+/// songs, joined with "||": in the order of its songs and of each song's tags.
+/// Never sorted, as the order means something (who leads). `split_csv` leaves
+/// each name once: twice as fast as doing that here.
+pub(crate) fn album_names_sql(table: &str, junction: &str, col: &str, album: &str) -> String {
+    format!(
+        "(SELECT GROUP_CONCAT(name, '||') FROM (
+          SELECT n.name FROM tracks s
+          JOIN {junction} j ON j.track_id = s.id
+          JOIN {table} n ON n.id = j.{col}
+          WHERE s.album_name = {album}
+          ORDER BY COALESCE(s.disc_number, 1), COALESCE(s.track_number, 1000000), s.file_path, j.rowid))"
+    )
+}
+
+pub(crate) fn album_artists_sql(album: &str) -> String {
+    album_names_sql("album_artists", "track_album_artists", "album_artist_id", album)
+}
+
+/// The artists of an album's songs.
+pub(crate) fn album_song_artists_sql(album: &str) -> String {
+    album_names_sql("artists", "track_artists", "artist_id", album)
+}
 
 pub(crate) fn track_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Track> {
     let artists_csv: Option<String> = row.get(15)?;
@@ -223,7 +247,7 @@ pub fn get_recently_played(db: &Mutex<Connection>) -> Result<Vec<Track>, String>
                  WHERE ta.track_id = t.id ORDER BY ta.rowid)) AS artists_csv,
                 (SELECT GROUP_CONCAT(name, '||') FROM (
                  SELECT g.name FROM track_genres tg JOIN genres g ON g.id = tg.genre_id
-                 WHERE tg.track_id = t.id ORDER BY g.name COLLATE NOCASE)) AS genres_csv
+                 WHERE tg.track_id = t.id ORDER BY tg.rowid)) AS genres_csv
          FROM tracks t
          WHERE t.kind = 'music' AND t.last_played_at IS NOT NULL
          ORDER BY t.last_played_at DESC
@@ -274,7 +298,7 @@ pub fn get_most_played(db: &Mutex<Connection>) -> Result<Vec<Track>, String> {
                  WHERE ta.track_id = t.id ORDER BY ta.rowid)) AS artists_csv,
                 (SELECT GROUP_CONCAT(name, '||') FROM (
                  SELECT g.name FROM track_genres tg JOIN genres g ON g.id = tg.genre_id
-                 WHERE tg.track_id = t.id ORDER BY g.name COLLATE NOCASE)) AS genres_csv
+                 WHERE tg.track_id = t.id ORDER BY tg.rowid)) AS genres_csv
          FROM tracks t
          WHERE t.kind = 'music' AND t.play_count > 0
          ORDER BY t.play_count DESC
@@ -329,25 +353,21 @@ pub struct Album {
 pub fn get_albums(db: &Mutex<Connection>) -> Result<Vec<Album>, String> {
     let conn = db.lock().map_err(|e| e.to_string())?;
     let mut stmt = conn
-        .prepare(
+        .prepare(&format!(
             "SELECT t.album_name,
                     COUNT(t.id) AS track_count,
                     MIN(t.year) AS year,
                     (SELECT t2.album_art_path FROM tracks t2
                      WHERE t2.album_name = t.album_name AND t2.album_art_path IS NOT NULL
                      LIMIT 1) AS album_art_path,
-                    (SELECT GROUP_CONCAT(name) FROM (
-                     SELECT DISTINCT aa.name FROM tracks t3
-                     JOIN track_album_artists taa ON taa.track_id = t3.id
-                     JOIN album_artists aa ON aa.id = taa.album_artist_id
-                     WHERE t3.album_name = t.album_name
-                     ORDER BY aa.name COLLATE NOCASE)) AS album_artists_csv,
+                    {} AS album_artists_csv,
                     MAX(COALESCE(t.added_at, t.scanned_at)) AS added
              FROM tracks t
              WHERE t.kind = 'music' AND t.album_name IS NOT NULL AND t.album_name != ''
              GROUP BY t.album_name
              ORDER BY t.album_name COLLATE NOCASE",
-        )
+            album_artists_sql("t.album_name")
+        ))
         .map_err(|e| e.to_string())?;
 
     let rows = stmt
@@ -359,14 +379,7 @@ pub fn get_albums(db: &Mutex<Connection>) -> Result<Vec<Album>, String> {
                 year: row.get(2)?,
                 album_art_path: row.get(3)?,
                 added: row.get(5)?,
-                album_artists: csv
-                    .map(|s| {
-                        s.split(',')
-                            .map(|p| p.trim().to_string())
-                            .filter(|p| !p.is_empty())
-                            .collect()
-                    })
-                    .unwrap_or_default(),
+                album_artists: split_csv(csv),
             })
         })
         .map_err(|e| e.to_string())?;
@@ -434,22 +447,14 @@ fn album_shelf(conn: &Connection, key: &str, having: &str, limit: i64) -> Result
                 (SELECT t2.album_art_path FROM tracks t2
                  WHERE t2.album_name = top.name AND t2.album_art_path IS NOT NULL
                  LIMIT 1),
-                (SELECT GROUP_CONCAT(name, '||') FROM (
-                 SELECT DISTINCT aa.name FROM tracks t3
-                 JOIN track_album_artists taa ON taa.track_id = t3.id
-                 JOIN album_artists aa ON aa.id = taa.album_artist_id
-                 WHERE t3.album_name = top.name
-                 ORDER BY aa.name COLLATE NOCASE)),
-                (SELECT GROUP_CONCAT(name, '||') FROM (
-                 SELECT DISTINCT a.name FROM tracks t4
-                 JOIN track_artists ta ON ta.track_id = t4.id
-                 JOIN artists a ON a.id = ta.artist_id
-                 WHERE t4.album_name = top.name
-                 ORDER BY a.name COLLATE NOCASE)),
+                {album_artists},
+                {artists},
                 (SELECT MAX(COALESCE(t5.added_at, t5.scanned_at)) FROM tracks t5
                  WHERE t5.album_name = top.name)
          FROM top
-         ORDER BY top.k DESC, top.name COLLATE NOCASE"
+         ORDER BY top.k DESC, top.name COLLATE NOCASE",
+        album_artists = album_artists_sql("top.name"),
+        artists = album_song_artists_sql("top.name"),
     );
     let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
     let rows = stmt
@@ -469,14 +474,15 @@ fn album_shelf(conn: &Connection, key: &str, having: &str, limit: i64) -> Result
     rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
 }
 
-fn split_csv(csv: Option<String>) -> Vec<String> {
-    csv.map(|s| {
-        s.split("||")
-            .map(|p| p.trim().to_string())
-            .filter(|p| !p.is_empty())
-            .collect()
-    })
-    .unwrap_or_default()
+/// The names joined with "||", in their order, each once.
+pub(crate) fn split_csv(csv: Option<String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for name in csv.as_deref().unwrap_or_default().split("||").map(str::trim).filter(|n| !n.is_empty()) {
+        if !out.iter().any(|n| n == name) {
+            out.push(name.to_string());
+        }
+    }
+    out
 }
 
 // ── Artists ───────────────────────────────────────────────────────────────────
@@ -715,7 +721,7 @@ pub fn get_years(db: &Mutex<Connection>) -> Result<Vec<YearStat>, String> {
 // ── Album credits ─────────────────────────────────────────────────────────────
 
 /// Who made an album, for its page header: composers and album artists of
-/// its songs, most songs first (then by name).
+/// its songs, in the order of the songs and their tags.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AlbumCredits {
     pub composers: Vec<String>,
@@ -723,19 +729,9 @@ pub struct AlbumCredits {
 }
 
 fn names_for_album(conn: &Connection, album: &str, table: &str, junction: &str, col: &str) -> Result<Vec<String>, String> {
-    let mut stmt = conn
-        .prepare(&format!(
-            "SELECT n.name, COUNT(DISTINCT j.track_id) AS c
-             FROM tracks t
-             JOIN {junction} j ON j.track_id = t.id
-             JOIN {table} n ON n.id = j.{col}
-             WHERE t.album_name = ?1
-             GROUP BY n.id
-             ORDER BY c DESC, n.name COLLATE NOCASE"
-        ))
-        .map_err(|e| e.to_string())?;
-    let rows = stmt.query_map([album], |r| r.get::<_, String>(0)).map_err(|e| e.to_string())?;
-    rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    conn.query_row(&format!("SELECT {}", album_names_sql(table, junction, col, "?1")), [album], |r| r.get(0))
+        .map(split_csv)
+        .map_err(|e| e.to_string())
 }
 
 /// The album's credits (matched by name, like `get_tracks` with `album`).
@@ -801,7 +797,7 @@ mod credits_tests {
     }
 
     #[test]
-    fn credits_are_per_album_most_songs_first() {
+    fn credits_are_per_album() {
         let db = db();
         let c = album_credits("Bombay", &db).unwrap();
         assert_eq!(c.composers, vec!["A. R. Rahman", "Guest"]);
@@ -811,6 +807,47 @@ mod credits_tests {
         assert_eq!(w, AlbumCredits::default());
         assert_eq!(w.album_artist_line(), None);
         assert_eq!(AlbumCredits::line(&w.composers), None);
+    }
+
+    /// Names stay as the files have them, for songs and albums, wherever they
+    /// are listed.
+    #[test]
+    fn names_are_never_sorted() {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::db::migrations::run(&conn).unwrap();
+        // Song 2 comes first on the album; the last names are on most songs.
+        for (id, number) in [(1, 2), (2, 1), (3, 3)] {
+            conn.execute(
+                "INSERT INTO tracks (id, file_path, title, album_name, track_number, play_count, last_played_at)
+                 VALUES (?1, ?2, 'Song', 'Snegithiye', ?3, 1, 1000)",
+                rusqlite::params![id, format!("/m/{id}.mp3"), number],
+            )
+            .unwrap();
+        }
+        for (table, junction, col) in [
+            ("artists", "track_artists", "artist_id"),
+            ("album_artists", "track_album_artists", "album_artist_id"),
+            ("composers", "track_composers", "composer_id"),
+            ("genres", "track_genres", "genre_id"),
+        ] {
+            for (track, names) in [(1, ["Anna", "Zoe"]), (2, ["Zoe", "Mano, Jr."]), (3, ["Anna", "Ben"])] {
+                for n in names {
+                    conn.execute(&format!("INSERT OR IGNORE INTO {table} (name) VALUES (?1)"), [n]).unwrap();
+                    conn.execute(&format!("INSERT INTO {junction} (track_id, {col}) SELECT ?1, id FROM {table} WHERE name = ?2"), rusqlite::params![track, n]).unwrap();
+                }
+            }
+        }
+        let db = Mutex::new(conn);
+        let album = ["Zoe", "Mano, Jr.", "Anna", "Ben"];
+        let c = album_credits("Snegithiye", &db).unwrap();
+        assert_eq!((c.composers, c.album_artists), (album.map(String::from).to_vec(), album.map(String::from).to_vec()));
+        assert_eq!(get_albums(&db).unwrap()[0].album_artists, album);
+        assert_eq!(get_home_shelves(5, &db).unwrap().recently_played[0].album_artists, album);
+        assert_eq!(crate::commands::search::search_library("snegithiye".into(), &db).unwrap().albums[0].artists, album);
+        for songs in [get_recently_played(&db).unwrap(), get_most_played(&db).unwrap()] {
+            let second = songs.iter().find(|t| t.id == 2).unwrap();
+            assert_eq!((&second.artists[..], &second.genres[..]), (&["Zoe".to_string(), "Mano, Jr.".into()][..], &["Zoe".to_string(), "Mano, Jr.".into()][..]));
+        }
     }
 
     #[test]
