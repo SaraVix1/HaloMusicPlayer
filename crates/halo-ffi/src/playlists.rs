@@ -9,6 +9,7 @@ use halo_backend::smart_rules::{self as rules, FieldType, Opt};
 use rusqlite::Connection;
 
 use crate::screens::{plural, span, Group};
+use crate::several;
 
 type Db = Mutex<Connection>;
 
@@ -214,25 +215,22 @@ fn named(name: &str) -> Result<String, String> {
     Ok(name.into())
 }
 
-/// Makes a playlist, with `song` in it.
-pub fn create(name: &str, smart: bool, song: Option<i64>, db: &Db) -> Result<Group, String> {
+/// Makes a playlist, with `songs` in it.
+pub fn create(name: &str, smart: bool, songs: Vec<i64>, db: &Db) -> Result<Group, String> {
     let name = named(name)?;
     if smart {
         return Ok(Group::Smart { id: smart::create_smart_playlist(db, name)?.id });
     }
     let id = lists::create_playlist(name, db)?.id;
-    lists::add_to_playlist(id, song.into_iter().collect(), db)?;
+    lists::add_to_playlist(id, songs, db)?;
     Ok(Group::Playlist { id })
 }
 
-/// "Added to Long drive"
-pub fn add(playlist: i64, song: i64, db: &Db) -> Result<String, String> {
-    lists::add_to_playlist(playlist, vec![song], db)?;
-    added(playlist, db)
-}
-
-pub fn added(playlist: i64, db: &Db) -> Result<String, String> {
-    Ok(format!("Added to {}", lists::get_playlist(playlist, db)?.0.name))
+/// "Added to Long drive", "3 songs added to Long drive"
+pub fn add(playlist: i64, songs: Vec<i64>, db: &Db) -> Result<String, String> {
+    let added = several::added(songs.len());
+    lists::add_to_playlist(playlist, songs, db)?;
+    Ok(format!("{added} to {}", lists::get_playlist(playlist, db)?.0.name))
 }
 
 pub fn rename(id: i64, name: &str, db: &Db) -> Result<(), String> {
@@ -579,11 +577,11 @@ mod tests {
     fn a_playlist_from_making_to_deleting() {
         let db = db();
         assert!(all(Shown::Manual, &db).unwrap().empty.is_some());
-        assert_eq!(create("  ", false, None, &db), Err("Give the playlist a name.".into()));
-        let list = create(" Long drive ", false, Some(1), &db).unwrap();
+        assert_eq!(create("  ", false, Vec::new(), &db), Err("Give the playlist a name.".into()));
+        let list = create(" Long drive ", false, vec![1], &db).unwrap();
         let Group::Playlist { id } = list else { panic!() };
-        assert_eq!(add(id, 2, &db).unwrap(), "Added to Long drive");
-        add(id, 3, &db).unwrap();
+        assert_eq!(add(id, vec![2], &db).unwrap(), "Added to Long drive");
+        add(id, vec![3], &db).unwrap();
         let view = all(Shown::All, &db).unwrap();
         let row = &view.manual[0];
         assert_eq!((row.title.as_str(), row.about.as_str()), ("Long drive", "3 songs, 12 min"));
@@ -614,7 +612,7 @@ mod tests {
     #[test]
     fn editing_rules() {
         let db = db();
-        let Group::Smart { id } = create("Mine", true, None, &db).unwrap() else { panic!() };
+        let Group::Smart { id } = create("Mine", true, Vec::new(), &db).unwrap() else { panic!() };
         let mut d = start_rules(id, &db).unwrap().draft;
         assert_eq!(count_rules(&d, &db).unwrap(), "3 songs match right now");
         let field = |name: &str| fields().iter().position(|f| f.value == name).unwrap() as u32;

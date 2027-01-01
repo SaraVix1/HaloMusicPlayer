@@ -62,6 +62,7 @@ import uniffi.halo_ffi.PlaylistRow
 import uniffi.halo_ffi.Rule
 import uniffi.halo_ffi.RuleChange
 import uniffi.halo_ffi.RuleDraft
+import uniffi.halo_ffi.SeveralAction
 import uniffi.halo_ffi.Shown
 import uniffi.halo_ffi.changeRules
 import uniffi.halo_ffi.showRules
@@ -123,7 +124,7 @@ fun PlaylistsPage(go: Go, room: PaddingValues) {
     }
     if (new > 0) {
         val smart = new == 2
-        NameDialog(if (smart) say.newSmartPlaylist else say.newPlaylist, say.create, "", { new = 0 }) { app.send(Action.NewPlaylist(it, smart, null)) }
+        NameDialog(if (smart) say.newSmartPlaylist else say.newPlaylist, say.create, "", { new = 0 }) { app.send(Action.NewPlaylist(it, smart)) }
     }
 }
 
@@ -146,7 +147,7 @@ private fun ListRow(r: PlaylistRow, onOpen: () -> Unit, onPlay: (() -> Unit)?) {
 /** Which playlist gets [song]. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun PlaylistSheet(song: Long, onClose: () -> Unit) {
+fun PlaylistSheet(songs: List<Long>, onDone: () -> Unit, onClose: () -> Unit) {
     val app = app
     val changes by app.changes.collectAsStateWithLifecycle()
     val all = asked(changes) { it.playlists(Shown.MANUAL) } ?: return
@@ -166,10 +167,10 @@ fun PlaylistSheet(song: Long, onClose: () -> Unit) {
                     Words(say.newPlaylist, 16.sp, FontWeight.Medium)
                 }
             }
-            items(all.manual) { ListRow(it, { close { app.send(Action.AddToPlaylist(it.id, song)) } }, null) }
+            items(all.manual) { ListRow(it, { close { app.send(Action.Several(songs, SeveralAction.AddTo(it.id))); onDone() } }, null) }
         }
     }
-    if (naming) NameDialog(say.newPlaylist, say.create, "", { naming = false }) { close { app.send(Action.NewPlaylist(it, false, song)) } }
+    if (naming) NameDialog(say.newPlaylist, say.create, "", { naming = false }) { close { app.send(Action.Several(songs, SeveralAction.NewPlaylist(it))); onDone() } }
 }
 
 // ── The rule editor ──────────────────────────────────────────────────────────

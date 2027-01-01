@@ -37,18 +37,26 @@ pub fn record_skip(conn: &Connection, track_id: i64) {
 
 
 pub fn set_rating(app: Backend, track_id: i64, rating: i64) -> Result<(), String> {
+    set_ratings(&app, &[track_id], rating)
+}
+
+/// The same rating for all of them, in one go.
+pub fn set_ratings(app: &Backend, track_ids: &[i64], rating: i64) -> Result<(), String> {
     if !(0..=5).contains(&rating) {
         return Err("rating must be 0–5".into());
     }
-    let db = app.state::<Mutex<Connection>>();
-    let conn = db.lock().map_err(|e| e.to_string())?;
-    conn.execute(
-        "UPDATE tracks SET rating = ?1 WHERE id = ?2",
-        rusqlite::params![rating, track_id],
-    )
-    .map_err(|e| e.to_string())?;
+    {
+        let conn = app.db().lock().map_err(|e| e.to_string())?;
+        let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+        for id in track_ids {
+            tx.execute("UPDATE tracks SET rating = ?1 WHERE id = ?2", rusqlite::params![rating, id]).map_err(|e| e.to_string())?;
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+    }
     // Notify all windows so now-playing rating updates immediately.
-    app.emit(BackendEvent::RatingChanged { track_id, rating });
+    for &track_id in track_ids {
+        app.emit(BackendEvent::RatingChanged { track_id, rating });
+    }
     Ok(())
 }
 
