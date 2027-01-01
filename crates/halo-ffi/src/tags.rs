@@ -4,6 +4,8 @@
 //! Kotlin keeps what is typed as one list of texts, in the form's order: the
 //! fields, then each song's number and title.
 
+use std::time::{Duration, Instant};
+
 use halo_backend::commands::metadata_editor as art;
 use halo_backend::commands::tag_editor::{self as te, Field, Kind};
 use halo_backend::commands::tag_form::{self, Form, Target};
@@ -68,7 +70,7 @@ pub struct CoverHits {
 #[derive(Debug, uniffi::Record)]
 pub struct CoverHit {
     pub title: String,
-    /// "1992"
+    /// "A. R. Rahman · 1992"
     pub about: String,
     /// A small picture, already here.
     pub small: String,
@@ -166,6 +168,9 @@ pub fn from_link(link: &str, app: &Backend) -> Result<String, String> {
     art::fetch_art_from_url(link.into(), app.clone()).map_err(|_| "No picture came from there. Check the address and your connection.".into())
 }
 
+/// So long the small pictures may take.
+const SLOW: Duration = Duration::from_secs(4);
+
 /// Covers for an album, with their small pictures.
 pub fn search(artist: String, album: String, app: &Backend) -> CoverHits {
     let empty = |title: &str, about: &str| Empty { title: title.into(), about: about.into() };
@@ -176,25 +181,36 @@ pub fn search(artist: String, album: String, app: &Backend) -> CoverHits {
         return CoverHits { hits: Vec::new(), empty: empty("No answer", "Check your connection, or try again in a moment.") };
     };
     // (Many releases have no picture: those stay out.)
-    let small: Vec<_> = found
-        .iter()
-        .map(|s| {
-            let (url, app) = (s.thumbnail_url.clone(), app.clone());
-            std::thread::spawn(move || art::fetch_art_from_url(url, app).ok())
-        })
-        .collect();
-    let hits = found
-        .into_iter()
-        .zip(small)
-        .filter_map(|(s, small)| Some(CoverHit { title: s.title, about: s.date.unwrap_or_default(), small: small.join().ok()??, link: s.full_url }))
-        .collect();
+    let (tx, rx) = std::sync::mpsc::channel();
+    for (i, s) in found.iter().enumerate() {
+        let (url, app, tx) = (s.thumbnail_url.clone(), app.clone(), tx.clone());
+        std::thread::spawn(move || tx.send((i, art::fetch_art_from_url(url, app).ok())));
+    }
+    drop(tx);
+    let mut small = vec![None; found.len()];
+    let start = Instant::now();
+    loop {
+        // Once there is something to choose from, slow ones aren't waited for.
+        let left = if small.iter().any(Option::is_some) { SLOW.saturating_sub(start.elapsed()) } else { Duration::from_secs(15) };
+        match rx.recv_timeout(left) {
+            Ok((i, picture)) => small[i] = picture,
+            Err(_) => break,
+        }
+    }
+    let hit = |(s, small): (art::CoverSuggestion, Option<String>)| {
+        let about = s.artist.into_iter().chain(s.date).collect::<Vec<_>>().join(" · ");
+        Some(CoverHit { title: s.title, about, small: small?, link: s.full_url })
+    };
+    let hits = found.into_iter().zip(small).filter_map(hit).collect();
     CoverHits { hits, empty: empty("No covers found", "Try other words, or a picture from this phone.") }
 }
 
 /// The large picture of a hit: of the sizes there are, the nearest above what
 /// a cover keeps.
 pub fn large(link: &str, app: &Backend) -> Result<String, String> {
-    ["-1200", "", "-500"]
+    // (The Cover Art Archive has sizes of its own; other links name theirs.)
+    let sizes: &[&str] = if link.contains("//coverartarchive.org/") { &["-1200", "", "-500"] } else { &[""] };
+    sizes
         .iter()
         .find_map(|size| art::fetch_art_from_url(format!("{link}{size}"), app.clone()).ok())
         .ok_or_else(|| "This picture didn’t come. Try another one.".into())

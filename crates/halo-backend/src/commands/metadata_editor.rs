@@ -2,7 +2,7 @@
 //! load one from a URL, search MusicBrainz / Cover Art Archive, and crop +
 //! resize + compress (`process_art`). Writing tags lives in `halo_tags` (via `tag_editor`).
 
-use super::musicbrainz::{mb_rate_limit, user_agent};
+use super::musicbrainz::{mb_rate_limit, name_key, user_agent};
 use lofty::file::TaggedFileExt;
 use lofty::picture::{MimeType, Picture, PictureType};
 use lofty::probe::Probe;
@@ -21,6 +21,7 @@ pub struct CoverSuggestion {
     pub thumbnail_url: String,
     pub full_url: String,
     pub title: String,
+    pub artist: Option<String>,
     pub date: Option<String>,
 }
 
@@ -116,57 +117,166 @@ fn cover_query(artist: &str, album: &str) -> String {
     [words("artist", artist), words("release", album)].into_iter().flatten().collect::<Vec<_>>().join(" AND ")
 }
 
+/// Covers for an album, from two places at once: Apple's music catalogue (iTunes)
+/// and MusicBrainz, which can be too busy to answer for hours (HAZARDS).
 pub fn search_cover_art(artist: String, album: String) -> Result<Vec<CoverSuggestion>, String> {
-    let ask = || {
-        mb_rate_limit();
-        ureq::get("https://musicbrainz.org/ws/2/release")
-            .query("query", &cover_query(&artist, &album))
-            .query("limit", "8")
-            .query("fmt", "json")
-            .set("User-Agent", &user_agent())
-            .timeout(Duration::from_secs(10))
-            .call()
-            .map_err(Box::new)
-    };
-    // (503: busy, or asked too soon.)
-    let mut answer = ask();
+    let (a, b) = (artist.clone(), album.clone());
+    let apple = std::thread::spawn(move || apple_covers(&a, &b));
+    let mut others = musicbrainz_covers(&artist, &album);
+    let found = apple.join().unwrap_or_else(|_| Err("iTunes: no answer".into()));
+    // (503: busy, or asked too soon. Worth waiting for only when nothing else was found.)
     for _ in 0..5 {
-        if !matches!(answer.as_ref().map_err(|e| &**e), Err(ureq::Error::Status(503, _))) {
+        let busy = matches!(others.as_ref().map_err(|e| &**e), Err(ureq::Error::Status(503, _)));
+        if !busy || found.as_ref().is_ok_and(|f| !f.is_empty()) {
             break;
         }
         std::thread::sleep(Duration::from_millis(1500));
-        answer = ask();
+        others = musicbrainz_covers(&artist, &album);
     }
-    let body: serde_json::Value = answer
-        .map_err(|e| format!("MusicBrainz error: {e}"))?
+    both(found, others.map_err(|e| format!("MusicBrainz: {e}")))
+}
+
+/// What came, Apple's first: each of those has a picture. Only when nothing
+/// did, a place that gave no answer counts.
+fn both(apple: Result<Vec<CoverSuggestion>, String>, others: Result<Vec<CoverSuggestion>, String>) -> Result<Vec<CoverSuggestion>, String> {
+    let mut all = Vec::new();
+    let mut silent = false;
+    for from in [apple, others] {
+        match from {
+            Ok(covers) => all.extend(covers),
+            Err(e) => {
+                eprintln!("cover search: {e}");
+                silent = true;
+            }
+        }
+    }
+    if all.is_empty() && silent {
+        return Err("The cover search got no answer. Check your connection, or try again in a moment.".into());
+    }
+    Ok(all)
+}
+
+fn musicbrainz_covers(artist: &str, album: &str) -> Result<Vec<CoverSuggestion>, Box<ureq::Error>> {
+    mb_rate_limit();
+    let body: serde_json::Value = ureq::get("https://musicbrainz.org/ws/2/release")
+        .query("query", &cover_query(artist, &plain_album(album)))
+        .query("limit", "8")
+        .query("fmt", "json")
+        .set("User-Agent", &user_agent())
+        .timeout(Duration::from_secs(10))
+        .call()
+        .map_err(Box::new)?
         .into_json()
-        .map_err(|e| e.to_string())?;
-
-    let releases = body["releases"]
-        .as_array()
-        .ok_or_else(|| "No releases in response".to_string())?;
-
-    let suggestions: Vec<CoverSuggestion> = releases
-        .iter()
-        .filter_map(|r| {
-            let mbid = r["id"].as_str()?;
-            let title = r["title"].as_str().unwrap_or("Unknown").to_string();
-            let date = r["date"]
-                .as_str()
-                .map(|d| d.chars().take(4).collect::<String>());
-            Some(CoverSuggestion {
-                thumbnail_url: format!(
-                    "https://coverartarchive.org/release/{mbid}/front-250"
-                ),
-                full_url: format!("https://coverartarchive.org/release/{mbid}/front"),
-                title,
-                date,
-            })
+        .map_err(|e| Box::new(e.into()))?;
+    let cover = |r: &serde_json::Value| {
+        let mbid = r["id"].as_str()?;
+        Some(CoverSuggestion {
+            thumbnail_url: format!("https://coverartarchive.org/release/{mbid}/front-250"),
+            full_url: format!("https://coverartarchive.org/release/{mbid}/front"),
+            title: r["title"].as_str().unwrap_or("Unknown").to_string(),
+            artist: r["artist-credit"][0]["name"].as_str().map(String::from),
+            date: r["date"].as_str().filter(|d| !d.is_empty()).map(|d| d.chars().take(4).collect()),
         })
-        .take(8)
-        .collect();
+    };
+    Ok(body["releases"].as_array().into_iter().flatten().filter_map(cover).take(8).collect())
+}
 
-    Ok(suggestions)
+/// The album's name without what is added to it: "Roja (Tamil) [Some Site]",
+/// "Roja - SomeSite.com".
+fn plain_album(album: &str) -> String {
+    let mut depth = 0;
+    let bare: String = album
+        .chars()
+        .filter(|c| match c {
+            '(' | '[' => { depth += 1; false }
+            ')' | ']' => { depth = (depth - 1).max(0); false }
+            _ => depth == 0,
+        })
+        .collect();
+    let site = |w: &&str| {
+        let end = w.rsplit_once('.').map(|(_, end)| end.to_lowercase());
+        end.is_some_and(|e| ["com", "in", "net", "org", "info", "co", "dev", "io", "me"].contains(&e.as_str()))
+    };
+    let name = bare.split_whitespace().filter(|w| !site(w)).collect::<Vec<_>>().join(" ");
+    let name = name.trim_matches(|c: char| c.is_whitespace() || "-–|_".contains(c));
+    if name.is_empty() { album.trim().to_string() } else { name.to_string() }
+}
+
+fn apple_covers(artist: &str, album: &str) -> Result<Vec<CoverSuggestion>, String> {
+    let (artist, album) = (artist.trim(), plain_album(album));
+    if artist.is_empty() {
+        return Ok(best(apple_search(&album, true)?, &album));
+    }
+    let mut found = apple_search(format!("{artist} {album}").trim(), false)?;
+    // The artist may be the song's singer, and the album known under its composer.
+    if !found.iter().any(|c| fit(&c.title, &album) == Fit::Same) {
+        found.extend(apple_search(&album, true)?);
+    }
+    Ok(best(found, &album))
+}
+
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Fit {
+    Same,
+    Part,
+    Other,
+}
+
+/// How a found title goes with the album's (plain) name.
+fn fit(title: &str, album: &str) -> Fit {
+    let plain = plain_album(title);
+    let plain = plain.trim_end_matches(" - EP").trim_end_matches(" - Single");
+    let name = name_key(album);
+    if name.is_empty() || name_key(plain) == name {
+        Fit::Same
+    } else if name_key(title).contains(&name) {
+        Fit::Part
+    } else {
+        Fit::Other
+    }
+}
+
+/// The best eight, each once; the artist's other albums only when nothing fits.
+fn best(mut covers: Vec<CoverSuggestion>, album: &str) -> Vec<CoverSuggestion> {
+    let mut seen = std::collections::HashSet::new();
+    covers.retain(|c| seen.insert(c.full_url.clone()));
+    covers.sort_by_cached_key(|c| fit(&c.title, album));
+    if covers.first().is_some_and(|c| fit(&c.title, album) != Fit::Other) {
+        covers.retain(|c| fit(&c.title, album) != Fit::Other);
+    }
+    covers.truncate(8);
+    covers
+}
+
+/// `albums`: looks for the words in the albums' names only.
+fn apple_search(words: &str, albums: bool) -> Result<Vec<CoverSuggestion>, String> {
+    let ask = ureq::get("https://itunes.apple.com/search")
+        .query("term", words)
+        .query("entity", "album")
+        .query("limit", "12")
+        .set("User-Agent", concat!("HaloMusicPlayer/", env!("CARGO_PKG_VERSION")))
+        .timeout(Duration::from_secs(10));
+    let ask = if albums { ask.query("attribute", "albumTerm") } else { ask };
+    let body = ask.call().map_err(|e| format!("iTunes: {e}"))?.into_string().map_err(|e| format!("iTunes: {e}"))?;
+    parse_apple(&body)
+}
+
+fn parse_apple(json: &str) -> Result<Vec<CoverSuggestion>, String> {
+    let body: serde_json::Value = serde_json::from_str(json).map_err(|e| format!("iTunes: {e}"))?;
+    let albums = body["results"].as_array().ok_or("iTunes: no results in the answer")?;
+    let cover = |r: &serde_json::Value| {
+        // The address names the size: any other one can be asked for.
+        let (at, _) = r["artworkUrl100"].as_str()?.rsplit_once("/100x100")?;
+        let text = |key: &str| r[key].as_str().map(String::from);
+        Some(CoverSuggestion {
+            thumbnail_url: format!("{at}/300x300bb.jpg"),
+            full_url: format!("{at}/1200x1200bb.jpg"),
+            title: text("collectionName")?,
+            artist: text("artistName"),
+            date: text("releaseDate").map(|d| d.chars().take(4).collect()),
+        })
+    };
+    Ok(albums.iter().filter_map(cover).collect())
 }
 
 // ── Image processing ─────────────────────────────────────────────────────────
@@ -254,13 +364,81 @@ pub fn process_art(
 
 #[cfg(test)]
 mod tests {
-    use super::{cover_query, cut_pixels};
+    use super::*;
 
     #[test]
     fn a_cover_query_keeps_words_together() {
         assert_eq!(cover_query("A. R. Rahman", "Roja (OST): AND more"), "artist:(a r rahman) AND release:(roja ost and more)");
         assert_eq!(cover_query("", "Roja"), "release:(roja)");
         assert_eq!(cover_query("?", ""), "");
+    }
+
+    #[test]
+    fn an_albums_plain_name() {
+        for (album, plain) in [
+            ("Roja (Tamil) [MassTamilan.com]", "Roja"),
+            ("Roja - MassTamilan.dev", "Roja"),
+            ("Mr.Local", "Mr.Local"),
+            ("(What's the Story) Morning Glory?", "Morning Glory?"),
+            ("[Untitled]", "[Untitled]"),
+            ("Ex) Odd", "Ex Odd"),
+            ("", ""),
+        ] {
+            assert_eq!(plain_album(album), plain);
+        }
+    }
+
+    const APPLE: &str = r#"{"resultCount":3, "results":[
+        {"artistName":"A.R. Rahman", "collectionName":"Roja (Original Motion Picture Soundtrack)", "releaseDate":"1993-01-01T08:00:00Z",
+         "artworkUrl100":"https://is1-ssl.mzstatic.com/image/thumb/a/1.jpg/100x100bb.jpg"},
+        {"artistName":"A.R. Rahman", "collectionName":"Dil Se", "artworkUrl100":"https://is1-ssl.mzstatic.com/image/thumb/b/2.jpg/100x100bb.jpg"},
+        {"artistName":"A.R. Rahman", "collectionName":"Roja, no picture"}]}"#;
+
+    #[test]
+    fn apples_answer() {
+        let all = parse_apple(APPLE).unwrap();
+        assert_eq!(all.len(), 2, "only those with a picture");
+        assert_eq!(all[0].full_url, "https://is1-ssl.mzstatic.com/image/thumb/a/1.jpg/1200x1200bb.jpg");
+        assert_eq!((all[0].artist.as_deref(), all[0].date.as_deref(), all[1].date.as_deref()), (Some("A.R. Rahman"), Some("1993"), None));
+        assert_eq!(best(all.clone(), "ROJA").len(), 1, "not the artist's other albums");
+        assert_eq!(best(all.clone(), "Bombay").len(), 2, "better than nothing");
+        assert_eq!(best([all.clone(), all].concat(), "").len(), 2, "each once");
+        assert!(parse_apple(r#"{"errorMessage":"no"}"#).is_err() && parse_apple("busy").is_err());
+    }
+
+    #[test]
+    fn the_albums_own_name_counts_most() {
+        for (title, how) in [
+            ("Roja (Original Motion Picture Soundtrack) - EP", Fit::Same),
+            ("Na Cheli Rojave (From \"Roja (Telugu)\") - Single", Fit::Part),
+            ("Dil Se", Fit::Other),
+        ] {
+            assert_eq!(fit(title, "roja"), how, "{title}");
+        }
+    }
+
+    #[test]
+    fn one_silent_place_is_no_failure() {
+        let some = || Ok(parse_apple(APPLE).unwrap());
+        let busy = || Err("busy".to_string());
+        assert_eq!(both(some(), busy()).unwrap().len(), 2);
+        assert_eq!(both(busy(), some()).unwrap().len(), 2);
+        assert!(both(Ok(Vec::new()), busy()).is_err(), "the other may know it");
+        assert!(both(Ok(Vec::new()), Ok(Vec::new())).unwrap().is_empty());
+    }
+
+    /// Asks the real ones: `cargo test -p halo-backend covers_online -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn covers_online() {
+        for (artist, album) in [("A.R. Rahman", "Roja"), ("S. P. Balasubrahmanyam", "Roja (Tamil) [MassTamilan]"), ("", "Thalapathi"), ("The Beatles", ""), ("Nobody", "qqzzxx")] {
+            let start = std::time::Instant::now();
+            let got = search_cover_art(artist.into(), album.into());
+            println!("{artist} / {album}: {:?}", start.elapsed());
+            for c in got.iter().flatten() {
+                println!("  {} | {:?} | {:?} | {}", c.title, c.artist, c.date, &c.full_url[..40]);
+            }
+        }
     }
 
     #[test]
