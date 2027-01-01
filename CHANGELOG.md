@@ -10,10 +10,13 @@ A section describes the version as it ships, compared with the previous regular 
 
 ### New
 - **Halo Music for Android** (Android 12 and newer): your music with playlists, smart playlists, synced lyrics, equalizer, sleep timer, Last.fm, the tag editor, home-screen widgets and a layout for tablets. It comes in two looks, Material 3 and Halo's own, and picks the one that fits your phone. Audiobooks get an app icon of their own, Halo Books. It works with large text and screen readers, and updates itself. Download the `arm64` APK below.
+- **Bass and Treble**, two sliders above the equalizer, also while it is off. *Hold to hear the original* compares your sound with the recording.
+- **Voice clarity** for audiobooks: less rumble, clearer words. It starts at *Normal*; *Off* and *Strong* are beside it.
+- A *Vocal Boost* preset in the equalizer.
 - *Song info* shows the bit depth (16 bit, 24 bit) of lossless files.
 
 ### Changed
-- **Music and audiobooks each have their own equalizer**, with stereo width, dynamic equalizer and output profiles. On the desktop, switch between them at the top of Settings → Equalizer. Audiobooks start with the sound you had.
+- **Music and audiobooks each have their own equalizer**, with stereo width, dynamic equalizer and output profiles. On the desktop, switch between them at the top of Settings → Equalizer. Audiobooks start with the sound you had, plus Voice clarity. What you drag is heard at once, and an output with a profile remembers each change by itself.
 - *Sleep timer:* while an audiobook plays, "End of song" is now "End of this chapter" and stops there, not at the end of a file that can last hours.
 - The desktop app is called **Halo Music Player** everywhere: in the title bar, taskbar, tray and, on Windows, the Start menu, media panel and Task Manager. The command is still `halo`.
 

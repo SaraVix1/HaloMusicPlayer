@@ -8,7 +8,9 @@ import androidx.compose.foundation.gestures.awaitVerticalTouchSlopOrCancellation
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.verticalDrag
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -17,10 +19,14 @@ import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -43,15 +49,21 @@ import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
@@ -71,14 +83,33 @@ fun SoundPage(books: Boolean, onBack: () -> Unit, room: PaddingValues) {
     var naming by rememberSaveable { mutableStateOf(false) }
     var deleting by rememberSaveable { mutableStateOf(false) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(room), Arrangement.spacedBy(12.dp)) {
+        BackBar(say.sound, onBack)
+        v.tone?.let { tone ->
+            Together(
+                { DialRow(say.bass, tone.bass, ::decibels) { app.send(Action.SetBass(it)) } },
+                { DialRow(say.treble, tone.treble, ::decibels) { app.send(Action.SetTreble(it)) } },
+            )
+        }
+        v.clarity?.let { clarity ->
+            Together({
+                Column(Modifier.padding(bottom = 8.dp)) {
+                    SettingRow(Ic.Wand, say.clarity, say.clarityAbout)
+                    Chips(clarity.names, clarity.chosen.toInt()) { app.send(Action.SetClarity(it.toUInt())) }
+                }
+            })
+        }
+        HoldPill(say.compare, say.comparing, v.changed, Modifier.padding(horizontal = 16.dp)) { app.send(Action.Compare(it)) }
         Column {
-            BackBar(say.sound, onBack) { SwitchBtn(say.equalizer, v.on) { app.send(Action.TurnEqualizer(books, it)) } }
-            Chips(v.presets.map { it.name }, v.chosen?.toInt() ?: -1) { app.send(Action.PickPreset(books, v.presets[it].preset)) }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.weight(1f)) { Heading(say.equalizer) }
+                SwitchBtn(say.equalizer, v.on) { app.send(Action.TurnEqualizer(books, it)) }
+            }
+            if (v.on) Chips(v.presets.map { it.name }, v.chosen?.toInt() ?: -1) { app.send(Action.PickPreset(books, v.presets[it].preset)) }
         }
-        Row(Modifier.padding(horizontal = 16.dp).fillMaxWidth().clip(cardShape).background(paint.card).padding(6.dp, 14.dp)) {
-            v.bands.forEachIndexed { i, band -> BandSlider(band, v.maxDb, v.on, Modifier.weight(1f)) { app.send(Action.SetBand(books, i.toUInt(), it)) } }
+        if (v.on) Row(Modifier.padding(horizontal = 16.dp).fillMaxWidth().clip(cardShape).background(paint.card).padding(6.dp, 14.dp)) {
+            v.bands.forEachIndexed { i, band -> BandSlider(band, v.maxDb, Modifier.weight(1f)) { app.send(Action.SetBand(books, i.toUInt(), it)) } }
         }
-        Row(Modifier.padding(horizontal = 16.dp).height(IntrinsicSize.Min), Arrangement.spacedBy(8.dp)) {
+        if (v.on) Row(Modifier.padding(horizontal = 16.dp).height(IntrinsicSize.Min), Arrangement.spacedBy(8.dp)) {
             if (v.own == null) Pill(say.savePreset, Ic.Plus, Modifier.weight(1.4f).fillMaxHeight()) { naming = true }
             else Pill(say.deletePreset, Ic.Delete, Modifier.weight(1.4f).fillMaxHeight()) { deleting = true }
             Pill(say.reset, Ic.Refresh, Modifier.weight(1f).fillMaxHeight(), on = !v.flat) { app.send(Action.ResetBands(books)) }
@@ -86,14 +117,42 @@ fun SoundPage(books: Boolean, onBack: () -> Unit, room: PaddingValues) {
         val width = @Composable { DialRow(say.stereoWidth, v.width, ::widthText) { app.send(Action.SetWidth(books, it)) } }
         val fade = v.crossfade
         if (fade == null) Together(width) else Together(width, { DialRow(say.crossfade, fade, ::crossfadeText) { app.send(Action.SetCrossfade(it)) } })
-        Together(
-            { SwitchRow(Ic.Sound, say.dynamic, say.dynamicAbout, v.dynamic) { app.send(Action.TurnDynamic(books, it)) } },
-            { SwitchRow(Ic.Phone, say.outputProfile, v.output, v.profile) { app.send(Action.TurnProfile(books, it)) } },
-        )
+        val profile = @Composable { SwitchRow(Ic.Phone, say.outputProfile, v.output, v.profile) { app.send(Action.TurnProfile(books, it)) } }
+        // (It only eases the equalizer.)
+        if (!v.on) Together(profile) else Together({ SwitchRow(Ic.Sound, say.dynamic, say.dynamicAbout, v.dynamic) { app.send(Action.TurnDynamic(books, it)) } }, profile)
         Gap(4.dp)
     }
     if (naming) NameDialog(say.savePreset, say.save, "", { naming = false }, say.presetName) { app.send(Action.SavePreset(books, it)) }
     if (deleting) v.own?.let { own -> AskDialog(own.question, null, say.delete, say.cancel, { deleting = false }) { app.send(Action.DeletePreset(own.id)) } } ?: run { deleting = false }
+}
+
+/** Works for as long as it is held; for a screen reader it is a switch. */
+@Composable
+private fun HoldPill(text: String, held: String, on: Boolean, modifier: Modifier, onHold: (Boolean) -> Unit) {
+    var down by remember { mutableStateOf(false) }
+    val hold by rememberUpdatedState { now: Boolean -> if (now != down) { down = now; onHold(now) } }
+    DisposableEffect(Unit) { onDispose { hold(false) } }
+    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { hold(false) }
+    LaunchedEffect(on) { if (!on) hold(false) }
+    Row(
+        modifier.alpha(if (on) 1f else 0.5f).fillMaxWidth().heightIn(min = 48.dp).clip(if (look.material) CircleShape else RoundedCornerShape(12.dp))
+            .background(if (down) paint.main else paint.second)
+            .semantics(mergeDescendants = true) {
+                role = Role.Switch
+                stateDescription = if (down) say.on else say.off
+                if (on) onClick { hold(!down); true } else disabled()
+            }
+            .pointerInput(on) {
+                if (on) awaitEachGesture {
+                    awaitFirstDown()
+                    hold(true)
+                    waitForUpOrCancellation()
+                    hold(false)
+                }
+            }
+            .padding(horizontal = 20.dp, vertical = 4.dp),
+        Arrangement.Center, Alignment.CenterVertically,
+    ) { Words(if (down) held else text, 15.sp, FontWeight.SemiBold, if (down) paint.onMain else paint.onSecond, lines = 2, align = TextAlign.Center) }
 }
 
 /** What a slider shows: Rust's value, or the finger's until Rust has it too. */
@@ -122,7 +181,7 @@ private fun held(at: Float, step: Float, range: ClosedFloatingPointRange<Float>)
 }
 
 @Composable
-private fun BandSlider(band: Band, max: Float, on: Boolean, modifier: Modifier, onSet: (Float) -> Unit) {
+private fun BandSlider(band: Band, max: Float, modifier: Modifier, onSet: (Float) -> Unit) {
     val held = held(band.db, 1f, -max..max)
     val at = held.value ?: band.db
     val set by rememberUpdatedState(onSet)
@@ -132,7 +191,7 @@ private fun BandSlider(band: Band, max: Float, on: Boolean, modifier: Modifier, 
     // Ten side by side: there is no room for larger text.
     val size = (12f / LocalDensity.current.fontScale.coerceAtLeast(1f) * LocalDensity.current.fontScale.coerceIn(1f, 1.15f)).sp
     val words = decibels(at)
-    Column(modifier.alpha(if (on) 1f else 0.5f), Arrangement.spacedBy(8.dp), Alignment.CenterHorizontally) {
+    Column(modifier, Arrangement.spacedBy(8.dp), Alignment.CenterHorizontally) {
         Words(words, size)
         Canvas(
             Modifier.fillMaxWidth().height(190.dp)
@@ -140,25 +199,22 @@ private fun BandSlider(band: Band, max: Float, on: Boolean, modifier: Modifier, 
                     contentDescription = band.name
                     stateDescription = words
                     progressBarRangeInfo = ProgressBarRangeInfo(at, -max..max, (max * 2).toInt() - 1)
-                    if (on) setProgress { set(held.to(it)); true } else disabled()
+                    setProgress { set(held.to(it)); true }
                 }
-                .then(
-                    if (!on) Modifier else Modifier
-                        .pointerInput(max) { detectTapGestures { set(held.to(max - it.y / this.size.height * max * 2)) } }
-                        .pointerInput(max) {
-                            // Only from the knob: elsewhere the finger scrolls the page.
-                            awaitEachGesture {
-                                val down = awaitFirstDown(requireUnconsumed = false)
-                                val pad = 10.dp.toPx()
-                                val knobAt = pad + (this.size.height - 2 * pad) * (1 - (now + max) / (2 * max))
-                                if (abs(down.position.y - knobAt) > 24.dp.toPx()) return@awaitEachGesture
-                                fun move(by: Float) { held.by(-by / (this.size.height - 2 * pad) * max * 2)?.let(set) }
-                                val first = awaitVerticalTouchSlopOrCancellation(down.id) { change, over -> change.consume(); held.start(now); move(over) }
-                                if (first != null) verticalDrag(first.id) { move(it.positionChange().y); it.consume() }
-                                held.finger = false
-                            }
-                        },
-                ),
+                .pointerInput(max) { detectTapGestures { set(held.to(max - it.y / this.size.height * max * 2)) } }
+                .pointerInput(max) {
+                    // Only from the knob: elsewhere the finger scrolls the page.
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        val pad = 10.dp.toPx()
+                        val knobAt = pad + (this.size.height - 2 * pad) * (1 - (now + max) / (2 * max))
+                        if (abs(down.position.y - knobAt) > 24.dp.toPx()) return@awaitEachGesture
+                        fun move(by: Float) { held.by(-by / (this.size.height - 2 * pad) * max * 2)?.let(set) }
+                        val first = awaitVerticalTouchSlopOrCancellation(down.id) { change, over -> change.consume(); held.start(now); move(over) }
+                        if (first != null) verticalDrag(first.id) { move(it.positionChange().y); it.consume() }
+                        held.finger = false
+                    }
+                },
         ) {
             val x = this.size.width / 2
             val pad = 10.dp.toPx()
@@ -214,7 +270,10 @@ fun DialRow(name: String, dial: Dial, text: (Float) -> String, titled: Boolean =
                 },
         ) {
             val y = size.height / 2
-            val part = (at - dial.min) / (dial.max - dial.min)
+            fun part(of: Float) = (of - dial.min) / (dial.max - dial.min)
+            val part = part(at)
+            // Both ways: the colour begins in the middle.
+            val zero = if (dial.min < 0f) part(0f) else 0f
             if (material) {
                 val pad = 2.dp.toPx()
                 val x = pad + (size.width - 2 * pad) * part
@@ -223,10 +282,13 @@ fun DialRow(name: String, dial: Dial, text: (Float) -> String, titled: Boolean =
                 fun bar(color: Color, from: Float, to: Float) {
                     if (to - from > 1f) drawRoundRect(color, Offset(from, y - h / 2), Size(to - from, h), CornerRadius(minOf(h, to - from) / 2))
                 }
-                bar(main, 0f, x - gap)
-                bar(track, x + gap, size.width)
+                val from = size.width * zero
+                bar(track, 0f, minOf(from, x - gap))
+                bar(main, from, x - gap)
+                bar(main, x + gap, from)
+                bar(track, maxOf(from, x + gap), size.width)
                 drawLine(main, Offset(x, y - 18.dp.toPx()), Offset(x, y + 18.dp.toPx()), 4.dp.toPx(), StrokeCap.Round)
-            } else line(part, main, track, knob)
+            } else line(part, main, track, knob, zero)
         }
     }
 }

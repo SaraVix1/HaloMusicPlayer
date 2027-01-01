@@ -475,12 +475,13 @@ fun SeekBar(at: Float, wave: ByteArray?, moving: Boolean, words: String, name: S
     }
 }
 
-fun DrawScope.line(at: Float, main: Color, track: Color, knob: Color) {
+/** [from]: where the coloured part begins. */
+fun DrawScope.line(at: Float, main: Color, track: Color, knob: Color, from: Float = 0f) {
     val (w, r) = 4.dp.toPx() to 9.dp.toPx()
     val y = size.height / 2
     val x = r + (size.width - 2 * r) * at
     drawLine(track, Offset(w / 2, y), Offset(size.width - w / 2, y), w, StrokeCap.Round)
-    drawLine(main, Offset(w / 2, y), Offset(x, y), w, StrokeCap.Round)
+    drawLine(main, Offset(if (from > 0f) r + (size.width - 2 * r) * from else w / 2, y), Offset(x, y), w, StrokeCap.Round)
     drawCircle(knob, r, Offset(x, y))
 }
 
