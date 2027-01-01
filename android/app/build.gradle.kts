@@ -15,6 +15,13 @@ val cargoVersion = Regex("""\[workspace\.package\][^\[]*?\nversion = "(\d+)\.(\d
 // One kind of processor only, for its own APK or the emulator: -Pabis=x86_64.
 val wanted = providers.gradleProperty("abis").getOrElse("arm64-v8a,armeabi-v7a,x86_64").split(",")
 
+// For Google Play (-Pstore=play), which updates its apps itself and doesn't let them do it.
+val play = providers.gradleProperty("store").orNull == "play"
+
+// The key releases are signed with (scripts/android-key.sh); without it the release APK isn't signed.
+val keyFile = providers.environmentVariable("HALO_ANDROID_KEY_FILE").orNull
+val keySecret = providers.environmentVariable("HALO_ANDROID_KEY_PASSWORD").orNull
+
 android {
     namespace = "com.saravix.halo"
     compileSdk {
@@ -33,8 +40,17 @@ android {
     }
     // Packed in the APK: a third less to download from GitHub.
     packaging { jniLibs { useLegacyPackaging = true } }
+    if (keyFile != null) signingConfigs.create("halo") {
+        storeFile = file(keyFile)
+        storePassword = keySecret
+        keyAlias = "halo"
+        keyPassword = keySecret
+    }
     buildTypes {
+        if (!play) configureEach { sourceSets[name].manifest.srcFile("src/updates/AndroidManifest.xml") }
+        configureEach { buildConfigField("boolean", "UPDATES", "${!play}") }
         release {
+            signingConfig = signingConfigs.findByName("halo")
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")

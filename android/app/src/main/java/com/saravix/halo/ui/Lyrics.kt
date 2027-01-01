@@ -73,7 +73,7 @@ fun LyricsPage(chosen: Long?, onSettings: () -> Unit, start: Int = 0, onClose: (
     var part by rememberSaveable(song) { mutableIntStateOf(start) }
     fun back() { if (part != start) part = start else onClose() }
     BackHandler { back() }
-    Column(Modifier.fillMaxSize().background(paint.back).pointerInput(Unit) {}.systemBarsPadding().imePadding()) {
+    Column(Modifier.fillMaxSize().background(paint.back).pointerInput(Unit) {}.page(say.lyrics).systemBarsPadding().imePadding()) {
         when (part) {
             1 -> SearchLyrics(song, ::back)
             2 -> EditLyrics(song, ::back)
@@ -221,7 +221,7 @@ private fun ColumnScope.EditLyrics(song: Long, onClose: () -> Unit) {
         textStyle = TextStyle(paint.onBack, 17.sp, fontFamily = face, lineHeight = 1.5.em), cursorBrush = SolidColor(paint.main),
         decorationBox = { field -> Box { if (text.isEmpty()) Words(say.editLyricsHint, 16.sp, color = paint.quiet, lines = 8); field() } },
     )
-    if (leaving) AskDialog(say.discardQuestion, null, say.discard, say.keepEditing, { leaving = false }, onClose)
+    if (leaving) AskDialog(say.discardQuestion, null, say.discard, say.keepEditing, { leaving = false }, onYes = onClose)
 }
 
 // ── Settings, Lyrics ─────────────────────────────────────────────────────────

@@ -89,9 +89,9 @@ private fun Modes(mode: Mode, onPick: (Mode) -> Unit) {
             val back = if (material) if (on) paint.main else paint.card else if (on) paint.high else Color.Transparent
             val color = if (material) if (on) paint.onMain else paint.onBack else if (on) paint.onBack else paint.quiet
             Box(
-                Modifier.weight(1f).height(48.dp).clip(shape).background(back).clickable(role = Role.RadioButton) { onPick(m) }.semantics { selected = on },
+                Modifier.weight(1f).heightIn(min = 48.dp).clip(shape).background(back).clickable(role = Role.RadioButton) { onPick(m) }.semantics { selected = on },
                 Alignment.Center,
-            ) { Words(name, 15.sp, FontWeight.SemiBold, color) }
+            ) { Words(name, capped(15.sp, 1.4f), FontWeight.SemiBold, color, tight = true) }
         }
     }
 }

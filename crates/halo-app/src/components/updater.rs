@@ -299,39 +299,14 @@ pub fn view(app: &Halo) -> Option<Element<'_, Message>> {
 /// Release notes: headings and list items of the Markdown, as plain text.
 fn notes<'a>(md: &str) -> iced::widget::Column<'a, Message> {
     let mut col = column![].spacing(6).width(Length::Fill);
-    for l in md.lines().map(str::trim).filter(|l| !l.is_empty()) {
-        col = col.push(if l.starts_with('#') {
-            Element::from(text(plain(l.trim_start_matches('#'))).size(theme::BODY).font(theme::MEDIUM))
-        } else if let Some(item) = l.strip_prefix("- ").or_else(|| l.strip_prefix("* ")) {
-            row![muted("•", theme::SMALL), muted(plain(item), theme::SMALL).width(Length::Fill)].spacing(8).into()
-        } else {
-            muted(plain(l), theme::SMALL).into()
+    for l in up::note_lines(md) {
+        col = col.push(match l {
+            up::NoteLine::Heading(l) => Element::from(text(l).size(theme::BODY).font(theme::MEDIUM)),
+            up::NoteLine::Item(l) => row![muted("•", theme::SMALL), muted(l, theme::SMALL).width(Length::Fill)].spacing(8).into(),
+            up::NoteLine::Text(l) => muted(l, theme::SMALL).into(),
         });
     }
     col
-}
-
-/// Without Markdown's bold, italic and code marks; links keep their text.
-fn plain(s: &str) -> String {
-    let s = s.replace("**", "").replace('`', "");
-    let mut out = String::new();
-    let mut rest = s.as_str();
-    while let Some((before, after)) = rest.split_once('[') {
-        out.push_str(before);
-        match after.split_once("](").and_then(|(label, r)| r.split_once(')').map(|(_, r)| (label, r))) {
-            Some((label, r)) if !label.contains(['[', ']']) => {
-                out.push_str(label);
-                rest = r;
-            }
-            _ => {
-                out.push('[');
-                rest = after;
-            }
-        }
-    }
-    out.push_str(rest);
-    // `*word*`
-    out.replace('*', "").trim().to_string()
 }
 
 // ── Settings → General ────────────────────────────────────────────────────────
@@ -361,15 +336,4 @@ pub fn settings(app: &Halo) -> Element<'_, Message> {
     ]
     .padding(Padding::ZERO.top(24.0))
     .into()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::plain;
-
-    #[test]
-    fn notes_lose_their_markdown() {
-        assert_eq!(plain("**Edit tags…** is `small` ([PR 9](https://x/9)), [new] and *fast*"), "Edit tags… is small (PR 9), [new] and fast");
-        assert_eq!(plain(" New"), "New");
-    }
 }

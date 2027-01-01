@@ -87,6 +87,8 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.isTraversalGroup
+import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
@@ -158,13 +160,17 @@ fun <T> asked(vararg keys: Any?, ask: (Halo) -> T): T? {
     return answer
 }
 
+/** So large that a title rarely fits on one line. */
+val largeText: Boolean @Composable get() = LocalDensity.current.fontScale > 1.3f
+
+/** [tight]: never more than [lines]; otherwise large text may take a second one. */
 @Composable
 fun Words(
     text: String, size: TextUnit = 16.sp, weight: FontWeight = FontWeight.Normal, color: Color = paint.onBack,
-    modifier: Modifier = Modifier, lines: Int = 1, align: TextAlign? = null,
+    modifier: Modifier = Modifier, lines: Int = 1, align: TextAlign? = null, tight: Boolean = false,
 ) = Text(
     text, modifier, color, fontSize = size, fontWeight = weight, fontFamily = face, letterSpacing = 0.sp, lineHeight = 1.3.em,
-    textAlign = align, maxLines = lines, overflow = TextOverflow.Ellipsis,
+    textAlign = align, maxLines = if (lines == 1 && !tight && largeText) 2 else lines, overflow = TextOverflow.Ellipsis,
 )
 
 // ── Covers ───────────────────────────────────────────────────────────────────
@@ -233,11 +239,11 @@ fun Pill(
         // The fade goes first: after the background, switching it left the background undrawn.
         modifier.alpha(if (on) 1f else 0.5f).heightIn(min = height).clip(if (look.material) CircleShape else RoundedCornerShape(12.dp))
             .background(if (strong) paint.main else paint.second)
-            .clickable(on, role = Role.Button, onClick = onClick).padding(horizontal = 20.dp),
+            .clickable(on, role = Role.Button, onClick = onClick).padding(horizontal = if (largeText) 12.dp else 20.dp, vertical = 4.dp),
         Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), Alignment.CenterVertically,
     ) {
         if (ic != null) Pic(ic, 20.dp, color, ic == Ic.Play)
-        Words(text, 15.sp, FontWeight.SemiBold, color, lines = 2)
+        Words(text, capped(15.sp, 1.6f), FontWeight.SemiBold, color, lines = 2)
     }
 }
 
@@ -251,6 +257,9 @@ fun PlayButton(playing: Boolean, size: Dp, back: Color, color: Color, modifier: 
     )
 }
 
+/** A page over another: screen readers say its [name], and don't read what is behind it. */
+fun Modifier.page(name: String) = semantics { paneTitle = name; isTraversalGroup = true }
+
 // ── Page parts ───────────────────────────────────────────────────────────────
 
 /** The large title of the main pages. */
@@ -262,8 +271,8 @@ fun BigTitle(text: String, size: TextUnit = if (look.material) 34.sp else 28.sp,
             Words(text, size, FontWeight.SemiBold, modifier = Modifier.padding(12.dp, 4.dp, 12.dp, 14.dp).semantics { heading() })
         }
     } else {
-        Row(Modifier.heightIn(min = 72.dp).padding(start = 20.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Words(text, size, FontWeight.SemiBold, lines = 2, modifier = Modifier.weight(1f).semantics { heading() })
+        Row(Modifier.heightIn(min = 72.dp).padding(20.dp, 6.dp, 8.dp, 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Words(text, capped(size, 1.5f), FontWeight.SemiBold, lines = 2, modifier = Modifier.weight(1f).semantics { heading() })
             actions()
         }
     }
@@ -273,7 +282,7 @@ fun BigTitle(text: String, size: TextUnit = if (look.material) 34.sp else 28.sp,
 fun BackBar(title: String, onBack: (() -> Unit)?, actions: @Composable RowScope.() -> Unit = {}) {
     Row(Modifier.heightIn(min = 64.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         if (onBack != null) IconBtn(Ic.Back, say.back, onClick = onBack) else Gap(12.dp)
-        Words(title, if (look.material) 22.sp else 20.sp, if (look.material) FontWeight.Medium else FontWeight.SemiBold, modifier = Modifier.weight(1f).padding(start = 4.dp).semantics { heading() })
+        Words(title, capped(if (look.material) 22.sp else 20.sp, 1.5f), if (look.material) FontWeight.Medium else FontWeight.SemiBold, modifier = Modifier.weight(1f).padding(start = 4.dp).semantics { heading() })
         actions()
     }
 }
@@ -294,8 +303,8 @@ fun Chips(names: List<String>, chosen: Int, modifier: Modifier = Modifier, onPic
                 else -> if (on) paint.back else paint.quiet
             }
             Row(
-                (if (on) Modifier.onPlaced { at = it.positionInParent().x.toInt() } else Modifier).height(44.dp)
-                    .clip(RoundedCornerShape(if (material && on) 22.dp else 12.dp))
+                (if (on) Modifier.onPlaced { at = it.positionInParent().x.toInt() } else Modifier).heightIn(min = 48.dp)
+                    .clip(RoundedCornerShape(if (material && on) 24.dp else 12.dp))
                     .background(if (material) if (on) paint.second else paint.card else if (on) paint.onBack else Color.Transparent)
                     .clickable(role = Role.Tab) { onPick(i) }
                     .semantics { selected = on }
@@ -303,7 +312,7 @@ fun Chips(names: List<String>, chosen: Int, modifier: Modifier = Modifier, onPic
                 Arrangement.spacedBy(6.dp), Alignment.CenterVertically,
             ) {
                 if (material && on) Pic(Ic.Check, 18.dp, color)
-                Words(name, 15.sp, if (on) FontWeight.SemiBold else FontWeight.Medium, color)
+                Words(name, 15.sp, if (on) FontWeight.SemiBold else FontWeight.Medium, color, tight = true)
             }
         }
     }
@@ -312,7 +321,7 @@ fun Chips(names: List<String>, chosen: Int, modifier: Modifier = Modifier, onPic
 @Composable
 fun SongRow(
     title: String, about: String, cover: String?, modifier: Modifier = Modifier, active: Boolean = false,
-    number: String? = null, round: Boolean = false, onHold: (() -> Unit)? = null, onClick: () -> Unit, end: @Composable RowScope.() -> Unit = {},
+    number: String? = null, round: Boolean = false, tight: Boolean = false, onHold: (() -> Unit)? = null, onClick: () -> Unit, end: @Composable RowScope.() -> Unit = {},
 ) {
     val material = look.material
     Row(
@@ -327,8 +336,8 @@ fun SongRow(
         if (number != null) Box(Modifier.width(24.dp), Alignment.Center) { Words(number, 15.sp, color = paint.quiet) }
         else Cover(cover, 48.dp, if (round) CircleShape else coverShape, empty = if (round) Ic.Artist else Ic.Note)
         Column(Modifier.weight(1f)) {
-            Words(title, 16.sp, FontWeight.Medium, if (active && !material) paint.main else paint.onBack)
-            if (about.isNotEmpty()) Words(about, if (material) 14.sp else 13.sp, color = paint.quiet)
+            Words(title, 16.sp, FontWeight.Medium, if (active && !material) paint.main else paint.onBack, tight = tight)
+            if (about.isNotEmpty()) Words(about, if (material) 14.sp else 13.sp, color = paint.quiet, tight = tight)
         }
         Row(verticalAlignment = Alignment.CenterVertically, content = end)
     }
@@ -337,13 +346,13 @@ fun SongRow(
 /** A song in a list, with its length and menu. */
 @Composable
 fun ListSong(s: Song, active: Boolean, onMenu: () -> Unit, modifier: Modifier = Modifier, grip: (@Composable () -> Unit)? = null, onClick: () -> Unit) {
-    SongRow(s.title, if (s.number != null) "" else s.about, s.cover, modifier.alpha(if (s.missing) 0.5f else 1f), active = active, number = s.number, onHold = onMenu, onClick = onClick) {
+    SongRow(s.title, if (s.number != null) "" else s.about, s.cover, modifier.alpha(if (s.missing) 0.5f else 1f), active = active, number = s.number, tight = grip != null, onHold = onMenu, onClick = onClick) {
         if (s.number != null && s.stars > 0u) {
             Row(Modifier.padding(end = 10.dp).semantics { contentDescription = s.starsText }) {
                 repeat(s.stars.toInt()) { Pic(Ic.Star, 13.dp, paint.main, true) }
             }
         }
-        if (grip == null) Words(s.length, 13.sp, color = paint.quiet)
+        if (grip == null) Words(s.length, 13.sp, color = paint.quiet, tight = true)
         IconBtn(Ic.More, s.more, pic = 20.dp, color = paint.quiet, onClick = onMenu)
         grip?.invoke()
     }
@@ -365,8 +374,9 @@ fun Together(vararg rows: @Composable () -> Unit) {
     }
 }
 
+/** [wide]: what stands at its [end] goes below large text, which needs the room. */
 @Composable
-fun SettingRow(ic: Ic, title: String, about: String?, onClick: (() -> Unit)? = null, end: @Composable () -> Unit = {}) {
+fun SettingRow(ic: Ic, title: String, about: String?, onClick: (() -> Unit)? = null, wide: Boolean = false, end: @Composable () -> Unit = {}) {
     Row(
         (if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
             .fillMaxWidth().heightIn(min = 68.dp).padding(horizontal = 16.dp, vertical = 8.dp),
@@ -374,10 +384,11 @@ fun SettingRow(ic: Ic, title: String, about: String?, onClick: (() -> Unit)? = n
     ) {
         Pic(ic, 22.dp, paint.quiet)
         Column(Modifier.weight(1f)) {
-            Words(title, 16.sp, FontWeight.Medium, lines = 2)
-            if (about != null) Words(about, if (look.material) 14.sp else 13.sp, color = paint.quiet, lines = 6)
+            Words(title, 16.sp, FontWeight.Medium, lines = if (largeText) 4 else 2)
+            if (about != null) Words(about, if (look.material) 14.sp else 13.sp, color = paint.quiet, lines = if (largeText) 14 else 6)
+            if (wide && largeText) { Gap(6.dp); end() }
         }
-        end()
+        if (!wide || !largeText) end()
     }
 }
 
@@ -417,11 +428,13 @@ private fun Toggle(on: Boolean) {
 
 @Composable
 fun Stars(stars: Int, onPick: (Int) -> Unit) {
+    // (All five fit beside the heart and the clock, on the narrowest phone too.)
+    val width = if (LocalConfiguration.current.screenWidthDp < 340) 44.dp else 48.dp
     Row {
         pick.stars.forEachIndexed { i, name ->
             IconBtn(
-                Ic.Star, name, Modifier.width(40.dp), pic = 22.dp,
-                color = if (i < stars) paint.main else if (look.material) paint.track else paint.quiet, filled = i < stars,
+                if (i < stars) Ic.Star else Ic.NoStar, name, Modifier.width(width), pic = 22.dp,
+                color = if (i < stars) paint.main else paint.quiet, filled = i < stars,
                 state = if (i + 1 == stars) say.chosen else null,
             ) { onPick(i + 1) }
         }
@@ -620,9 +633,9 @@ fun TextBtn(text: String, on: Boolean = true, color: Color = paint.main, onClick
 }
 
 @Composable
-fun AskDialog(question: String, about: String?, yes: String, no: String, onClose: () -> Unit, onYes: () -> Unit) {
+fun AskDialog(question: String, about: String?, yes: String, no: String, onClose: () -> Unit, calm: Boolean = false, onYes: () -> Unit) {
     AlertDialog(
-        onClose, { TextBtn(yes, color = paint.error) { onClose(); onYes() } }, dismissButton = { TextBtn(no, onClick = onClose) },
+        onClose, { TextBtn(yes, color = if (calm) paint.main else paint.error) { onClose(); onYes() } }, dismissButton = { TextBtn(no, onClick = onClose) },
         title = { Words(question, 20.sp, FontWeight.SemiBold, lines = 4) }, text = about?.let { { Words(it, 15.sp, color = paint.quiet, lines = 6) } }, containerColor = paint.card,
     )
 }
@@ -709,14 +722,15 @@ class Moving<T>(val list: LazyListState, private val row: Float, private val key
 @Composable
 fun <T> moving(rows: List<T>?, key: (T) -> Any): Moving<T> {
     val list = rememberLazyListState()
-    val row = with(LocalDensity.current) { ROW.toPx() }
+    val row = with(LocalDensity.current) { rowHeight.toPx() }
     val moving = remember { Moving(list, row, key) }
     remember(rows) { if (rows != null && moving.held < 0) moving.rows = rows; rows }
     LaunchedEffect(moving.held >= 0) { moving.scroll() }
     return moving
 }
 
-val ROW = 64.dp
+/** Two lines, however large the text. */
+val rowHeight: Dp @Composable get() = 64.dp * (LocalDensity.current.fontScale * 0.7f).coerceAtLeast(1f)
 
 @Composable
 fun <T> LazyItemScope.movable(moving: Moving<T>, at: Int, onMove: (Int, Int) -> Unit): Modifier {
@@ -724,7 +738,7 @@ fun <T> LazyItemScope.movable(moving: Moving<T>, at: Int, onMove: (Int, Int) -> 
     val (up, down) = say.moveUp to say.moveDown
     fun step(by: Int) = moving.move(place, by).also { if (it) onMove(place, place + by) }
     return (if (at == moving.held) Modifier.zIndex(1f).graphicsLayer { translationY = moving.far } else Modifier.animateItem(null, fadeOutSpec = null))
-        .height(ROW).semantics { customActions = listOf(CustomAccessibilityAction(up) { step(-1) }, CustomAccessibilityAction(down) { step(1) }) }
+        .height(rowHeight).semantics { customActions = listOf(CustomAccessibilityAction(up) { step(-1) }, CustomAccessibilityAction(down) { step(1) }) }
 }
 
 @Composable

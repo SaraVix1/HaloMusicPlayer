@@ -140,7 +140,7 @@ fun TagsPage(target: TagTarget, onBack: () -> Unit, room: PaddingValues) {
         if (searching && form != null) CoverSearch(form, { searching = false }) { searching = false; picture = it }
         picture?.let { Crop(it, say.cropCover, { picture = null }) { made -> cover = made; picture = null } }
     }
-    if (leaving) AskDialog(say.discardQuestion, null, say.discard, say.keepEditing, { leaving = false }, onBack)
+    if (leaving) AskDialog(say.discardQuestion, null, say.discard, say.keepEditing, { leaving = false }, onYes = onBack)
 }
 
 @Composable
@@ -281,7 +281,7 @@ private fun CoverSearch(form: TagForm, onBack: () -> Unit, onPicture: (String) -
         value = withContext(Dispatchers.IO) { app.halo.value?.findCovers(words.first, words.second) }
     }
     BackHandler { onBack() }
-    Column(Modifier.fillMaxSize().background(paint.back).clickable(false) {}.statusBarsPadding()) {
+    Column(Modifier.fillMaxSize().background(paint.back).pointerInput(Unit) {}.page(say.findCover).statusBarsPadding()) {
         BackBar(say.findCover, onBack)
         Row(Modifier.padding(16.dp, 4.dp, 16.dp, 12.dp), Arrangement.spacedBy(8.dp), Alignment.Bottom) {
             fun go() { keys.clearFocus(); words = artist to album }
@@ -365,7 +365,7 @@ fun Crop(path: String, title: String, onBack: () -> Unit, onDone: (String) -> Un
         }
     }
     BackHandler { onBack() }
-    Column(Modifier.fillMaxSize().background(paint.back).clickable(false) {}.statusBarsPadding()) {
+    Column(Modifier.fillMaxSize().background(paint.back).pointerInput(Unit) {}.page(title).statusBarsPadding()) {
         BackBar(title, onBack) {
             IconBtn(Ic.Minus, say.zoomOut) { if (shot != null) place(x, y, zoom / 1.25f) }
             IconBtn(Ic.Plus, say.zoomIn) { if (shot != null) place(x, y, zoom * 1.25f) }

@@ -1,5 +1,6 @@
 package com.saravix.halo.ui
 
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -118,8 +119,8 @@ fun Dock(chosen: MainPage, onPage: (MainPage) -> Unit, onOpen: () -> Unit, modif
             Row(Modifier.padding(8.dp, 8.dp, 6.dp, 6.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
                 Cover(now.cover, 44.dp, RoundedCornerShape(12.dp))
                 Column(Modifier.weight(1f)) {
-                    Words(now.title, 15.sp, FontWeight.SemiBold, paint.onSoft)
-                    Words(now.artist, 13.sp, color = paint.onSoft)
+                    Words(now.title, capped(15.sp, 1.5f), FontWeight.SemiBold, paint.onSoft, tight = true)
+                    Words(now.artist, capped(13.sp, 1.5f), color = paint.onSoft, tight = true)
                 }
                 PlayButton(v.isPlaying, 48.dp, paint.onSoft, paint.soft) { app.send(Action.Toggle) }
                 IconBtn(Ic.Next, say.next, pic = 26.dp, color = paint.onSoft, filled = true) { app.send(Action.Next) }
@@ -141,8 +142,8 @@ fun Dock(chosen: MainPage, onPage: (MainPage) -> Unit, onOpen: () -> Unit, modif
         ) {
             Ring(v.at, 52.dp) { Cover(now.cover, 42.dp, CircleShape) }
             Column(Modifier.weight(1f)) {
-                Words(now.title, 15.sp, FontWeight.SemiBold)
-                Words(now.artist, 13.sp, color = paint.quiet)
+                Words(now.title, capped(15.sp, 1.5f), FontWeight.SemiBold, tight = true)
+                Words(now.artist, capped(13.sp, 1.5f), color = paint.quiet, tight = true)
             }
             IconBtn(if (v.isPlaying) Ic.Pause else Ic.Play, if (v.isPlaying) say.pause else say.play, filled = true) { app.send(Action.Toggle) }
             IconBtn(Ic.Next, say.next, pic = 22.dp, filled = true) { app.send(Action.Next) }
@@ -155,13 +156,13 @@ fun Dock(chosen: MainPage, onPage: (MainPage) -> Unit, onOpen: () -> Unit, modif
 
 /** A main page's button: its picture above its name. */
 @Composable
-private fun PageBtn(ic: Ic, name: String, on: Boolean, modifier: Modifier, size: TextUnit = 12.sp, onClick: () -> Unit) {
+private fun PageBtn(ic: Ic, name: String, on: Boolean, modifier: Modifier, size: TextUnit = capped(12.sp, 1.3f), onClick: () -> Unit) {
     if (look.material) Column(
         modifier.clip(RoundedCornerShape(16.dp)).clickable(role = Role.Tab, onClick = onClick).semantics { selected = on }.padding(vertical = 2.dp),
         Arrangement.spacedBy(4.dp), Alignment.CenterHorizontally,
     ) {
         Box(Modifier.size(64.dp, 32.dp).clip(CircleShape).background(if (on) paint.second else Color.Transparent), Alignment.Center) { Pic(ic, 24.dp, if (on) paint.onSecond else paint.quiet) }
-        Words(name, size, if (on) FontWeight.Bold else FontWeight.Medium, if (on) paint.onBack else paint.quiet)
+        Words(name, size, if (on) FontWeight.Bold else FontWeight.Medium, if (on) paint.onBack else paint.quiet, tight = true)
     } else {
         val color = if (on) paint.onBack else paint.quiet
         Column(
@@ -170,7 +171,7 @@ private fun PageBtn(ic: Ic, name: String, on: Boolean, modifier: Modifier, size:
             Arrangement.spacedBy(3.dp, Alignment.CenterVertically), Alignment.CenterHorizontally,
         ) {
             Pic(ic, 22.dp, color)
-            Words(name, size, if (on) FontWeight.SemiBold else FontWeight.Medium, color)
+            Words(name, size, if (on) FontWeight.SemiBold else FontWeight.Medium, color, tight = true)
         }
     }
 }
@@ -299,10 +300,12 @@ fun PlayerPage(onClose: () -> Unit, onMenu: (Long) -> Unit, onUpNext: () -> Unit
             }
         }
     }
-    Box(Modifier.fillMaxSize().background(paint.back).pointerInput(Unit) {}.nestedScroll(pull)) {
+    Box(Modifier.fillMaxSize().background(paint.back).pointerInput(Unit) {}.page(say.playingNow).nestedScroll(pull)) {
+        // (Text stays readable over the whitest or blackest cover; sideways, grey text is over it too.)
+        val glow = if (LocalConfiguration.current.run { screenWidthDp > screenHeightDp }) 0.15f else if (look.dark) 0.4f else 0.3f
         if (!material && now.cover != null) Cover(
             now.cover, 64.dp, RoundedCornerShape(0.dp),
-            Modifier.fillMaxWidth().height(460.dp).graphicsLayer { translationY = -80.dp.toPx() }.blur(70.dp, BlurredEdgeTreatment.Unbounded).alpha(if (look.dark) 0.5f else 0.3f),
+            Modifier.fillMaxWidth().height(460.dp).graphicsLayer { translationY = -80.dp.toPx() }.blur(70.dp, BlurredEdgeTreatment.Unbounded).alpha(glow),
         )
         val shape = RoundedCornerShape(if (material) 40.dp else 16.dp)
         BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding()) {
@@ -332,12 +335,12 @@ fun PlayerPage(onClose: () -> Unit, onMenu: (Long) -> Unit, onUpNext: () -> Unit
 
 @Composable
 private fun Top(now: Playing, onClose: () -> Unit, onMenu: (Long) -> Unit) {
-    Row(Modifier.height(56.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.heightIn(min = 56.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         IconBtn(Ic.Down, say.closePlayer, onClick = onClose)
         Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
             if (now.album.isNotEmpty()) {
-                Words(say.album, 12.sp, color = paint.quiet)
-                Words(now.album, 14.sp, FontWeight.SemiBold)
+                Words(say.album, 12.sp)
+                Words(now.album, 14.sp, FontWeight.SemiBold, align = TextAlign.Center)
             }
         }
         IconBtn(Ic.More, now.more) { onMenu(now.song) }
@@ -447,7 +450,7 @@ private fun WideButtons(v: PlayerView) {
 fun UpNextPage(onBack: () -> Unit) {
     val app = app
     val player by app.player.collectAsStateWithLifecycle()
-    Column(Modifier.fillMaxSize().background(paint.back).pointerInput(Unit) {}.systemBarsPadding()) {
+    Column(Modifier.fillMaxSize().background(paint.back).pointerInput(Unit) {}.page(say.upNext).systemBarsPadding()) {
         UpNext { some, about ->
             BackBar(say.upNext, onBack) { if (some) ClearBtn() }
             val v = player
@@ -505,8 +508,8 @@ fun Strip(cover: String?, title: String, about: String, at: Float?, end: @Compos
     ) {
         if (look.material || at == null) Cover(cover, 48.dp, coverShape) else Ring(at, 56.dp) { Cover(cover, 46.dp, CircleShape) }
         Column(Modifier.weight(1f)) {
-            Words(title, 16.sp, FontWeight.SemiBold, color)
-            Words(about, 13.sp, color = color)
+            Words(title, capped(16.sp, 1.5f), FontWeight.SemiBold, color)
+            Words(about, capped(13.sp, 1.5f), color = color)
         }
         end(color)
     }
@@ -564,7 +567,7 @@ private fun Quick(ic: Ic, text: String, modifier: Modifier, onClick: () -> Unit)
         Arrangement.spacedBy(6.dp, Alignment.CenterVertically), Alignment.CenterHorizontally,
     ) {
         Pic(ic, 22.dp, paint.onSecond)
-        Words(text, 13.sp, FontWeight.Medium, paint.onSecond)
+        Words(text, capped(13.sp, 1.5f), FontWeight.Medium, paint.onSecond, align = TextAlign.Center)
     }
 }
 
@@ -572,8 +575,13 @@ private fun Quick(ic: Ic, text: String, modifier: Modifier, onClick: () -> Unit)
 fun Line(ic: Ic, text: String, about: String, onClick: () -> Unit) {
     Row(Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onClick).heightIn(min = 56.dp).padding(horizontal = 20.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
         Pic(ic, 22.dp, paint.quiet)
-        Words(text, 16.sp, FontWeight.Medium)
-        Words(about, 14.sp, color = paint.quiet, modifier = Modifier.weight(1f))
+        if (largeText) Column(Modifier.weight(1f).padding(vertical = 6.dp)) {
+            Words(text, 16.sp, FontWeight.Medium)
+            if (about.isNotEmpty()) Words(about, 14.sp, color = paint.quiet)
+        } else {
+            Words(text, 16.sp, FontWeight.Medium)
+            Words(about, 14.sp, color = paint.quiet, modifier = Modifier.weight(1f))
+        }
     }
 }
 

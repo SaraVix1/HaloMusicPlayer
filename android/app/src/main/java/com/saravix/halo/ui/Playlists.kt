@@ -237,7 +237,7 @@ fun RulesPage(id: Long, go: Go, room: PaddingValues) {
         }
         Words(count.orEmpty(), 15.sp, FontWeight.SemiBold, paint.main, Modifier.fillMaxWidth().padding(16.dp, 10.dp), align = TextAlign.Center)
     }
-    if (leaving) AskDialog(say.discardQuestion, null, say.discard, say.keepEditing, { leaving = false }, go::back)
+    if (leaving) AskDialog(say.discardQuestion, null, say.discard, say.keepEditing, { leaving = false }, onYes = go::back)
 }
 
 @Composable
