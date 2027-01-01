@@ -78,10 +78,21 @@ fn damages(ext: &str, good: &[u8]) -> Vec<(String, Vec<u8>)> {
     add("picture without its start", swap(b"\x89PNG", b"\0\0\0\0"));
     add("junk at the end", [good, b"junk after the end"].concat());
     let id3 = b"ID3\x03\x00\x00\x00\x00\x00\x13TIT2\x00\x00\x00\x09\x00\x00\x00From ID3";
-    if matches!(ext, "mp3" | "aac" | "flac") {
+    if matches!(ext, "mp3" | "aac" | "flac" | "m4a" | "m4b") {
         add("another ID3 tag in front", [id3.as_slice(), good].concat());
         add("junk in front", [b"\0\0\0junk before the file".as_slice(), good].concat());
         add("many zeros in front", [vec![0; 3000], good.to_vec()].concat());
+    }
+    if matches!(ext, "m4a" | "m4b") {
+        // Its places in the sound written with the junk there.
+        let mut d = [b"junk".as_slice(), good].concat();
+        let at = d.windows(4).position(|w| w == b"stco").unwrap() + 4;
+        let count = u32::from_be_bytes(d[at + 4..at + 8].try_into().unwrap()) as usize;
+        for p in d[at + 8..at + 8 + count * 4].chunks_mut(4) {
+            let n = u32::from_be_bytes(p.try_into().unwrap()) + 4;
+            p.copy_from_slice(&n.to_be_bytes());
+        }
+        add("junk in front, places right", d);
     }
     if ext == "mp3" {
         let size = |n: usize| [(n >> 21) as u8, (n >> 14 & 127) as u8, (n >> 7 & 127) as u8, (n & 127) as u8];

@@ -4,7 +4,11 @@
 use super::{be32, resume, Disk, Part, LOOK};
 
 pub(super) fn file(disk: &mut Disk) -> Option<Vec<Part>> {
-    let (mut at, mut index, mut end) = (0u64, None, disk.len);
+    // It starts with a small "ftyp" box; anything before that is junk.
+    let head = disk.bytes(0, 1 << 20);
+    let first = head.windows(8).position(|w| &w[4..] == b"ftyp" && (8..1024).contains(&be32(w))).unwrap_or(0) as u64;
+    let (mut at, mut index, mut end) = (first, None, disk.len);
+    let mut sounds = Vec::new();
     while at < disk.len {
         let h = disk.bytes(at, 16);
         let named = h.len() >= 8 && h[4..8].iter().all(|c| c.is_ascii_alphanumeric() || *c == b' ');
@@ -23,14 +27,51 @@ pub(super) fn file(disk: &mut Disk) -> Option<Vec<Part>> {
         if &h[4..8] == b"moov" && size < LOOK * 4 {
             index = Some((at, disk.bytes(at, size)));
         }
+        if &h[4..8] == b"mdat" {
+            sounds.push(at..at.saturating_add(size));
+        }
         at = at.saturating_add(size);
     }
     let (at, mut moov) = index?;
     let n = moov.len();
     rebuild(&mut moov);
     clean(&mut moov, 8, n);
+    if first > 0 {
+        shift(&mut moov, first, &sounds)?;
+    }
     let after = at + n as u64;
-    Some(vec![Part::Old(0, at), Part::New(moov), Part::Old(after, end - after)])
+    Some(vec![Part::Old(first, at - first), Part::New(moov), Part::Old(after, end - after)])
+}
+
+/// `junk` bytes in front of the file go. If its places in the sound were
+/// written with them there, they get smaller; `None`: they fit neither way.
+fn shift(moov: &mut [u8], junk: u64, sounds: &[std::ops::Range<u64>]) -> Option<()> {
+    let inside = |n: u64| sounds.iter().any(|s| s.contains(&n));
+    let number = |b: &[u8]| b.iter().fold(0u64, |n, b| n << 8 | u64::from(*b));
+    for at in 4..moov.len() {
+        let size = match moov.get(at..at + 4) {
+            Some(b"stco") => 4,
+            Some(b"co64") => 8,
+            _ => continue,
+        };
+        let (from, end) = (at + 12, at - 4 + be32(&moov[at - 4..]));
+        let places = moov.get(from..end).filter(|p| !p.is_empty() && p.len() % size == 0)?;
+        // The first place is most often right where the sound starts.
+        let first = places.chunks(size).map(number).min()?;
+        let starts = |n: u64| sounds.iter().any(|s| [8, 16].contains(&n.saturating_sub(s.start)));
+        let fits = |junk: u64| places.chunks(size).all(|p| inside(number(p) + junk));
+        match (fits(junk), fits(0)) {
+            (true, false) => continue,
+            (true, true) if starts(first + junk) || !starts(first) => continue,
+            (_, true) => {}
+            (false, false) => return None,
+        }
+        for p in moov[from..end].chunks_mut(size) {
+            let n = number(p) - junk;
+            p.copy_from_slice(&n.to_be_bytes()[8 - size..]);
+        }
+    }
+    Some(())
 }
 
 /// The box at `at`: its end, if it is one.

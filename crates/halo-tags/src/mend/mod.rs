@@ -287,7 +287,7 @@ pub(crate) fn id3v2(path: &Path) -> Option<lofty::id3::v2::Id3v2Tag> {
 pub(crate) fn save(path: &Path, mut change: impl FnMut(&mut TaggedFile) -> Result<(), String>) -> Result<(), String> {
     let old = std::fs::read(path).map_err(|e| format!("Cannot read the file: {e}"))?;
     let mut first = None;
-    let mut read = false;
+    let mut had = false;
     // (lofty reads all ID3 tags of a file, but replaces only the first.)
     let best = id3::several(&old) || open(path).map(|o| o.parts.is_some()).unwrap_or(true);
     for (i, way) in ways(path).enumerate() {
@@ -302,11 +302,12 @@ pub(crate) fn save(path: &Path, mut change: impl FnMut(&mut TaggedFile) -> Resul
         if i == 0 && best {
             continue;
         }
-        // Without its tags only when nothing else could be read.
-        if read && (o.bare || o.tagged.tags().is_empty()) {
+        // Without its tags only when none could be read.
+        let none = o.bare || o.tagged.tags().is_empty();
+        if none && had {
             break;
         }
-        read = true;
+        had |= !none;
         let run = || {
             let mut o = o;
             let kind = o.tagged.file_type();

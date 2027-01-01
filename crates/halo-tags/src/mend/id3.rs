@@ -646,6 +646,7 @@ mod tests {
             ("plain", sound.clone(), None),
             ("old", [&sound[..], &old].concat(), Some("Old one")),
             ("cut", sound[..sound.len() - 50].to_vec(), None),
+            ("zeros", [&[0; 2048][..], &sound].concat(), None),
         ] {
             let path = std::env::temp_dir().join(format!("halo-tags-mend-aac-{name}-{}.aac", std::process::id()));
             let p = path.to_str().unwrap();
@@ -658,7 +659,7 @@ mod tests {
                 assert_eq!(read(p).unwrap().title.as_deref(), Some(t), "{name}");
             }
             let now = std::fs::read(p).unwrap();
-            let heard = &file[..file.len().min(sound.len())];
+            let heard = &sound[..file.len().min(sound.len())];
             assert!(now.windows(heard.len()).any(|w| w == heard), "{name}: the sound changed");
             std::fs::remove_file(path).unwrap();
         }
