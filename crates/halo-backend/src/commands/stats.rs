@@ -61,3 +61,27 @@ pub fn reset_all_stats(db: &Mutex<Connection>) -> Result<(), String> {
     .map_err(|e| e.to_string())?;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_reset_clears_every_song_and_nothing_else() {
+        let dir = std::env::temp_dir().join(format!("halo-stats-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let conn = crate::db::open(dir).unwrap();
+        conn.execute_batch(
+            "INSERT INTO tracks (id, file_path, title, play_count, skip_count, last_played_at, rating)
+             VALUES (1, '/a', 'A', 3, 1, 1700000000, 5), (2, '/b', 'B', 0, 2, NULL, 0)",
+        )
+        .unwrap();
+        let db = Mutex::new(conn);
+        reset_all_stats(&db).unwrap();
+        let conn = db.lock().unwrap();
+        let count = |sql: &str| conn.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
+        assert_eq!(count("SELECT COUNT(*) FROM tracks WHERE play_count = 0 AND skip_count = 0 AND last_played_at IS NULL AND rating = 0"), 2);
+        assert_eq!(count("SELECT COUNT(*) FROM tracks WHERE title IN ('A', 'B')"), 2);
+    }
+}

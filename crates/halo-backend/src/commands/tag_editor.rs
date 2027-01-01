@@ -300,6 +300,33 @@ pub fn song_info(db: &Mutex<Connection>, track_id: i64) -> Result<SongInfo, Stri
     })
 }
 
+pub type InfoRows = Vec<(String, String)>;
+
+/// How a song's details read, as (name, value): its tags, then its file. Only
+/// what is known.
+pub fn info_rows(info: &SongInfo) -> (InfoRows, InfoRows) {
+    let tags = Field::ALL
+        .iter()
+        .map(|f| (f.label().to_string(), display(&info.tags.tags.get(*f), ",;|:&")))
+        .filter(|(_, v)| !v.is_empty())
+        .collect();
+    let known = |v: Option<i64>| v.filter(|v| *v > 0);
+    let length = |ms: i64| {
+        let (h, m, s) = (ms / 3_600_000, ms / 60_000 % 60, ms / 1000 % 60);
+        if h > 0 { format!("{h}:{m:02}:{s:02}") } else { format!("{m}:{s:02}") }
+    };
+    let file = [
+        ("Format", info.format.as_ref().map(|f| f.to_uppercase())),
+        ("Length", known(info.duration_ms).map(length)),
+        ("Bitrate", known(info.bitrate).map(|b| format!("{b} kbps"))),
+        ("Sample rate", known(info.sample_rate).map(|r| format!("{:.1} kHz", r as f64 / 1000.0))),
+        ("Size", known(info.file_size).map(|s| format!("{:.1} MB", s as f64 / 1_048_576.0))),
+        ("Plays", Some(info.play_count.to_string())),
+        ("Path", Some(info.tags.file_path.clone())),
+    ];
+    (tags, file.into_iter().filter_map(|(n, v)| Some((n.to_string(), v?))).collect())
+}
+
 // ── Writing, and keeping the library in step ──────────────────────────────────
 
 fn upsert_name(conn: &Connection, table: &str, name: &str) -> Result<i64, String> {

@@ -341,7 +341,7 @@ fn book_jump(q: &halo_backend::commands::audiobooks::Question) -> Element<'_, Me
 
 /// The ⓘ view: every tag the file has, then the file itself.
 pub fn info_view(info: &halo_backend::commands::tag_editor::SongInfo) -> Element<'_, Message> {
-    use halo_backend::commands::tag_editor::{display, Field};
+    use halo_backend::commands::tag_editor::{display, info_rows, Field};
     let k = t();
     let file = &info.tags;
     let tags = &file.tags;
@@ -354,43 +354,29 @@ pub fn info_view(info: &halo_backend::commands::tag_editor::SongInfo) -> Element
         .spacing(12)
         .into()
     };
+    let (known_tags, known_file) = info_rows(info);
     let mut tag_rows = column![].spacing(6);
-    for f in Field::ALL {
-        let v = display(&tags.get(f), delims);
-        if !v.is_empty() {
-            tag_rows = tag_rows.push(row_of(f.label(), v));
-        }
+    for (name, value) in known_tags {
+        tag_rows = tag_rows.push(row_of(&name, value));
     }
     if let Some(e) = &file.error {
         tag_rows = tag_rows.push(text(format!("Couldn't read the tags: {e}")).size(theme::SMALL).color(theme::RED_400));
     }
     let mut file_rows = column![].spacing(6);
-    if let Some(f) = &info.format {
-        file_rows = file_rows.push(row_of("Format", f.to_uppercase()));
+    for (name, value) in known_file {
+        file_rows = file_rows.push(if name == "Path" {
+            row![
+                text(name).size(theme::SMALL).color(k.muted_fg).width(120),
+                text(value.clone()).size(theme::SMALL).width(Length::Fill),
+                small_button("Copy", false, Some(Message::Page(Msg::CopyText(value)))),
+            ]
+            .spacing(12)
+            .align_y(Alignment::Start)
+            .into()
+        } else {
+            row_of(&name, value)
+        });
     }
-    if let Some(ms) = info.duration_ms {
-        file_rows = file_rows.push(row_of("Length", crate::format::duration(Some(ms))));
-    }
-    if let Some(b) = info.bitrate.filter(|b| *b > 0) {
-        file_rows = file_rows.push(row_of("Bitrate", format!("{b} kbps")));
-    }
-    if let Some(r) = info.sample_rate.filter(|r| *r > 0) {
-        file_rows = file_rows.push(row_of("Sample rate", format!("{:.1} kHz", r as f64 / 1000.0)));
-    }
-    if let Some(sz) = info.file_size.filter(|s| *s > 0) {
-        file_rows = file_rows.push(row_of("Size", format!("{:.1} MB", sz as f64 / 1_048_576.0)));
-    }
-    file_rows = file_rows.push(row_of("Plays", info.play_count.to_string()));
-    let path = file.file_path.clone();
-    file_rows = file_rows.push(
-        row![
-            text("Path").size(theme::SMALL).color(k.muted_fg).width(120),
-            text(path.clone()).size(theme::SMALL).width(Length::Fill),
-            small_button("Copy", false, Some(Message::Page(Msg::CopyText(path)))),
-        ]
-        .spacing(12)
-        .align_y(Alignment::Start),
-    );
 
     let title = tags.title.clone().filter(|s| !s.is_empty()).unwrap_or_else(|| file.file_name().to_string());
     let artists = display(&tags.get(Field::Artists), delims);

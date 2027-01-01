@@ -2,7 +2,7 @@ use crate::audio::{PlaybackStatus, PlayerHandle, PlayerState};
 use crate::commands::{audiobooks, sessions, stats};
 use halo_core::audio_event::AudioEvent;
 use halo_core::playback::{is_played, should_scrobble};
-use halo_core::queue::{next_index, should_crossfade, RepeatMode, ShuffleOrder};
+use halo_core::queue::{crossfade_length, next_index, RepeatMode, ShuffleOrder};
 use rusqlite::{params, Connection};
 use serde::Serialize;
 use std::path::PathBuf;
@@ -1201,15 +1201,20 @@ pub fn handle_audio_events(app: &Backend) -> bool {
         return false;
     }
     let mut changed = false;
+    // Several may have come since: one is enough, or we go on twice.
+    let mut near_end = None;
     for event in events {
         match event {
             AudioEvent::TrackFinished { track_id } => {
                 changed |= on_track_finished(app, track_id);
             }
             AudioEvent::NearEnd { track_id, remaining_ms } => {
-                changed |= on_near_end(app, track_id, remaining_ms);
+                near_end = Some((track_id, remaining_ms));
             }
         }
+    }
+    if let Some((track_id, remaining_ms)) = near_end {
+        changed |= on_near_end(app, track_id, remaining_ms);
     }
     changed
 }
@@ -1230,6 +1235,12 @@ fn on_track_finished(app: &Backend, finished_track_id: i64) -> bool {
 
     // Sleep timer end-of-song mode: stop here instead of loading the next track.
     if crate::commands::sleep_timer::handle_track_end(app) {
+        // Play starts this song again, not its last second. (A book knows its place.)
+        if let Ok(conn) = app.db().lock() {
+            if sessions::active_book(&conn).is_none() {
+                let _ = write_string(&conn, KEY_POSITION_MS, "0");
+            }
+        }
         emit_state(app);
         return true;
     }
@@ -1271,8 +1282,13 @@ fn on_track_finished(app: &Backend, finished_track_id: i64) -> bool {
 fn on_near_end(app: &Backend, track_id: i64, remaining_ms: u64) -> bool {
     let player_handle = app.state::<PlayerHandle>();
 
-    // Only crossfade when actively playing.
-    if player_handle.snapshot().status != PlaybackStatus::Playing {
+    // Only crossfade when actively playing, and still this song.
+    let snap = player_handle.snapshot();
+    if snap.status != PlaybackStatus::Playing || snap.track_id != Some(track_id) {
+        return false;
+    }
+    // The sleep timer stops at this song's end: nothing may start before it.
+    if crate::commands::sleep_timer::waits_for_song_end(app) {
         return false;
     }
 
@@ -1280,7 +1296,11 @@ fn on_near_end(app: &Backend, track_id: i64, remaining_ms: u64) -> bool {
     let Ok(conn) = db.lock() else { return false };
     let crossfade_ms = read_int(&conn, KEY_CROSSFADE_MS).unwrap_or(0).max(0) as u64;
 
-    if !should_crossfade(remaining_ms, crossfade_ms) {
+    let Some(fade_ms) = crossfade_length(crossfade_ms, remaining_ms, snap.duration_ms) else {
+        return false;
+    };
+    // A book's files follow each other: no words over words.
+    if sessions::active_book(&conn).is_some() {
         return false;
     }
 
@@ -1305,16 +1325,22 @@ fn on_near_end(app: &Backend, track_id: i64, remaining_ms: u64) -> bool {
 
     crate::commands::audiobooks::apply_speed(&conn, player_handle, next_track_id);
     if player_handle
-        .load_and_crossfade(next_track_id, PathBuf::from(file_path), crossfade_ms)
+        .load_and_crossfade(next_track_id, PathBuf::from(file_path), fade_ms)
         .is_ok()
     {
-        audiobooks::file_ended(&conn, track_id);
+        // It won't "finish": this is where it counts.
+        if track_id >= 0 {
+            stats::record_play(&conn, track_id);
+        }
         let _ = write_string(&conn, KEY_CURRENT_INDEX, &next_idx.to_string());
         audiobooks::arrived(&conn);
         if let Some(order) = order {
             let _ = commit_shuffle(app, &conn, &order);
         }
         drop(conn);
+        if track_id >= 0 {
+            crate::commands::lastfm::on_track_scrobble(app, track_id);
+        }
         emit_state(app);
         true
     } else {
@@ -1326,6 +1352,51 @@ fn on_near_end(app: &Backend, track_id: i64, remaining_ms: u64) -> bool {
 mod tests {
     use super::*;
     use std::time::Instant;
+
+    /// Two songs (HALO_CLICK_FILE) with a crossfade of 2 s, for real: the first
+    /// counts as played, and "at the end of this song" stops there. (HAZARDS,
+    /// "Clicks when seeking", says where the sound can go.)
+    #[test]
+    #[ignore = "needs an output"]
+    fn a_crossfade_counts_the_song_and_lets_the_sleep_timer_stop_it() {
+        use crate::commands::sleep_timer::set_sleep_timer_end_of_song;
+        let song = std::env::var("HALO_CLICK_FILE").unwrap();
+        for sleep in [false, true] {
+            let dir = std::env::temp_dir().join(format!("halo-test-crossfade-{sleep}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            let app = Backend::start_with(crate::AppPaths { data_dir: dir.join("data"), cache_dir: dir.join("cache") }).unwrap();
+            {
+                let conn = app.db().lock().unwrap();
+                for id in [1, 2] {
+                    let copy = dir.join(format!("{id}.mp3"));
+                    std::fs::copy(&song, &copy).unwrap();
+                    conn.execute(
+                        "INSERT INTO tracks (id, file_path, title, duration_ms) VALUES (?1, ?2, 'x', 60000)",
+                        params![id, copy.to_string_lossy()],
+                    )
+                    .unwrap();
+                }
+            }
+            set_crossfade_ms(app.clone(), 2000).unwrap();
+            set_queue_and_play(app.clone(), vec![1, 2], 0).unwrap();
+            if sleep {
+                set_sleep_timer_end_of_song(app.clone(), true).unwrap();
+            }
+            seek_to(app.clone(), 55_000).unwrap();
+            std::thread::sleep(std::time::Duration::from_secs(4));
+            let early = app.player().snapshot().track_id;
+            std::thread::sleep(std::time::Duration::from_secs(4));
+            let now = app.player().snapshot();
+            let plays: i64 = app.db().lock().unwrap()
+                .query_row("SELECT COALESCE(play_count, 0) FROM tracks WHERE id = 1", [], |r| r.get(0)).unwrap();
+            println!("sleep {sleep}: now {:?} {:?}, plays {plays}", now.status, now.track_id);
+            println!("before the first one's end: {early:?}");
+            assert_eq!(early, Some(if sleep { 1 } else { 2 }), "the second starts before the first ends");
+            assert_eq!(plays, 1);
+            assert_eq!(now.track_id, if sleep { None } else { Some(2) });
+            app.player().stop();
+        }
+    }
 
     /// Real on-disk DB (WAL, real migrations) with `n` tracks, in a fresh temp dir.
     fn test_db(name: &str, n: i64) -> Connection {

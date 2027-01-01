@@ -3,7 +3,8 @@
 //! current curve as…"), ten vertical ±12 dB band sliders with a dB axis,
 //! and the sound enhancements (stereo expander + width, dynamic EQ).
 
-use halo_backend::commands::eq::{self, DeviceEqProfile, EqConfig, UserPreset};
+use halo_backend::audio::eq::STEREO_WIDTH_MAX;
+use halo_backend::commands::eq::{self, match_preset, same_curve, DeviceEqProfile, EqConfig, UserPreset, BAND_LABELS, FLAT, PRESETS};
 use halo_backend::Backend;
 use iced::widget::{button, column, container, row, slider, text, text_input, vertical_slider, Space};
 use iced::{Alignment, Element, Length, Padding, Task};
@@ -13,40 +14,6 @@ use crate::app::{bg, Halo, Message};
 use crate::icons::{icon, Icon};
 use crate::theme::{self, a, t};
 use crate::ui::{self, hline, toggle};
-
-pub const BAND_LABELS: [&str; 10] = ["32", "64", "125", "250", "500", "1k", "2k", "4k", "8k", "16k"];
-pub const PRESETS: [&str; 10] = [
-    "Flat", "Rock", "Pop", "Jazz", "Classical", "Electronic", "Bass Boost", "Treble Boost", "Vocal",
-    "Acoustic",
-];
-/// Mirror of `preset_gains` in the backend so the active preset can be
-/// highlighted.
-pub const PRESET_GAINS: [[f32; 10]; 10] = [
-    [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
-    [4.0, 3.0, -1.0, -1.0, 0.0, 1.0, 2.0, 3.0, 3.0, 3.0],
-    [-1.5, -1.0, 0.0, 2.0, 4.0, 4.0, 2.0, 0.0, -1.0, -1.5],
-    [3.0, 2.0, 1.0, 2.0, -2.0, -2.0, 0.0, 1.0, 2.0, 3.0],
-    [4.0, 3.0, -1.0, -1.0, -1.0, 0.0, 0.0, 1.0, 3.0, 4.0],
-    [4.0, 3.5, 1.0, 0.0, -1.0, 1.0, 0.0, 1.0, 3.0, 4.0],
-    [6.0, 5.0, 4.0, 2.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0],
-    [0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 2.0, 4.0, 5.0, 6.0],
-    [-2.0, -2.0, -1.0, 2.0, 4.0, 4.0, 3.0, 2.0, -1.0, -2.0],
-    [4.0, 3.0, 2.0, 1.0, 2.0, 3.0, 4.0, 3.0, 2.0, 1.0],
-];
-pub const STEREO_WIDTH_MAX: f32 = 3.0;
-
-fn close(a_: &[f32; 10], b: &[f32; 10]) -> bool {
-    a_.iter().zip(b).all(|(x, y)| (x - y).abs() < 0.05)
-}
-
-/// The built-in preset matching `bands`, if any.
-pub fn match_preset(bands: &[f32; 10]) -> Option<&'static str> {
-    PRESETS
-        .iter()
-        .zip(PRESET_GAINS.iter())
-        .find(|(_, g)| close(g, bands))
-        .map(|(n, _)| *n)
-}
 
 pub struct State {
     pub eq: EqConfig,
@@ -98,6 +65,7 @@ pub enum Msg {
     SaveDevice,
     DeviceSaved(Result<DeviceEqProfile, String>),
     DeleteDevice,
+    DeviceDeleted(Result<Option<EqConfig>, String>),
 }
 
 fn em(m: Msg) -> Message {
@@ -257,11 +225,15 @@ pub fn update(app: &mut Halo, m: Msg) -> Task<Message> {
         Msg::DeleteDevice => {
             let Some(d) = &st.device else { return Task::none() };
             let name = d.device_name.clone();
-            let b2 = b.clone();
-            Task::batch([
-                bg(b, move |b| eq::delete_device_eq_profile(b.db(), name), done),
-                refresh_device(&b2),
-            ])
+            bg(b, move |b| eq::delete_device_eq_profile(b.db(), b.player(), name), |r| em(Msg::DeviceDeleted(r)))
+        }
+        Msg::DeviceDeleted(r) => {
+            match r {
+                Ok(Some(c)) => st.eq = c,
+                Ok(None) => {}
+                Err(e) => return Task::done(err(e)),
+            }
+            refresh_device(b)
         }
     }
 }
@@ -285,7 +257,7 @@ pub fn view(app: &Halo) -> Element<'_, Message> {
     let active_user = st
         .user_presets
         .iter()
-        .find(|p| close(&p.bands, &cfg.bands))
+        .find(|p| same_curve(&p.bands, &cfg.bands))
         .map(|p| p.id);
 
     // ── Header with bypass toggle ─────────────────────────────────────────────
@@ -356,7 +328,7 @@ pub fn view(app: &Halo) -> Element<'_, Message> {
 
     // ── Built-in presets ──────────────────────────────────────────────────────
     let mut chips = row![].spacing(6);
-    for p in PRESETS {
+    for (p, _) in PRESETS {
         let active = Some(p) == active_preset;
         chips = chips.push(
             button(text(p).size(theme::BODY))
@@ -395,7 +367,7 @@ pub fn view(app: &Halo) -> Element<'_, Message> {
                 button(text("Reset to flat").size(theme::SMALL))
                     .padding(0)
                     .style(theme::btn_icon)
-                    .on_press_maybe((!is_flat).then(|| em(Msg::Preset("Flat")))),
+                    .on_press_maybe((!is_flat).then(|| em(Msg::Preset(FLAT)))),
             ]
             .align_y(Alignment::Center),
             chips.wrap().vertical_spacing(6),
@@ -559,18 +531,4 @@ pub fn view(app: &Halo) -> Element<'_, Message> {
         toggle(cfg.dynamic, em(Msg::Dynamic(!cfg.dynamic))),
     ));
     col.into()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn matches_builtin_presets() {
-        assert_eq!(match_preset(&[0.0; 10]), Some("Flat"));
-        assert_eq!(match_preset(&PRESET_GAINS[6]), Some("Bass Boost"));
-        let mut custom = [0.0; 10];
-        custom[3] = 1.0;
-        assert_eq!(match_preset(&custom), None);
-    }
 }

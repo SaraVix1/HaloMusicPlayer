@@ -7,9 +7,13 @@
 
 #[cfg(target_os = "android")]
 mod android;
+mod details;
+mod lastfm;
 mod lyrics;
 mod playlists;
 mod screens;
+mod sleep;
+mod sound;
 mod words;
 
 use std::path::{Path, PathBuf};
@@ -20,15 +24,19 @@ use std::time::{Duration, Instant};
 use halo_backend::audio::output::{self, Route};
 use halo_backend::audio::PlaybackStatus;
 use halo_backend::commands::player::FullPlayerState;
-use halo_backend::commands::{folders, library, lyrics as words_of, player, playlists as lists, scan, search, sessions, stats};
+use halo_backend::commands::{eq, folders, library, lyrics as words_of, player, playlists as lists, scan, search, sessions, sleep_timer, stats};
 use halo_backend::looks::{self, Colors, Mode, Pick, Switch};
 use halo_backend::phone::{self, PhoneEvent};
 use halo_backend::{AppPaths, Backend, BackendEvent};
 use halo_core::queue::RepeatMode;
 
+use details::Details;
+use lastfm::LastfmView;
 use lyrics::{LyricsHits, LyricsQuery, LyricsView, SourceView};
 use playlists::{PlaylistsView, RuleDraft, RulesStart, Shown};
 use screens::{Group, HomeView, Kind, SearchView, SongList, SongMenu, Tab, TileList, UpNext};
+use sleep::Sleeping;
+use sound::{Preset, SoundView};
 
 uniffi::setup_scaffolding!();
 
@@ -115,6 +123,28 @@ pub enum Action {
     /// Plays `song` from a line of its lyrics.
     PlayFrom { song: i64, ms: u64 },
     TurnLyrics { source: String, on: bool },
+    TurnEqualizer { on: bool },
+    /// `band`: from 0, the lowest.
+    SetBand { band: u32, db: f32 },
+    PickPreset { preset: Preset },
+    /// All bands to 0.
+    ResetBands,
+    SavePreset { name: String },
+    DeletePreset { id: i64 },
+    TurnDynamic { on: bool },
+    /// 1: as recorded.
+    SetWidth { times: f32 },
+    SetCrossfade { seconds: f32 },
+    /// The output that plays now gets a sound of its own.
+    TurnProfile { on: bool },
+    /// `minutes`: `None` stops at the end of the song.
+    Sleep { minutes: Option<u32>, fade: bool },
+    CancelSleep,
+    ConnectLastfm,
+    /// Also while waiting for the browser.
+    LeaveLastfm,
+    Love { song: i64, on: bool },
+    ResetStats,
     /// The same number again takes them away.
     Stars { song: i64, stars: u8 },
     SortBy { tab: Tab, option: u32 },
@@ -263,6 +293,14 @@ pub trait Listener: Send + Sync {
     fn done(&self, text: String);
     /// Show this new playlist; `rules`: with its rule editor.
     fn open(&self, list: Group, rules: bool);
+    /// The equalizer, or what the sound goes to.
+    fn sound(&self);
+    /// The sleep timer started or ended.
+    fn sleep(&self);
+    /// Signed in or out, or a heart.
+    fn lastfm(&self);
+    /// Show this page in the browser.
+    fn browse(&self, link: String);
     fn problem(&self, text: String);
 }
 
@@ -371,6 +409,29 @@ impl Halo {
 
     pub fn lyric_sources(&self) -> Vec<SourceView> {
         lyrics::sources(&self.backend)
+    }
+
+    pub fn sound(&self) -> Result<SoundView, Problem> {
+        Ok(sound::view(&self.backend)?)
+    }
+
+    /// `None`: no sleep timer runs.
+    pub fn sleeping(&self) -> Result<Option<Sleeping>, Problem> {
+        Ok(sleep::view(&self.backend)?)
+    }
+
+    pub fn lastfm(&self) -> LastfmView {
+        lastfm::view(&self.backend)
+    }
+
+    /// Does Last.fm have it as loved? `None`: not signed in. Slow.
+    pub fn loved(&self, song: i64) -> Option<bool> {
+        lastfm::loved(song, &self.backend)
+    }
+
+    /// Reads the file.
+    pub fn details(&self, song: i64) -> Result<Details, Problem> {
+        Ok(details::view(song, &self.backend)?)
     }
 
     /// Slow the first time for a song: reads all of it.
@@ -486,6 +547,28 @@ fn act(app: &Backend, action: Action, listener: &Arc<dyn Listener>) -> Result<()
             player::seek_to(b(), ms)
         }
         Action::TurnLyrics { source, on } => words_of::set_source_enabled(app.db(), source, on).map(|()| listener.library()),
+        Action::TurnEqualizer { on } => sound::turn(on, app).map(|()| listener.sound()),
+        Action::SetBand { band, db } => sound::set_band(band, db, app).map(|()| listener.sound()),
+        Action::PickPreset { preset } => sound::choose(preset, app).map(|()| listener.sound()),
+        Action::ResetBands => sound::choose(Preset::BuiltIn { name: eq::FLAT.into() }, app).map(|()| listener.sound()),
+        Action::SavePreset { name } => sound::save(name, app).map(|()| listener.sound()),
+        Action::DeletePreset { id } => eq::delete_user_preset(app.db(), id).map(|()| listener.sound()),
+        Action::TurnDynamic { on } => eq::set_eq_dynamic(app.db(), app.player(), on).map(|()| listener.sound()),
+        Action::SetWidth { times } => sound::set_width(times, app).map(|()| listener.sound()),
+        Action::SetCrossfade { seconds } => player::set_crossfade_ms(b(), (seconds * 1000.0) as i64).map(|()| listener.sound()),
+        Action::TurnProfile { on } => sound::own_output(on, app).map(|()| listener.sound()),
+        Action::Sleep { minutes, fade } => sleep::start(minutes, fade, app),
+        Action::CancelSleep => sleep_timer::cancel_sleep_timer(b()).map(|()| listener.done("Sleep timer cancelled".into())),
+        Action::ConnectLastfm => lastfm::connect(app, listener),
+        Action::LeaveLastfm => lastfm::log_out(app, listener),
+        Action::Love { song, on } => lastfm::love(song, on, app, listener),
+        Action::ResetStats => {
+            stats::reset_all_stats(app.db())?;
+            player::emit_state(app);
+            listener.library();
+            listener.done("Statistics reset".into());
+            Ok(())
+        }
         Action::Stars { song, stars } => {
             let same = library::get_track(song, app.db())?.rating == i64::from(stars);
             stats::set_rating(b(), song, if same { 0 } else { stars.into() })?;
@@ -520,7 +603,7 @@ fn act(app: &Backend, action: Action, listener: &Arc<dyn Listener>) -> Result<()
         Action::SoundBorrowed => phone::handle(app, PhoneEvent::SoundBorrowed),
         Action::SoundReturned => phone::handle(app, PhoneEvent::SoundReturned),
         Action::Unplugged => phone::handle(app, PhoneEvent::Unplugged),
-        Action::SoundGoesTo { output } => phone::handle(app, PhoneEvent::Route(output.into())),
+        Action::SoundGoesTo { output } => phone::handle(app, PhoneEvent::Route(output.into())).map(|()| listener.sound()),
     }
 }
 
@@ -570,6 +653,8 @@ fn listen(backend: &Backend, listener: Arc<dyn Listener>) -> Result<(), String> 
                         listener.player(v);
                     }
                     BackendEvent::LibraryChanged => listener.library(),
+                    BackendEvent::EqStateChanged(_) => listener.sound(),
+                    BackendEvent::SleepTimer(_) => listener.sleep(),
                     BackendEvent::ScanProgress(p) => {
                         listener.scanning((!p.done).then(|| {
                             let count = format!("{} of {} songs", p.current, p.total);

@@ -1,6 +1,7 @@
 package com.saravix.halo
 
 import android.Manifest
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -49,9 +50,11 @@ import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.saravix.halo.ui.AppearancePage
+import com.saravix.halo.ui.DetailsSheet
 import com.saravix.halo.ui.Dock
 import com.saravix.halo.ui.Go
 import com.saravix.halo.ui.HomePage
+import com.saravix.halo.ui.LastfmPage
 import com.saravix.halo.ui.LibraryPage
 import com.saravix.halo.ui.ListPage
 import com.saravix.halo.ui.LyricSettingsPage
@@ -62,12 +65,15 @@ import com.saravix.halo.ui.PlaylistsPage
 import com.saravix.halo.ui.RulesPage
 import com.saravix.halo.ui.SearchPage
 import com.saravix.halo.ui.SettingsPage
+import com.saravix.halo.ui.SleepSheet
 import com.saravix.halo.ui.SongSheet
+import com.saravix.halo.ui.SoundPage
 import com.saravix.halo.ui.Themed
 import com.saravix.halo.ui.UpNextPage
 import com.saravix.halo.ui.Welcome
 import com.saravix.halo.ui.asked
 import com.saravix.halo.ui.paint
+import com.saravix.halo.ui.say
 import kotlinx.coroutines.launch
 import uniffi.halo_ffi.Action
 import uniffi.halo_ffi.Group
@@ -89,8 +95,13 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
-        startService(Intent(this, PlaybackService::class.java))
         setContent { Root(application as App, allowed) { ask.launch(permission) } }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        // Every time: Android ends the service of an app that waits in the background, and nothing else brings it back.
+        startService(Intent(this, PlaybackService::class.java))
     }
 
     override fun onResume() {
@@ -128,6 +139,8 @@ private const val MAIN = "main"
 private const val SETTINGS = "settings"
 private const val APPEARANCE = "appearance"
 private const val LYRICS = "lyrics"
+private const val SOUND = "sound"
+private const val LASTFM = "lastfm"
 private const val RULES = "rules:"
 
 private fun Group.key() = when (this) {
@@ -168,6 +181,8 @@ private fun Pages(app: App) {
     var lyrics by rememberSaveable { mutableStateOf(false) }
     /** Whose lyrics; null: the playing song's, whichever that is. */
     var sung by rememberSaveable { mutableStateOf<Long?>(null) }
+    var sleep by rememberSaveable { mutableStateOf(false) }
+    var details by rememberSaveable { mutableStateOf<Long?>(null) }
     val kept = rememberSaveableStateHolder()
     val go = remember {
         object : Go {
@@ -179,6 +194,10 @@ private fun Pages(app: App) {
             override fun menu(song: Long, row: Long?) { menu = song to row }
             override fun rules(id: Long) = to("$RULES$id")
             override fun lyricSettings() = to(LYRICS)
+            override fun sound() = to(SOUND)
+            override fun sleep() { sleep = true }
+            override fun lastfm() = to(LASTFM)
+            override fun details(song: Long) { details = song }
             override fun lyrics(song: Long) { sung = song.takeIf { it != app.player.value?.now?.song }; lyrics = true }
             override fun addTo(song: Long) { adding = song }
         }
@@ -188,6 +207,16 @@ private fun Pages(app: App) {
         for ((list, rules) in app.opens) {
             go.list(list)
             if (rules && list is Group.Smart) go.rules(list.id)
+        }
+    }
+
+    val context = LocalContext.current
+    val noBrowser = say.noBrowser
+    LaunchedEffect(Unit) {
+        for (link in app.links) try {
+            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(link)))
+        } catch (_: ActivityNotFoundException) {
+            app.notes.trySend(noBrowser)
         }
     }
 
@@ -214,13 +243,15 @@ private fun Pages(app: App) {
                 SETTINGS -> SettingsPage(go, room)
                 APPEARANCE -> AppearancePage(go, room)
                 LYRICS -> LyricSettingsPage(go, room)
+                SOUND -> SoundPage(go, room)
+                LASTFM -> LastfmPage(go, room)
                 else -> if (page.startsWith(RULES)) RulesPage(page.removePrefix(RULES).toLong(), go, room) else ListPage(group(page), go, room, song)
             }
         }
         Dock(tab, { tab = it; open = listOf(MAIN) }, { player = true }, Modifier.align(Alignment.BottomCenter).onSizeChanged { dock = it.height })
         AnimatedVisibility(player, enter = slideInVertically { it }, exit = slideOutVertically { it }) {
             BackHandler { player = false }
-            PlayerPage({ player = false }, { menu = it to null }, { upNext = true }) { sung = null; lyrics = true }
+            PlayerPage({ player = false }, { menu = it to null }, { upNext = true }, { sleep = true }) { sung = null; lyrics = true }
         }
         AnimatedVisibility(upNext, enter = slideInVertically { it }, exit = slideOutVertically { it }) {
             BackHandler { upNext = false }
@@ -230,6 +261,8 @@ private fun Pages(app: App) {
             LyricsPage(sung, go::lyricSettings) { lyrics = false }
         }
         menu?.let { (song, row) -> SongSheet(song, row, go) { menu = null } }
+        if (sleep) SleepSheet { sleep = false }
+        details?.let { DetailsSheet(it) { details = null } }
         adding?.let { PlaylistSheet(it) { adding = null } }
         SnackbarHost(notes, Modifier.align(Alignment.BottomCenter).padding(bottom = room.calculateBottomPadding())) {
             Snackbar(it, shape = RoundedCornerShape(16.dp), containerColor = paint.onBack, contentColor = paint.back)

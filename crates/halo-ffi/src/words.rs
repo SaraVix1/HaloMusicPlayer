@@ -124,8 +124,46 @@ texts! {
     lyric_settings: "Open Settings, Lyrics",
     try_again: "Try again",
 
+    // Sound
+    sound: "Sound",
+    sound_about: "Equalizer, stereo width, crossfade",
+    equalizer: "Equalizer",
+    save_preset: "Save as preset",
+    delete_preset: "Delete preset",
+    preset_name: "Preset name",
+    reset: "Reset",
+    stereo_width: "Stereo width",
+    crossfade: "Crossfade",
+    dynamic: "Dynamic equalizer",
+    dynamic_about: "Eases off in loud passages, so boosts stay clean",
+    output_profile: "Profile for this output",
+
+    // Sleep timer
+    sleep_timer: "Sleep timer",
+    end_of_song: "At the end of this song",
+    fade_out: "Fade out",
+    fade_out_about: "Get quieter before stopping",
+
+    // Details
+    details: "Details",
+    details_tags: "Tags",
+    details_file: "File",
+
+    // Last.fm
+    lastfm: "Last.fm",
+    lastfm_about: "Keep a list of the songs you play",
+    connect: "Connect",
+    open_again: "Open again",
+    log_out: "Log out",
+    love: "Love on Last.fm",
+    no_browser: "There is no browser to open Last.fm with.",
+
     // Settings
     settings: "Settings",
+    reset_stats: "Reset statistics",
+    reset_stats_about: "Plays, skips, last played and stars",
+    reset_stats_question: "Reset statistics?",
+    reset_stats_warning: "This clears play counts, skip counts, last played dates and star ratings for every song. It can’t be undone.",
     appearance: "Appearance",
     appearance_about: "Look, dark mode, colours",
     lyrics_about: "Where Halo looks for them",
@@ -194,6 +232,14 @@ pub struct ModeChoice {
 }
 
 #[derive(uniffi::Record)]
+pub struct SleepChoice {
+    pub minutes: u32,
+    /// "30"
+    pub number: String,
+    pub unit: String,
+}
+
+#[derive(uniffi::Record)]
 pub struct Choices {
     pub pages: Vec<PageChoice>,
     pub library: Vec<TabChoice>,
@@ -202,6 +248,10 @@ pub struct Choices {
     pub modes: Vec<ModeChoice>,
     /// One name for each star that can be tapped.
     pub stars: Vec<String>,
+    /// The sleep timer's, in minutes.
+    pub sleep: Vec<SleepChoice>,
+    /// Which of them is offered first.
+    pub sleep_first: u32,
     /// Search once nothing was typed for this long.
     pub typing_pause_ms: u32,
 }
@@ -231,6 +281,8 @@ pub fn choices() -> Choices {
         playlists: vec![shown(Shown::All, "All"), shown(Shown::Manual, "Manual"), shown(Shown::Smart, "Smart")],
         modes: vec![mode(Mode::System, "System"), mode(Mode::Light, "Light"), mode(Mode::Dark, "Dark")],
         stars: (1..=5).map(|n| crate::screens::plural(n, "star", "stars")).collect(),
+        sleep: [5, 10, 15, 30, 45, 60].map(|m: u32| SleepChoice { minutes: m, number: m.to_string(), unit: "min".into() }).into(),
+        sleep_first: 3,
         typing_pause_ms: 150,
     }
 }

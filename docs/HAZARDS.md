@@ -590,12 +590,28 @@ A book is a folder: `reclassify` also sets `tracks.book_key` (the folder; folder
 
 ---
 
+## Crossfade, near the end of a song, and the volume
+
+**Symptom.** The crossfade doesn't happen, or happens twice; a song isn't counted; the volume crackles while it changes.
+
+**Rules.**
+- `AudioEvent::NearEnd` comes every 250 ms over the last 15 s. `on_near_end` starts the crossfade once what is left fits (`queue::crossfade_length`) and ignores events about a song that is no longer the current one. It counts the play and the scrobble itself, as no `TrackFinished` follows. No crossfade in audiobooks, or while the sleep timer waits for the song's end.
+- A song's length comes from its tags reader (`file_length`), not from rodio, which is wrong for some formats.
+- The volume is applied in [audio/edges.rs](../crates/halo-backend/src/audio/edges.rs) (`Fader::set_volume`, a 50 ms glide). rodio's own `Sink::set_volume` jumps every 5 ms and stays at 1.
+- The sleep timer *pauses* at its time. It waits 100 ms before the pause (the glide reaches silence) and after it (the pause reaches the sound) before giving the volume back.
+- Equalizer: `eq.general` keeps the setting of the outputs without a profile while one with a profile plays; go through `eq::follow_device`.
+
+**Measuring.** The ignored tests `a_crossfade_counts_the_song_and_lets_the_sleep_timer_stop_it` and `when_the_time_is_up_the_song_keeps_its_place`, recorded as under "Clicks when seeking".
+
+---
+
 ## Android: what the audio output and files need
 
 - **The context.** cpal reaches Android's audio through `ndk_context`; `Native.init(context)` (crates/halo-ffi/src/android.rs) must run before `Halo` is made, or the first output panics.
 - **The C++ runtime.** oboe is C++: without `crates/halo-ffi/build.rs` the library builds, then fails to load on the phone (`cannot locate symbol "__cxa_pure_virtual"`). `--no-undefined` there turns that into a build error.
 - **A lost output says nothing.** When Android takes the stream away (route change, audio service restart), nobody pulls samples any more and rodio's `Sink::try_seek` waits forever. So seeks load the file anew at the position (see "Clicks when seeking"), and on a phone (`audio::output::is_phone()`) the worker reopens an output that took nothing for 2 s.
 - **Battery.** An open stream keeps the phone awake: it closes 5 s after playback stops.
+- **The notification's service.** Android ends `PlaybackService` about a minute after Halo goes to the background without playing, while the app itself lives on. So `MainActivity.onStart` starts it, not `onCreate`: else the next song plays with no notification and nothing on the lock screen until the app is killed. To test: open, Home, `adb shell am make-uid-idle com.saravix.halo`, open again, play.
 - **Files.** With `READ_MEDIA_AUDIO` Rust opens songs by path, but sees only what Android's own media index has seen, and only audio: not a file pushed with `adb` before `content call --uri content://media --method scan_volume --arg external_primary`, and never cover images beside the songs. `.lrc` files beside them do open (tried on Android 12 and 37).
 - **`return@Column` and friends** (leaving an inline Compose block early) compile, then the dex step fails with "`$$$$$NON_LOCAL_RETURN$$$$$` cannot be represented". Put the block in its own function and use a plain `return`.
 - **Texts.** Anything people read comes from Rust (`halo-ffi/src/words.rs`, or the screen's own view); `scripts/check-kotlin-texts.py` fails CI otherwise.

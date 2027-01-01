@@ -71,6 +71,7 @@ import uniffi.halo_ffi.Found
 import uniffi.halo_ffi.Group
 import uniffi.halo_ffi.Hit
 import uniffi.halo_ffi.Kind
+import uniffi.halo_ffi.LastfmStep
 import uniffi.halo_ffi.PlaylistView
 import uniffi.halo_ffi.Resume
 import uniffi.halo_ffi.Song
@@ -89,6 +90,10 @@ interface Go {
     fun menu(song: Long, row: Long? = null)
     fun rules(id: Long)
     fun lyricSettings()
+    fun sound()
+    fun sleep()
+    fun lastfm()
+    fun details(song: Long)
     fun lyrics(song: Long)
     /** To a playlist to pick. */
     fun addTo(song: Long)
@@ -513,14 +518,26 @@ private fun TopHit(hit: Hit, onUse: () -> Unit) {
 fun SettingsPage(go: Go, room: PaddingValues) {
     val app = app
     val scanning by app.scanning.collectAsStateWithLifecycle()
+    val hearts by app.hearts.collectAsStateWithLifecycle()
+    val lastfm = asked(hearts) { it.lastfm() }
+    var resetting by rememberSaveable { mutableStateOf(false) }
+    val more: @Composable () -> Unit = { Pic(Ic.Right, 20.dp, paint.quiet) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(room)) {
         BackBar(say.settings, go::back)
         Gap(8.dp)
-        Together(
-            { SettingRow(Ic.Palette, say.appearance, say.appearanceAbout, go::appearance) { Pic(Ic.Right, 20.dp, paint.quiet) } },
-            { SettingRow(Ic.Lyrics, say.lyrics, say.lyricsAbout, go::lyricSettings) { Pic(Ic.Right, 20.dp, paint.quiet) } },
-            { SettingRow(Ic.Refresh, say.newSongs, scanning?.count ?: say.newSongsAbout, { app.send(Action.Scan) }) },
+        val rows = listOfNotNull<@Composable () -> Unit>(
+            { SettingRow(Ic.Palette, say.appearance, say.appearanceAbout, go::appearance, more) },
+            { SettingRow(Ic.Sound, say.sound, say.soundAbout, go::sound, more) },
+            { SettingRow(Ic.Lyrics, say.lyrics, say.lyricsAbout, go::lyricSettings, more) },
+            if (lastfm?.available == true) ({ SettingRow(Ic.Lastfm, say.lastfm, if (lastfm.step == LastfmStep.CONNECTED) lastfm.title else say.lastfmAbout, go::lastfm, more) }) else null,
         )
+        Together(*rows.toTypedArray())
+        Gap(12.dp)
+        Together(
+            { SettingRow(Ic.Refresh, say.newSongs, scanning?.count ?: say.newSongsAbout, { app.send(Action.Scan) }) },
+            { SettingRow(Ic.Stats, say.resetStats, say.resetStatsAbout, { resetting = true }) },
+        )
+        if (resetting) AskDialog(say.resetStatsQuestion, say.resetStatsWarning, say.resetStats, say.cancel, { resetting = false }) { app.send(Action.ResetStats) }
         Words(say.version, 13.sp, color = paint.quiet, modifier = Modifier.padding(20.dp, 20.dp))
     }
 }

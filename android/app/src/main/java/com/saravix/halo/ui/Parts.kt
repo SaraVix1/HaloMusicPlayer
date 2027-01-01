@@ -73,6 +73,8 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -257,7 +259,12 @@ fun BackBar(title: String, onBack: () -> Unit, actions: @Composable RowScope.() 
 @Composable
 fun Chips(names: List<String>, chosen: Int, modifier: Modifier = Modifier, onPick: (Int) -> Unit) {
     val material = look.material
-    Row(modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp), Arrangement.spacedBy(if (material) 8.dp else 2.dp)) {
+    val scroll = rememberScrollState()
+    // The chosen one stays in sight, with its neighbour before it.
+    var at by remember { mutableIntStateOf(0) }
+    val room = with(LocalDensity.current) { 64.dp.roundToPx() }
+    LaunchedEffect(chosen, names.size, at) { if (chosen >= 0) scroll.animateScrollTo((at - room).coerceAtLeast(0)) }
+    Row(modifier.horizontalScroll(scroll).padding(horizontal = 16.dp), Arrangement.spacedBy(if (material) 8.dp else 2.dp)) {
         names.forEachIndexed { i, name ->
             val on = i == chosen
             val color = when {
@@ -265,7 +272,7 @@ fun Chips(names: List<String>, chosen: Int, modifier: Modifier = Modifier, onPic
                 else -> if (on) paint.back else paint.quiet
             }
             Row(
-                Modifier.height(44.dp)
+                (if (on) Modifier.onPlaced { at = it.positionInParent().x.toInt() } else Modifier).height(44.dp)
                     .clip(RoundedCornerShape(if (material && on) 22.dp else 12.dp))
                     .background(if (material) if (on) paint.second else paint.card else if (on) paint.onBack else Color.Transparent)
                     .clickable(role = Role.Tab) { onPick(i) }
@@ -358,6 +365,15 @@ fun SwitchRow(ic: Ic, title: String, about: String?, on: Boolean, onChange: (Boo
         Modifier.semantics(mergeDescendants = true) { role = Role.Switch; stateDescription = if (on) say.on else say.off }
             .clickable { onChange(!on) },
     ) { SettingRow(ic, title, about) { Toggle(on) } }
+}
+
+/** Only the switch, at the top of a page. */
+@Composable
+fun SwitchBtn(name: String, on: Boolean, onChange: (Boolean) -> Unit) {
+    Box(
+        Modifier.padding(end = 8.dp).clip(CircleShape).clickable(role = Role.Switch) { onChange(!on) }
+            .semantics { contentDescription = name; stateDescription = if (on) say.on else say.off }.padding(4.dp, 10.dp),
+    ) { Toggle(on) }
 }
 
 @Composable
@@ -576,7 +592,7 @@ fun AskDialog(question: String, about: String?, yes: String, no: String, onClose
 }
 
 @Composable
-fun NameDialog(title: String, yes: String, start: String, onClose: () -> Unit, onName: (String) -> Unit) {
+fun NameDialog(title: String, yes: String, start: String, onClose: () -> Unit, label: String = say.playlistName, onName: (String) -> Unit) {
     var name by rememberSaveable { mutableStateOf(start) }
     val focus = remember { FocusRequester() }
     fun done() {
@@ -589,7 +605,7 @@ fun NameDialog(title: String, yes: String, start: String, onClose: () -> Unit, o
     }
     AlertDialog(
         onClose, { TextBtn(yes, name.isNotBlank()) { done() } }, dismissButton = { TextBtn(say.cancel, onClick = onClose) },
-        title = { Words(title, 20.sp, FontWeight.SemiBold, lines = 2) }, text = { Field(say.playlistName, name, focus = focus, onDone = ::done) { name = it } }, containerColor = paint.card,
+        title = { Words(title, 20.sp, FontWeight.SemiBold, lines = 2) }, text = { Field(label, name, focus = focus, onDone = ::done) { name = it } }, containerColor = paint.card,
     )
     LaunchedEffect(Unit) { focus.requestFocus() }
 }

@@ -8,7 +8,7 @@ pub mod resampler;
 pub mod spectrum;
 pub mod stretch;
 
-use edges::{Leave, SoftEdges};
+use edges::{Fader, SoftEdges};
 use eq::EqSource;
 use halo_core::audio_event::AudioEvent;
 use halo_core::media_input::MediaInput;
@@ -24,6 +24,8 @@ use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+/// How often `AudioEvent::NearEnd` comes once a song is near its end.
+const NEAR_END_EVERY: Duration = Duration::from_millis(250);
 /// Remaining audio threshold at which the Worker emits `AudioEvent::NearEnd`.
 /// Must be larger than the maximum crossfade window (12 000 ms) plus the
 /// 250 ms CROSSFADE_TRIGGER_BUFFER so the app layer always has time to act.
@@ -107,9 +109,9 @@ struct CrossfadeState {
 
 struct Worker {
     sink: Sink,
-    /// Ends the sink's sound softly.
-    leave: Leave,
-    fading_out_sink: Option<(Sink, Leave)>,
+    /// The sink's volume, and its soft end. (The `Sink`'s own volume stays 1.)
+    fader: Fader,
+    fading_out_sink: Option<(Sink, Fader)>,
     crossfade: Option<CrossfadeState>,
     track_id: Option<i64>,
     /// Path of the currently-loaded track, kept so the worker can re-open and
@@ -122,8 +124,8 @@ struct Worker {
     source_channels: u16,
     /// Sample counter shared with the current `PositionSource`.
     position_counter: Arc<AtomicU64>,
-    /// True once `AudioEvent::NearEnd` has been sent for the current track.
-    near_end_sent: bool,
+    /// When `AudioEvent::NearEnd` was last sent for the current track.
+    near_end_sent: Option<Instant>,
     volume: f32,
     speed: Arc<SpeedControl>,
     state: Arc<Mutex<PlayerState>>,
@@ -182,13 +184,14 @@ impl Worker {
         } else {
             (elapsed.as_secs_f32() / cf.duration.as_secs_f32()).clamp(0.0, 1.0)
         };
-        self.sink.set_volume(self.volume * progress);
-        if let Some((out, _)) = &self.fading_out_sink {
-            out.set_volume(self.volume * (1.0 - progress));
+        self.fader.set_volume(self.volume * progress);
+        if let Some((_, fader)) = &self.fading_out_sink {
+            fader.set_volume(self.volume * (1.0 - progress));
         }
         if progress >= 1.0 {
-            self.sink.set_volume(self.volume);
-            self.fading_out_sink = None;
+            if let Some((out, fader)) = self.fading_out_sink.take() {
+                let_go(out, fader);
+            }
             self.crossfade = None;
         }
     }
@@ -200,7 +203,7 @@ impl Worker {
         self.seek_base_ms = 0;
         self.source_channels = 0;
         self.position_counter = Arc::new(AtomicU64::new(0));
-        self.near_end_sent = false;
+        self.near_end_sent = None;
         if let Ok(mut buf) = self.spectrum_buf.lock() {
             buf.clear();
         }
@@ -291,13 +294,12 @@ impl PlayerHandle {
                         return;
                     }
                 };
-                sink.set_volume(initial_vol);
                 sink.pause();
                 let _ = init_tx.send(Ok(()));
 
                 let mut worker = Worker {
                     sink,
-                    leave: Leave::default(),
+                    fader: Fader::new(initial_vol),
                     fading_out_sink: None,
                     crossfade: None,
                     track_id: None,
@@ -306,7 +308,7 @@ impl PlayerHandle {
                     seek_base_ms: 0,
                     source_channels: 0,
                     position_counter: Arc::new(AtomicU64::new(0)),
-                    near_end_sent: false,
+                    near_end_sent: None,
                     volume: initial_vol,
                     speed: SpeedControl::new(),
                     state: state_for_thread,
@@ -342,6 +344,7 @@ impl PlayerHandle {
                                 let result = LocalFsInput::open(&path)
                                     .and_then(|i| load_into_worker(&mut worker, &handle, track_id, i, 0, false));
                                 if result.is_ok() {
+                                    worker.duration_ms = file_length(&path).or(worker.duration_ms);
                                     worker.current_path = Some(path);
                                 }
                                 let _ = reply.send(result);
@@ -350,6 +353,7 @@ impl PlayerHandle {
                                 let result = LocalFsInput::open(&path)
                                     .and_then(|i| start_crossfade(&mut worker, &handle, track_id, i, fade_ms));
                                 if result.is_ok() {
+                                    worker.duration_ms = file_length(&path).or(worker.duration_ms);
                                     worker.current_path = Some(path);
                                 }
                                 let _ = reply.send(result);
@@ -378,9 +382,13 @@ impl PlayerHandle {
                                 }
                             }
                             Command::Stop => {
-                                worker.sink.stop();
-                                if let Some((out, _)) = worker.fading_out_sink.take() {
-                                    out.stop();
+                                if worker.sink.is_paused() {
+                                    worker.sink.stop();
+                                } else {
+                                    worker.fader.leave();
+                                }
+                                if let Some((out, fader)) = worker.fading_out_sink.take() {
+                                    let_go(out, fader);
                                 }
                                 worker.crossfade = None;
                                 worker.reset_track_state();
@@ -399,12 +407,7 @@ impl PlayerHandle {
                                     // Always the file anew, never `Sink::try_seek`: that cuts the
                                     // sound mid-wave, decodes on the output's thread, and waits
                                     // for ever if Android has just cut the output off (HAZARDS).
-                                    let near_end_sent = worker.near_end_sent;
                                     let result = load_at(&mut worker, &handle, tid, &path, position_ms);
-                                    if let (Ok(()), Some(d)) = (&result, worker.duration_ms) {
-                                        worker.near_end_sent =
-                                            near_end_sent && d.saturating_sub(position_ms) <= NEAR_END_THRESHOLD_MS;
-                                    }
                                     result.map_err(|e| format!("seek: {e}"))
                                 } else {
                                     Err("seek: no current track".to_string())
@@ -416,7 +419,7 @@ impl PlayerHandle {
                                 let clamped = v.clamp(0.0, 1.0);
                                 worker.volume = clamped;
                                 if worker.crossfade.is_none() {
-                                    worker.sink.set_volume(clamped);
+                                    worker.fader.set_volume(clamped);
                                 }
                             }
                         }
@@ -424,8 +427,9 @@ impl PlayerHandle {
 
                     worker.tick_crossfade();
 
-                    // Emit NearEnd once per track when remaining drops below threshold.
-                    if !worker.near_end_sent {
+                    // Tell the app again and again that the end is near: how near is
+                    // near enough for a crossfade is its business.
+                    if worker.near_end_sent.is_none_or(|at| at.elapsed() >= NEAR_END_EVERY) {
                         if let (Some(tid), Some(duration_ms)) = (worker.track_id, worker.duration_ms) {
                             if worker.status() == PlaybackStatus::Playing {
                                 let pos = worker.current_position_ms();
@@ -435,7 +439,7 @@ impl PlayerHandle {
                                         track_id: tid,
                                         remaining_ms: remaining,
                                     });
-                                    worker.near_end_sent = true;
+                                    worker.near_end_sent = Some(Instant::now());
                                 }
                             }
                         }
@@ -633,7 +637,6 @@ fn rebuild_output(
     let track_id = worker.track_id;
     let path = worker.current_path.clone();
     let pos = worker.current_position_ms();
-    let volume = worker.volume;
 
     // Open the new system-default device first; bail without disrupting
     // playback if it fails (e.g. transient "no default device" during switch).
@@ -660,12 +663,21 @@ fn rebuild_output(
         _ => {
             // Idle: give the worker a fresh paused sink on the new device.
             let sink = Sink::try_new(handle).map_err(|e| e.to_string())?;
-            sink.set_volume(volume);
             sink.pause();
             worker.sink = sink;
         }
     }
     Ok(())
+}
+
+/// The file's length by its own headers. The decoder's isn't to be trusted:
+/// rodio 0.20 gets the part after the full seconds wrong (up to 4 s too long),
+/// and has none for some files.
+fn file_length(path: &Path) -> Option<u64> {
+    use lofty::file::AudioFile;
+    let options = lofty::config::ParseOptions::new().read_tags(false).read_cover_art(false);
+    let file = lofty::probe::Probe::open(path).ok()?.options(options).guess_file_type().ok()?.read().ok()?;
+    Some(file.properties().duration().as_millis() as u64).filter(|ms| *ms > 0)
 }
 
 /// Load a file and start it at `position_ms`, still paused if it was. The seek
@@ -678,6 +690,7 @@ fn load_at(
     position_ms: u64,
 ) -> Result<(), String> {
     let was_paused = worker.sink.is_paused();
+    let length = if worker.current_path.as_deref() == Some(path) { worker.duration_ms } else { file_length(path) };
     let mut decoder = open_decoder(LocalFsInput::open(path)?)?;
     let run_up = position_ms.min(RUN_UP_MS);
     if position_ms > 0 && decoder.try_seek(Duration::from_millis(position_ms - run_up)).is_ok() {
@@ -687,6 +700,7 @@ fn load_at(
         // the failed seek may have moved this one.
         load_into_worker(worker, handle, track_id, LocalFsInput::open(path)?, position_ms, was_paused)?;
     }
+    worker.duration_ms = length.or(worker.duration_ms);
     worker.current_path = Some(path.to_path_buf());
     Ok(())
 }
@@ -703,11 +717,11 @@ fn load_into_worker(
 }
 
 /// Fades a sound out beside what comes next; after that it is gone.
-fn let_go(sink: Sink, leave: Leave) {
+fn let_go(sink: Sink, fader: Fader) {
     if sink.is_paused() {
         sink.stop();
     } else {
-        leave.now();
+        fader.leave();
         sink.detach();
     }
 }
@@ -725,29 +739,28 @@ fn load_decoder(
 ) -> Result<(), String> {
     let counter = Arc::new(AtomicU64::new(0));
     let eq = Arc::clone(&worker.eq_state);
-    let leave = Leave::default();
+    let fader = Fader::new(worker.volume);
     let (source, duration_ms) = decode_resampled(decoder, worker.output_sample_rate, counter.clone(), eq, Arc::clone(&worker.spectrum_buf), skip_ms, Arc::clone(&worker.speed))?;
-    let source = SoftEdges::new(source, leave.clone(), start_ms > 0);
+    let source = SoftEdges::new(source, fader.clone(), start_ms > 0);
     let channels = source.channels();
 
     let new_sink = Sink::try_new(handle).map_err(|e| e.to_string())?;
-    new_sink.set_volume(worker.volume);
     if paused {
         new_sink.pause();
     }
     new_sink.append(source);
 
-    if let Some((out, leave)) = worker.fading_out_sink.take() {
-        let_go(out, leave);
+    if let Some((out, fader)) = worker.fading_out_sink.take() {
+        let_go(out, fader);
     }
     worker.crossfade = None;
-    let_go(std::mem::replace(&mut worker.sink, new_sink), std::mem::replace(&mut worker.leave, leave));
+    let_go(std::mem::replace(&mut worker.sink, new_sink), std::mem::replace(&mut worker.fader, fader));
     worker.track_id = Some(track_id);
     worker.duration_ms = duration_ms;
     worker.seek_base_ms = start_ms;
     worker.source_channels = channels;
     worker.position_counter = counter;
-    worker.near_end_sent = false;
+    worker.near_end_sent = None;
     Ok(())
 }
 
@@ -764,26 +777,25 @@ fn start_crossfade(
 
     let counter = Arc::new(AtomicU64::new(0));
     let eq = Arc::clone(&worker.eq_state);
-    let leave = Leave::default();
+    let fader = Fader::new(0.0);
     let (source, duration_ms) = decode_resampled(open_decoder(input)?, worker.output_sample_rate, counter.clone(), eq, Arc::clone(&worker.spectrum_buf), 0, Arc::clone(&worker.speed))?;
-    let source = SoftEdges::new(source, leave.clone(), false);
+    let source = SoftEdges::new(source, fader.clone(), false);
     let channels = source.channels();
 
     let new_sink = Sink::try_new(handle).map_err(|e| e.to_string())?;
-    new_sink.set_volume(0.0);
     new_sink.append(source);
     if worker.sink.is_paused() {
         new_sink.pause();
     }
 
     // Never keep more than two sinks at once.
-    if let Some((out, leave)) = worker.fading_out_sink.take() {
-        let_go(out, leave);
+    if let Some((out, fader)) = worker.fading_out_sink.take() {
+        let_go(out, fader);
     }
 
     let old_sink = std::mem::replace(&mut worker.sink, new_sink);
-    let old_leave = std::mem::replace(&mut worker.leave, leave);
-    worker.fading_out_sink = Some((old_sink, old_leave));
+    let old_fader = std::mem::replace(&mut worker.fader, fader);
+    worker.fading_out_sink = Some((old_sink, old_fader));
 
     worker.crossfade = Some(CrossfadeState {
         started_at: Instant::now(),
@@ -794,13 +806,43 @@ fn start_crossfade(
     worker.seek_base_ms = 0;
     worker.source_channels = channels;
     worker.position_counter = counter;
-    worker.near_end_sent = false;
+    worker.near_end_sent = None;
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// How loud a tone comes out, against how it went in, in dB.
+    fn heard(hz: f32, eq: &Arc<eq::EqState>) -> f32 {
+        let wave = |i: usize| (i as f32 / 48_000.0 * hz * std::f32::consts::TAU).sin();
+        let tone: Vec<i16> = (0..48_000).flat_map(|i| [(wave(i) * 3000.0) as i16; 2]).collect();
+        let source = Box::new(rodio::buffer::SamplesBuffer::new(2, 48_000, tone));
+        let (out, _) = decode_resampled(source, 48_000, Arc::default(), Arc::clone(eq), Arc::default(), 0, SpeedControl::new()).unwrap();
+        // (The second half: the filters have settled.)
+        let late: Vec<f32> = out.skip(48_000).collect();
+        let rms = (late.iter().map(|s| s * s).sum::<f32>() / late.len() as f32).sqrt();
+        20.0 * (rms / (3000.0 / 32_768.0 / 2f32.sqrt())).log10()
+    }
+
+    #[test]
+    fn each_band_does_what_its_slider_says() {
+        for (i, hz) in eq::BAND_FREQS.into_iter().enumerate() {
+            let state = Arc::new(eq::EqState::new());
+            assert!(heard(hz, &state).abs() < 0.1, "flat at {hz} Hz");
+            for db in [12.0, 6.0, -6.0] {
+                state.set_gain_db(i, db);
+                let got = heard(hz, &state);
+                assert!((got - db).abs() < 0.3, "{db} dB at {hz} Hz: {got}");
+                // Three octaves away it is hardly heard.
+                let far = if hz < 800.0 { hz * 8.0 } else { hz / 8.0 };
+                assert!(heard(far, &state).abs() < 0.7, "{db} dB at {hz} Hz changes {far} Hz");
+            }
+            state.set_bypass(true);
+            assert!(heard(hz, &state).abs() < 0.1, "switched off at {hz} Hz");
+        }
+    }
 
     /// Plays HALO_CLICK_FILE and seeks about in it, for recording what comes out
     /// (HAZARDS, "Clicks when seeking"). HALO_CLICK_PHONE=1: the way a phone does it.
