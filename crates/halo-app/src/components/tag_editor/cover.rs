@@ -1,5 +1,5 @@
 //! Tag editor — cover art for the song or album being edited. The tools (choose an image, take the embedded one, load from a URL,
-//! search MusicBrainz / Cover Art Archive) each end in the crop view
+//! search iTunes and MusicBrainz / Cover Art Archive) each end in the crop view
 //! (`crop.rs`); the result is a pending new cover that Save writes into the
 //! song / album's files, with undo (`tag_editor::cover_changes`).
 

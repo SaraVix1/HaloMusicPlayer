@@ -28,7 +28,8 @@ Every desktop feature on the phone, Android 12 and newer. Two looks, switchable 
    5. **Finer waveform, bit rate and kHz in the player** (branch `feat/finer-wave`): as many thin bars as fit (`waveBars` in `Parts.kt`), `quality` in `screens.rs`.
    6. **Folder view** (branch `feat/folder-view`): Settings → Library, the Folders tab as a tree or as a flat list of every folder with songs (names after Poweramp and Samsung Music; `View`, `flat` in `folder_tree.rs`, pref `library.folder_view`). Phone only: the desktop's Folders page doesn't read it yet.
    7. **Bit depth in the player and the details** (branch `feat/bit-depth`, details on the desktop too): `metadata::bit_depth`, read from the file when asked, so no rescan is needed. Lossless files only; an MP3 stores none.
-   8. **Play / pause show at once** (branch `fix/android-lag`, HAZARDS): in the player and the widgets, also for books with a thousand files. Measured on emulators; left: a look on a real phone.
+   8. **Play / pause show at once** (branch `fix/android-lag`, HAZARDS): in the player and the widgets, also for books with a thousand files. Works on a real phone.
+   9. **Online cover search with a second source** (branch `fix/cover-search`, desktop too, HAZARDS): iTunes beside MusicBrainz, which is often too busy to answer.
 Later: Android Auto, moving the library over from the desktop.
 
 The desktop app's name (branch `feat/desktop-name`): "Halo Music Player" in the title bar, taskbar, tray, Settings and on Windows (`APP_NAME` in `halo-backend/src/lib.rs`); the command stays `halo`. Left: a look on a real Windows PC (Start menu, media panel, Task Manager).

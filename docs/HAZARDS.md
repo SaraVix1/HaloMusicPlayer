@@ -198,6 +198,16 @@ The per-user **session** (`lastfm.session_key` / `lastfm.username` in `app_state
 
 ---
 
+## Cover search: never MusicBrainz alone
+
+**Symptom.** "Search online" for a cover says "No answer", again and again, with a working connection.
+
+**Cause.** MusicBrainz was the only place asked, and can answer "busy" (503) for minutes whatever the client does.
+
+**Fix / rules.** `metadata_editor::search_cover_art` asks Apple's catalogue (iTunes Search API: no key, about 20 requests a minute) at the same time, and waits for a busy MusicBrainz only when Apple found nothing. One silent place is no failure. The album is looked for by its plain name (`plain_album`: no brackets, no web addresses); when no title is the same, once more without the artist, as a song's artist is often only its singer. Apple's picture addresses end in the size (`/1200x1200bb.jpg`); only the Cover Art Archive has `-250` / `-1200`. Deezer's album search came back empty here, so it isn't used. `cargo test -p halo-backend covers_online -- --ignored --nocapture` asks the real ones.
+
+---
+
 ## MusicBrainz: one request per second, with a real User-Agent
 
 **Symptom.** MusicBrainz lookups start failing with HTTP 503, or the client gets blocked.

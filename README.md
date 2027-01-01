@@ -60,7 +60,7 @@ Mini player — track info, and the controls that appear on hover:
 - Star ratings, play counts, skip counts, and last-played tracking
 - Manual playlists with drag-to-reorder
 - Smart playlists — rule-based, auto-updating playlists (by artist, genre, year, rating, play count, date added, duration, etc.), with built-ins like Recently Added, Most Played, Top Rated, Never Played, and Recently Played
-- Full metadata editor: edit all standard tags, plus album art (extract from file, paste a URL, search MusicBrainz, crop/resize/compress) — writes changes back to the actual file
+- Full metadata editor: edit all standard tags, plus album art (extract from file, paste a URL, search online (iTunes, MusicBrainz), crop/resize/compress) — writes changes back to the actual file
 
 ### Last.fm
 - One-click sign-in through your browser; you stay signed in until you log out
