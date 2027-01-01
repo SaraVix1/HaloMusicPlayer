@@ -1,5 +1,6 @@
 pub mod edges;
 pub mod eq;
+pub mod limiter;
 pub mod local_input;
 pub mod media_controls;
 pub mod mp4;
@@ -716,7 +717,7 @@ fn decode_resampled(
     spectrum_buf: SpectrumBuffer,
     skip_ms: u64,
     speed: Arc<SpeedControl>,
-) -> Result<(SpectrumTap<eq::StereoExpander>, Option<u64>), String> {
+) -> Result<(SpectrumTap<limiter::Limiter<eq::StereoExpander>>, Option<u64>), String> {
     let duration_ms = decoder.total_duration().map(|d| d.as_millis() as u64);
     // Apply the skip BEFORE PositionSource so the counter only counts post-seek samples.
     // skip_duration decodes and throws away right here, on the worker's thread: slow for
@@ -731,7 +732,8 @@ fn decode_resampled(
     let stretched = SpeedSource::new(position, speed);
     let eq = EqSource::new(stretched, Arc::clone(&eq_state));
     let expander = eq::StereoExpander::new(eq, eq_state);
-    Ok((SpectrumTap::new(expander, spectrum_buf), duration_ms))
+    let limited = limiter::Limiter::new(expander);
+    Ok((SpectrumTap::new(limited, spectrum_buf), duration_ms))
 }
 
 /// Reopen the output stream on the current system-default device, then resume
