@@ -6,11 +6,13 @@ Sources (crates/halo-app/assets/icons/src/):
   halo-32.svg    hand-tuned on the 32 px grid (also used for 40 px)
   halo-24.svg    hand-tuned on the 24 px grid (also used for 20 px)
   halo-16.svg    hand-tuned on the 16 px grid
+  halo-books.svg the Android app's second icon, Halo Books
 
 Outputs (crates/halo-app/assets/icons/):
   16x16.png … 512x512.png   Linux hicolor, window and tray icons
   icon.ico                  Windows exe / installer / taskbar / tray (16–256)
   icon.icns                 macOS (16–1024)
+and android/app/src/main/res/mipmap-xxxhdpi/books.png
 
 Usage:  python3 scripts/build-icons.py
 Needs:  python3-gi + gir1.2-rsvg-2.0 (librsvg), python3-cairo, python3-pil
@@ -49,8 +51,8 @@ def source_for(size: int) -> Path:
     return SRC / "halo.svg"
 
 
-def render(size: int) -> Image.Image:
-    handle = Rsvg.Handle.new_from_file(str(source_for(size)))
+def render(size: int, source: Path | None = None) -> Image.Image:
+    handle = Rsvg.Handle.new_from_file(str(source or source_for(size)))
     surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, size, size)
     viewport = Rsvg.Rectangle()
     viewport.x, viewport.y, viewport.width, viewport.height = 0, 0, size, size
@@ -61,7 +63,12 @@ def render(size: int) -> Image.Image:
     return Image.open(buf).convert("RGBA")
 
 
+BOOKS = ROOT / "android/app/src/main/res/mipmap-xxxhdpi/books.png"
+
+
 def main() -> int:
+    render(256, SRC / "halo-books.svg").save(BOOKS, optimize=True)
+    print(f"wrote {BOOKS.relative_to(ROOT)}")
     renders = {s: render(s) for s in sorted(set(PNG_SIZES + ICO_SIZES + ICNS_SIZES))}
 
     for s in PNG_SIZES:

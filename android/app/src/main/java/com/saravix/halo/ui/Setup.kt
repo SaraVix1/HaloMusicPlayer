@@ -41,11 +41,11 @@ import uniffi.halo_ffi.Pick
 import uniffi.halo_ffi.Switch
 
 @Composable
-fun AppearancePage(go: Go, room: PaddingValues) {
+fun AppearancePage(onBack: () -> Unit, room: PaddingValues) {
     val app = app
     val look = look
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(room)) {
-        BackBar(say.appearance, go::back)
+        BackBar(say.appearance, onBack)
         Gap(8.dp)
         Together({
             SwitchRow(Ic.Wand, say.automaticLook, say.automaticLookAbout, look.pick == Pick.AUTOMATIC) { on ->

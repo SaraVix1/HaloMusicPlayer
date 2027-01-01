@@ -8,6 +8,9 @@ use std::collections::HashMap;
 
 use halo_backend::audio::stretch::{MAX_SPEED, MIN_SPEED};
 use halo_backend::commands::audiobooks::{self, Book, Bookmark, Chapter, Mode, Progress, Question, Settings};
+use halo_backend::commands::book_page::{
+    back_to_place, bookmark_label, chapter_done, chapter_start, continue_candidate, listened_now, percent, series, skip_target, speed_step,
+};
 use halo_backend::commands::library::Track;
 use iced::widget::{button, column, container, row, slider, text, Space};
 use iced::{Alignment, Element, Length, Padding, Task};
@@ -351,21 +354,6 @@ pub fn update(app: &mut Halo, m: AMsg) -> Task<Message> {
     }
 }
 
-/// `pos + delta` kept inside the file.
-pub fn skip_target(pos_ms: i64, delta_ms: i64, duration_ms: i64) -> i64 {
-    (pos_ms + delta_ms).clamp(0, duration_ms.max(0))
-}
-
-/// "Chapter title · 12:30" — the default name of a new bookmark.
-pub fn bookmark_label(chapters: &[Chapter], track_id: i64, pos_ms: i64) -> String {
-    let title = audiobooks::chapter_at(chapters, track_id, pos_ms).map(|i| chapters[i].title.clone());
-    let at = duration(Some(pos_ms));
-    match title {
-        Some(t) if !t.is_empty() => format!("{t} · {at}"),
-        _ => at,
-    }
-}
-
 // ── Text helpers ──────────────────────────────────────────────────────────────
 
 /// "5h 20m", "42m", "30s".
@@ -411,20 +399,7 @@ fn completed_line(listened: i64, total: i64) -> String {
     if listened >= total {
         return "100% completed".into();
     }
-    format!("{}% completed · {} left", (listened * 100 / total.max(1)).clamp(0, 99), hm(total - listened))
-}
-
-/// Time listened in a book, with the playing file (`live`: track, position) at
-/// its position right now: progress is only saved every few seconds.
-fn listened_now(files: impl Iterator<Item = (i64, i64)>, progress: &HashMap<i64, Progress>, live: Option<(i64, i64)>) -> i64 {
-    files
-        .map(|(id, duration)| match (progress.get(&id), live) {
-            (Some(p), _) if p.finished => duration,
-            (_, Some((cur, pos))) if cur == id => pos.min(duration),
-            (Some(p), _) => p.position_ms.min(duration),
-            (None, _) => 0,
-        })
-        .sum()
+    format!("{}% completed · {} left", percent(listened, total), hm(total - listened))
 }
 
 // ── Books page ────────────────────────────────────────────────────────────────
@@ -459,14 +434,6 @@ pub fn books_view(app: &Halo) -> Element<'_, Message> {
         book_card(b, w.min(196.0))
     }))
     .into()
-}
-
-/// The book to offer under "Continue listening": the most recently listened
-/// one that isn't finished (`get_books` sorts by last listened).
-fn continue_candidate(books: &[Book]) -> Option<&Book> {
-    books
-        .iter()
-        .find(|b| b.last_listened_at.is_some() && b.listened_ms > 0 && b.listened_ms < b.duration_ms)
 }
 
 fn book_cover<'a>(b: &Book, side: f32, radius: f32) -> Element<'a, Message> {
@@ -630,8 +597,7 @@ pub fn book_view<'a>(app: &'a Halo, key: &'a str) -> Element<'a, Message> {
     let temporary = playing && app.player.temporary;
     let first = if temporary {
         let at = d.and_then(|d| d.tracks.iter().position(|t| Some(t.id) == book.resume_track_id));
-        let back = at.map_or_else(|| "Back to my place".to_string(), |i| format!("Back to file {}", i + 1));
-        button(row![icon(Icon::RotateCcw, 14.0), text(back).size(theme::BODY).font(theme::MEDIUM)].spacing(8).align_y(Alignment::Center))
+        button(row![icon(Icon::RotateCcw, 14.0), text(back_to_place(at)).size(theme::BODY).font(theme::MEDIUM)].spacing(8).align_y(Alignment::Center))
             .padding(Padding::from([8.0, 16.0]))
             .style(theme::btn_primary)
             .on_press(am(AMsg::Play(book.key.clone(), None)))
@@ -704,16 +670,6 @@ fn credits(book: &Book) -> Option<String> {
     }
 }
 
-/// "Series, Book 2" / "Series" / "Book 2".
-fn series(book: &Book) -> Option<String> {
-    let part = book.series_part.as_deref().map(|p| format!("Book {p}"));
-    match (book.series.as_deref(), part) {
-        (Some(s), Some(p)) => Some(format!("{s}, {p}")),
-        (Some(s), None) => Some(s.to_string()),
-        (None, p) => p,
-    }
-}
-
 /// The book's description: its first line with "More", or all of it.
 fn description(desc: &str, open: bool) -> Element<'_, Message> {
     let k = t();
@@ -752,16 +708,14 @@ fn chapter_row<'a>(app: &'a Halo, d: &'a Detail, key: &str, i: usize) -> Element
     let cur = current_track_id(app);
     let pos = app.player.player.position_ms as i64;
     let playing = cur.and_then(|id| audiobooks::chapter_at(&d.chapters, id, pos)) == Some(i);
-    let file_chapters = d.chapters.iter().filter(|x| x.track_id == c.track_id).count();
+    let start = chapter_start(&d.chapters, i);
     let p = d.progress.get(&c.track_id).copied();
-    // Done: its file is finished, or the position has passed its end.
-    let done = p.is_some_and(|p| p.finished || (file_chapters > 1 && p.position_ms >= c.end_ms))
-        || (cur == Some(c.track_id) && file_chapters > 1 && pos >= c.end_ms);
+    let done = chapter_done(&d.chapters, i, &d.progress, cur.map(|id| (id, pos)));
     let status: Element<'_, Message> = if done {
         icon(Icon::Check, 14.0).color(k.muted_fg).into()
     } else {
         match p {
-            Some(p) if file_chapters == 1 && p.position_ms > 0 && !playing => {
+            Some(p) if start.is_none() && p.position_ms > 0 && !playing => {
                 container(bar(fraction(p.position_ms, c.end_ms.max(1)), 3.0)).width(48).into()
             }
             _ => Space::new().width(14).into(),
@@ -784,11 +738,9 @@ fn chapter_row<'a>(app: &'a Halo, d: &'a Detail, key: &str, i: usize) -> Element
     ]
     .spacing(12)
     .align_y(Alignment::Center);
-    // A file with one chapter resumes where you were; a chapter inside a file starts at its mark.
-    let on_press = if file_chapters > 1 {
-        am(AMsg::PlayAt(key.to_string(), c.track_id, c.start_ms))
-    } else {
-        am(AMsg::Play(key.to_string(), Some(c.track_id)))
+    let on_press = match start {
+        Some(ms) => am(AMsg::PlayAt(key.to_string(), c.track_id, ms)),
+        None => am(AMsg::Play(key.to_string(), Some(c.track_id))),
     };
     surface(container(r).height(Length::Fill).align_y(Alignment::Center))
         .width(Length::Fill)
@@ -822,18 +774,6 @@ fn bookmark_row<'a>(d: &'a Detail, key: &str, i: usize) -> Element<'a, Message> 
         .interaction(iced::mouse::Interaction::Pointer)
         .style(|s| theme::list_row(false, s.hovered))
         .into()
-}
-
-/// The speed in hundredths, inside the supported range.
-fn round_speed(v: f32) -> f32 {
-    ((v * 100.0).round() / 100.0).clamp(MIN_SPEED, MAX_SPEED)
-}
-
-/// The next speed on the 0.05 grid up (`forward`) or down, inside the range.
-pub fn speed_step(v: f32, forward: bool) -> f32 {
-    let h = (v * 100.0).round() as i32;
-    let next = if forward { (h.div_euclid(5) + 1) * 5 } else { (h - 1).div_euclid(5) * 5 };
-    round_speed(next as f32 / 100.0)
 }
 
 /// Any speed from 0.5× to 3×: a slider (0.01 steps), − / + in steps of 0.05,
@@ -888,47 +828,9 @@ mod tests {
     }
 
     #[test]
-    fn skip_stays_inside_the_file() {
-        assert_eq!(skip_target(100_000, 30_000, 600_000), 130_000);
-        assert_eq!(skip_target(5_000, -15_000, 600_000), 0);
-        assert_eq!(skip_target(595_000, 30_000, 600_000), 600_000);
-    }
-
-    fn ch(track: i64, start: i64, end: i64, title: &str) -> Chapter {
-        Chapter { track_id: track, start_ms: start, end_ms: end, title: title.into() }
-    }
-
-    #[test]
-    fn bookmark_names() {
-        let c = vec![ch(1, 0, 60_000, "Intro"), ch(1, 60_000, 120_000, "")];
-        assert_eq!(bookmark_label(&c, 1, 75_000), "1:15");
-        assert_eq!(bookmark_label(&c, 1, 5_000), "Intro · 0:05");
-        assert_eq!(bookmark_label(&[], 1, 3_725_000), "1:02:05");
-    }
-
-    #[test]
-    fn speed_moves_in_hundredths_inside_the_range() {
-        assert_eq!(round_speed(1.0 + 0.01), 1.01);
-        assert_eq!(round_speed(1.01 - 0.01), 1.0);
-        assert_eq!(round_speed(1.234_567), 1.23);
-        assert_eq!(round_speed(0.5 - 0.01), 0.5);
-        assert_eq!(round_speed(3.0 + 0.01), 3.0);
-    }
-
-    #[test]
     fn reveal_puts_the_row_a_third_down() {
         assert_eq!(reveal_offset(0, 300.0), 0.0);
         assert_eq!(reveal_offset(100, 300.0), 100.0 * ROW_H - 100.0);
-    }
-
-    #[test]
-    fn speed_buttons_move_on_the_005_grid() {
-        assert_eq!(speed_step(1.0, true), 1.05);
-        assert_eq!(speed_step(1.0, false), 0.95);
-        assert_eq!(speed_step(1.03, true), 1.05);
-        assert_eq!(speed_step(1.03, false), 1.0);
-        assert_eq!(speed_step(0.5, false), 0.5);
-        assert_eq!(speed_step(3.0, true), 3.0);
     }
 
     fn book(listened: i64, total: i64, last: Option<&str>) -> Book {
@@ -951,34 +853,10 @@ mod tests {
     }
 
     #[test]
-    fn continue_listening_picks_the_latest_unfinished_book() {
-        let books = vec![
-            book(1000, 1000, Some("2026-12-06 10:00")), // finished
-            book(0, 1000, None),                         // never started
-            book(500, 1000, Some("2026-12-05 10:00")),   // the one
-            book(200, 1000, Some("2026-12-01 10:00")),
-        ];
-        assert_eq!(continue_candidate(&books).map(|b| b.listened_ms), Some(500));
-        assert!(continue_candidate(&books[..2]).is_none());
-    }
-
-    #[test]
     fn completed_text() {
         assert_eq!(completed_line(1_512_000, 3_600_000), "42% completed · 34m left");
         assert_eq!(completed_line(3_599_000, 3_600_000), "99% completed · 1s left");
         assert_eq!(completed_line(3_600_000, 3_600_000), "100% completed");
-    }
-
-    #[test]
-    fn the_playing_file_counts_at_its_live_position() {
-        let files = [(1, 100), (2, 100), (3, 100)];
-        let saved = |position_ms, finished| Progress { position_ms, finished };
-        let progress = HashMap::from([(1, saved(0, true)), (2, saved(20, false))]);
-        let sum = |live| listened_now(files.into_iter(), &progress, live);
-        assert_eq!(sum(None), 120);
-        assert_eq!(sum(Some((2, 50))), 150);
-        assert_eq!(sum(Some((3, 5))), 125, "not saved yet");
-        assert_eq!(sum(Some((1, 30))), 120, "a completed file stays completed");
     }
 
     #[test]

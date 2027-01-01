@@ -314,6 +314,7 @@ fn confirm(c: &Confirm) -> Element<'_, Message> {
 fn book_jump(q: &halo_backend::commands::audiobooks::Question) -> Element<'_, Message> {
     use super::audiobooks::{am, AMsg};
     use halo_backend::commands::audiobooks::Mode;
+    let words = halo_backend::commands::book_page::jump_texts(q);
     let answer = |ic: Icon, title: &'static str, what: String, mode: Mode| {
         button(
             row![
@@ -329,12 +330,12 @@ fn book_jump(q: &halo_backend::commands::audiobooks::Question) -> Element<'_, Me
         .on_press(am(AMsg::Jump(q.clone(), mode)))
     };
     let body = column![
-        ui::muted(format!("You are at file {}. Play file {}?", q.at, q.to), theme::BODY),
-        answer(Icon::Headphones, "Temporary listening", format!("Your progress stays at file {}.", q.at), Mode::Temporary),
-        answer(Icon::BookmarkPlus, "Regular progress", format!("Your progress moves to file {}.", q.to), Mode::Progress),
+        ui::muted(words.text, theme::BODY),
+        answer(Icon::Headphones, words.temporary, words.temporary_about, Mode::Temporary),
+        answer(Icon::BookmarkPlus, words.regular, words.regular_about, Mode::Progress),
     ]
     .spacing(12);
-    modal("Play another file?", body, None, 384.0, dm(DMsg::Close))
+    modal(words.title, body, None, 384.0, dm(DMsg::Close))
 }
 
 // ── Song info (read-only) ─────────────────────────────────────────────────────

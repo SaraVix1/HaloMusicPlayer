@@ -563,7 +563,8 @@ pub fn view(app: &Halo) -> Element<'_, Message> {
 
 /// − 1.25× + for the playing book (0.05 steps; click the value for 1×).
 fn book_speed<'a>(speed: f32, key: String) -> Element<'a, Message> {
-    use crate::pages::audiobooks::{am, speed_step, AMsg};
+    use crate::pages::audiobooks::{am, AMsg};
+    use halo_backend::commands::book_page::speed_step;
     use halo_backend::audio::stretch::{MAX_SPEED, MIN_SPEED};
     let set = move |v: f32| am(AMsg::SetSpeed(key.clone(), v));
     let step = |ic: Icon, forward: bool, enabled: bool, label: &'static str| {
@@ -600,7 +601,7 @@ fn sleep_timer(app: &Halo) -> Element<'_, Message> {
 
     let mut label = row![icon(Icon::Moon, 15.0)].spacing(4).align_y(Alignment::Center);
     if active && s.end_of_song {
-        label = label.push(text("EOS").size(theme::SMALL).line_height(1.0));
+        label = label.push(text(if app.player.book.is_some() { "EOC" } else { "EOS" }).size(theme::SMALL).line_height(1.0));
     } else if active {
         if let Some(rem) = s.remaining_secs {
             label = label.push(text(countdown(rem)).size(theme::SMALL).line_height(1.0));
@@ -654,7 +655,7 @@ fn sleep_timer(app: &Halo) -> Element<'_, Message> {
             }
             grid = grid.push(r);
         }
-        let eos = button(text("End of current song").size(theme::SMALL))
+        let eos = button(text(if app.player.book.is_some() { "End of this chapter" } else { "End of current song" }).size(theme::SMALL))
             .width(Length::Fill)
             .padding(Padding::from([6.0, 8.0]))
             .style(theme::btn_chip(active && s.end_of_song, theme::R_XS))

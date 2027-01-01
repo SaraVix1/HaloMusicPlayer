@@ -27,6 +27,20 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <!-- The audiobooks, as an app of their own: there once Rust says they are on (App.kt). -->
+        <activity
+            android:name=".BooksActivity"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/books"
+            android:label="Halo Books"
+            android:launchMode="singleTask"
+            android:taskAffinity=".books">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
         <service
             android:name=".PlaybackService"
             android:exported="true"

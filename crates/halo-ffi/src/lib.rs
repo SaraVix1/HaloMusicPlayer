@@ -7,6 +7,7 @@
 
 #[cfg(target_os = "android")]
 mod android;
+mod books;
 mod details;
 mod lastfm;
 mod lyrics;
@@ -17,6 +18,7 @@ mod sound;
 mod words;
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -24,12 +26,15 @@ use std::time::{Duration, Instant};
 use halo_backend::audio::output::{self, Route};
 use halo_backend::audio::PlaybackStatus;
 use halo_backend::commands::player::FullPlayerState;
-use halo_backend::commands::{eq, folders, library, lyrics as words_of, player, playlists as lists, scan, search, sessions, sleep_timer, stats};
+use halo_backend::commands::{audiobooks, eq, folders, library, lyrics as words_of, player, playlists as lists, scan, search, sessions, sleep_timer, stats};
 use halo_backend::looks::{self, Colors, Mode, Pick, Switch};
 use halo_backend::phone::{self, PhoneEvent};
 use halo_backend::{AppPaths, Backend, BackendEvent};
 use halo_core::queue::RepeatMode;
 
+use sessions::QueueEdit;
+
+use books::{BookAction, BookFolder, BookKeys, BookNow, BookSettings, BookTile, BookView, JumpView};
 use details::Details;
 use lastfm::LastfmView;
 use lyrics::{LyricsHits, LyricsQuery, LyricsView, SourceView};
@@ -84,6 +89,8 @@ pub enum Repeat {
 /// What the user or Android wants.
 #[derive(uniffi::Enum)]
 pub enum Action {
+    /// In Halo Books, or about it.
+    Book { act: BookAction },
     /// From the row `from` on ([`screens::Song::key`]), or from the start.
     PlayList { list: Group, from: Option<i64> },
     /// In a new random order, with shuffle on.
@@ -92,14 +99,22 @@ pub enum Action {
     PlaySong { id: i64 },
     /// Goes on with the music where it stopped, or pauses it.
     Resume,
+    // Android's controls: what plays, music or a book.
     Play,
     Pause,
+    Stop,
+    Shuffle { on: bool },
+    ControlNext,
+    ControlPrevious,
+    /// As [`Listener::controls`] counts: in a book's chapter.
+    ControlSeek { ms: u64 },
+    /// A book's seconds.
+    ControlSkip { forward: bool },
+    // Halo's own player: the music, which comes back when a book plays.
     Toggle,
     Next,
     Previous,
-    Stop,
     Seek { ms: u64 },
-    Shuffle { on: bool },
     ToggleShuffle,
     /// Off, all, one, off …
     NextRepeat,
@@ -258,6 +273,8 @@ pub struct PlayerView {
     pub repeat: Repeat,
     /// "This song"
     pub repeat_text: String,
+    /// A book plays (only for Android's controls).
+    pub book: Option<BookKeys>,
 }
 
 #[derive(uniffi::Record)]
@@ -277,11 +294,19 @@ pub struct Scanning {
 /// Called from Halo's threads, never the screen's.
 #[uniffi::export(with_foreign)]
 pub trait Listener: Send + Sync {
-    /// For the screen: also as the position moves.
+    /// For Halo's screens: the music, also as the position moves. While a book
+    /// plays, the song that waits.
     fn player(&self, view: PlayerView);
-    /// For Android's media controls, which count the position on by
-    /// themselves: only when something else changed or the position jumped.
+    /// For Halo Books: the book that plays or was last heard.
+    fn book(&self, view: Option<BookNow>);
+    /// For Android's media controls: what plays, music or a book. They count
+    /// the position on by themselves: only when something else changed or the
+    /// position jumped.
     fn controls(&self, view: PlayerView);
+    /// A book, its progress or a setting changed. `on`: Halo Books is there.
+    fn books(&self, on: bool);
+    /// How to play another file of a book.
+    fn ask(&self, question: JumpView);
     fn library(&self);
     /// Another look, or other colours.
     fn look(&self);
@@ -321,6 +346,7 @@ impl Halo {
             cache_dir: PathBuf::from(places.cache),
         })?;
         listen(&backend, Arc::clone(&listener))?;
+        listener.books(audiobooks::get_settings(backend.db())?.enabled);
         let todo = work(&backend, listener)?;
         backend.handle_launch_files(Vec::new());
         Ok(Arc::new(Self { backend, todo: Mutex::new(todo) }))
@@ -333,17 +359,46 @@ impl Halo {
     }
 
     pub fn player(&self) -> Result<PlayerView, Problem> {
-        Ok(view(&player::get_player_state(self.backend.clone())?))
+        Ok(music(&player::get_player_state(self.backend.clone())?, &self.backend)?)
     }
 
-    /// The look for this phone, in the colours of the playing song.
-    pub fn look(&self, phone: Phone) -> Result<Look, Problem> {
-        let cover = player::get_player_state(self.backend.clone())?.current_track.and_then(|t| t.album_art_path);
+    /// The look for this phone, in the colours of the song, or in `books` of
+    /// the book, that plays or waits.
+    pub fn look(&self, phone: Phone, books: bool) -> Result<Look, Problem> {
+        let s = player::get_player_state(self.backend.clone())?;
+        let cover = if books {
+            books::now(&s, &self.backend)?.and_then(|b| b.cover)
+        } else {
+            music(&s, &self.backend)?.now.and_then(|n| n.cover)
+        };
         Ok(looks::look(&phone, cover.as_deref(), self.backend.db())?)
     }
 
     pub fn home(&self) -> Result<HomeView, Problem> {
         Ok(screens::home(&self.backend)?)
+    }
+
+    /// `text`: what is searched for; empty: every book.
+    pub fn books(&self, text: String) -> Result<Vec<BookTile>, Problem> {
+        Ok(books::list(&text, &self.backend)?)
+    }
+
+    pub fn book(&self, key: String) -> Result<BookView, Problem> {
+        Ok(books::view(&key, &self.backend)?)
+    }
+
+    /// The seconds of its buttons.
+    pub fn book_keys(&self, key: String) -> Result<BookKeys, Problem> {
+        Ok(books::keys(&key, &self.backend)?)
+    }
+
+    pub fn book_settings(&self) -> Result<BookSettings, Problem> {
+        Ok(books::settings(&self.backend)?)
+    }
+
+    /// Slow: looks through the phone's folders.
+    pub fn other_book_folders(&self) -> Result<Vec<BookFolder>, Problem> {
+        Ok(books::other_folders(&self.backend)?)
     }
 
     pub fn songs(&self, list: Group) -> Result<SongList, Problem> {
@@ -455,7 +510,7 @@ fn work(backend: &Backend, listener: Arc<dyn Listener>) -> Result<Sender<Action>
             while let Ok(action) = rx.recv() {
                 let queue = matches!(
                     action,
-                    Action::PlayNext { .. } | Action::AddToQueue { .. } | Action::Unqueue { .. } | Action::MoveUpNext { .. } | Action::ClearUpNext
+                    Action::PlayNext { .. } | Action::AddToQueue { .. } | Action::Unqueue { .. } | Action::MoveUpNext { .. } | Action::ClearUpNext | Action::ToggleShuffle
                 );
                 // One bad file must not take the controls away.
                 let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| act(&app, action, &listener)));
@@ -463,6 +518,7 @@ fn work(backend: &Backend, listener: Arc<dyn Listener>) -> Result<Sender<Action>
                 if let Err(e) = done {
                     listener.problem(e);
                 }
+                WAITING_STALE.store(true, Ordering::Relaxed);
                 if queue {
                     listener.queue();
                 }
@@ -475,6 +531,7 @@ fn work(backend: &Backend, listener: Arc<dyn Listener>) -> Result<Sender<Action>
 fn act(app: &Backend, action: Action, listener: &Arc<dyn Listener>) -> Result<(), String> {
     let b = || app.clone();
     match action {
+        Action::Book { act } => books::act(app, act, listener, || scan_aside(app, listener)),
         Action::PlayList { list, from } => {
             let (ids, start) = screens::to_play(&list, from, false, app)?;
             player::set_queue_and_play(b(), ids, start)
@@ -488,33 +545,51 @@ fn act(app: &Backend, action: Action, listener: &Arc<dyn Listener>) -> Result<()
         Action::Resume => sessions::resume_music(app),
         Action::Play => phone::play(app),
         Action::Pause => phone::pause(app),
+        Action::ControlNext => player::next_track(b()),
+        Action::ControlPrevious => player::previous_track(b()),
+        Action::ControlSeek { ms } => match player::get_player_state(b())?.book {
+            Some(key) => books::act(app, BookAction::Seek { key, ms }, listener, || Ok(())),
+            None => player::seek_to(b(), ms),
+        },
+        Action::ControlSkip { forward } => match player::get_player_state(b())?.book {
+            Some(key) => books::act(app, BookAction::Skip { key, forward }, listener, || Ok(())),
+            None => Ok(()),
+        },
         Action::Toggle => {
-            if app.player().snapshot().status == PlaybackStatus::Playing {
+            if sessions::take_over(app)? {
+                Ok(())
+            } else if app.player().snapshot().status == PlaybackStatus::Playing {
                 phone::pause(app)
             } else {
                 phone::play(app)
             }
         }
-        Action::Next => player::next_track(b()),
-        Action::Previous => player::previous_track(b()),
+        Action::Next => sessions::take_over(app).and_then(|_| player::next_track(b())),
+        Action::Previous => sessions::take_over(app).and_then(|_| player::previous_track(b())),
         // Android stops players it may want to go on with later: keep the place.
         Action::Stop => phone::pause(app),
-        Action::Seek { ms } => player::seek_to(b(), ms),
+        Action::Seek { ms } => sessions::take_over(app).and_then(|_| player::seek_to(b(), ms)),
         Action::Shuffle { on } => player::set_shuffle(b(), on),
-        Action::ToggleShuffle => player::set_shuffle(b(), !player::get_player_state(b())?.shuffle),
+        Action::ToggleShuffle => {
+            player::set_shuffle(b(), !music(&player::get_player_state(b())?, app)?.shuffle)?;
+            refresh(app);
+            Ok(())
+        }
         Action::NextRepeat => {
-            let next = match player::get_player_state(b())?.repeat {
-                RepeatMode::Off => RepeatMode::All,
-                RepeatMode::All => RepeatMode::One,
-                RepeatMode::One => RepeatMode::Off,
+            let next = match music(&player::get_player_state(b())?, app)?.repeat {
+                Repeat::Off => RepeatMode::All,
+                Repeat::All => RepeatMode::One,
+                Repeat::One => RepeatMode::Off,
             };
-            player::set_repeat(b(), next)
+            player::set_repeat(b(), next)?;
+            refresh(app);
+            Ok(())
         }
         Action::PlayNext { id } => player::insert_next(b(), vec![id]).map(|_| listener.done("Plays next".into())),
         Action::AddToQueue { id } => player::add_to_queue(b(), id).map(|()| listener.done("Added to the queue".into())),
-        Action::Unqueue { entry } => player::remove_from_queue(b(), entry),
-        Action::MoveUpNext { from, to } => player::move_up_next(b(), from as usize, to as usize),
-        Action::ClearUpNext => player::clear_up_next(b()),
+        Action::Unqueue { entry } => sessions::edit_music(app, QueueEdit::Remove(entry)),
+        Action::MoveUpNext { from, to } => sessions::edit_music(app, QueueEdit::Move(from as usize, to as usize)),
+        Action::ClearUpNext => sessions::edit_music(app, QueueEdit::Clear),
         Action::NewPlaylist { name, smart, song } => {
             let list = playlists::create(&name, smart, song, app.db())?;
             listener.library();
@@ -541,7 +616,9 @@ fn act(app: &Backend, action: Action, listener: &Arc<dyn Listener>) -> Result<()
         Action::SaveRules { id, draft } => playlists::save_rules(id, &draft, app.db()).map(|()| listener.library()),
         Action::SaveLyrics { song, text } => words_of::save_lyrics(app.db(), song, text).map(|()| listener.library()),
         Action::PlayFrom { song, ms } => {
-            if player::get_player_state(b())?.current_track.map(|t| t.track_id) != Some(song) {
+            if music(&player::get_player_state(b())?, app)?.now.map(|t| t.song) == Some(song) {
+                sessions::take_over(app)?;
+            } else {
                 player::play_now(b(), song)?;
             }
             player::seek_to(b(), ms)
@@ -572,7 +649,7 @@ fn act(app: &Backend, action: Action, listener: &Arc<dyn Listener>) -> Result<()
         Action::Stars { song, stars } => {
             let same = library::get_track(song, app.db())?.rating == i64::from(stars);
             stats::set_rating(b(), song, if same { 0 } else { stars.into() })?;
-            player::emit_state(app);
+            refresh(app);
             listener.library();
             Ok(())
         }
@@ -592,11 +669,13 @@ fn act(app: &Backend, action: Action, listener: &Arc<dyn Listener>) -> Result<()
         Action::RemoveFolder { id } => folders::remove_folder(id, b(), app.db()),
         Action::Scan => scan_aside(app, listener),
         Action::MusicAllowed { storage } => {
+            phone::set_storage(Path::new(&storage));
             if folders::get_folders(app.db())?.is_empty() {
                 for path in phone::usual_folders(Path::new(&storage)) {
                     folders::add_folder(path, b(), app.db())?;
                 }
             }
+            phone::add_books_folder(app)?;
             scan_aside(app, listener)
         }
         Action::SoundTaken => phone::handle(app, PhoneEvent::SoundTaken),
@@ -613,7 +692,14 @@ fn scan_aside(app: &Backend, listener: &Arc<dyn Listener>) -> Result<(), String>
     std::thread::Builder::new()
         .name("halo-scan".into())
         .spawn(move || {
-            if let Err(e) = scan::scan_library(app.clone(), false) {
+            // (Both apps look when they open: one after the other.)
+            static ONE: Mutex<()> = Mutex::new(());
+            let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+            let books = || match audiobooks::get_settings(app.db())? {
+                s if s.enabled && !s.folders.is_empty() => audiobooks::rescan(app.clone()).map(|_| ()),
+                _ => Ok(()),
+            };
+            if let Err(e) = scan::scan_library(app.clone(), false).and_then(|_| books()) {
                 listener.problem(e);
                 listener.scanning(None);
             }
@@ -625,34 +711,135 @@ fn scan_aside(app: &Backend, listener: &Arc<dyn Listener>) -> Result<(), String>
         .map_err(|e| e.to_string())
 }
 
+/// The waiting music may have changed: look again.
+static WAITING_STALE: AtomicBool = AtomicBool::new(false);
+
+/// Shows a change that isn't the player's own.
+fn refresh(app: &Backend) {
+    WAITING_STALE.store(true, Ordering::Relaxed);
+    player::emit_state(app);
+}
+
+/// Halo's own player: the music, also while a book plays.
+fn music(s: &FullPlayerState, app: &Backend) -> Result<PlayerView, String> {
+    let Some(w) = sessions::waiting_music(app)? else {
+        let mut v = view(s);
+        if s.player.track_id.is_none() && v.now.is_some() {
+            v.position_ms = sessions::saved_position(app)? as u64;
+        }
+        return Ok(v);
+    };
+    let mut waiting = s.clone();
+    waiting.player.status = PlaybackStatus::Paused;
+    waiting.player.position_ms = w.position_ms as u64;
+    waiting.player.duration_ms = None;
+    waiting.player.speed = 1.0;
+    waiting.current_track = w.track;
+    waiting.shuffle = w.shuffle;
+    waiting.repeat = w.repeat;
+    Ok(view(&waiting))
+}
+
+/// What Android's controls show of a book: its chapter as the song.
+fn book_controls(s: &FullPlayerState, now: &BookNow, app: &Backend) -> Result<PlayerView, String> {
+    let v = view(s);
+    let file = v.now.as_ref().map_or(0, |n| n.song);
+    Ok(PlayerView {
+        now: Some(Playing {
+            // Each chapter one of its own, though several can share a file.
+            song: file * 10_000 + i64::from(now.chapter),
+            title: now.chapter_title.clone(),
+            artist: now.title.clone(),
+            album: now.title.clone(),
+            cover: now.cover.clone(),
+            length_ms: now.length_ms,
+            stars: 0,
+            format: String::new(),
+            more: String::new(),
+        }),
+        position_ms: now.ms,
+        book: Some(books::keys(&now.key, app)?),
+        ..v
+    })
+}
+
+/// A book plays; the queue's place and length; shuffle; the song.
+type Place = (bool, Option<i64>, i64, bool, Option<i64>);
+
 /// Passes on what the backend reports.
 fn listen(backend: &Backend, listener: Arc<dyn Listener>) -> Result<(), String> {
     let mut events = backend.take_events().ok_or("Halo is already running")?;
+    let app = backend.clone();
     std::thread::Builder::new()
         .name("halo-events".into())
         .spawn(move || {
             let mut shown: Option<(PlayerView, Instant)> = None;
-            let mut place = None;
+            let mut place: Option<Place> = None;
+            let mut covers = None;
+            let mut song: Option<PlayerView> = None;
+            let mut book: Option<Option<BookNow>> = None;
+            let mut file = None;
             while let Some(event) = events.blocking_recv() {
                 match event {
                     BackendEvent::PlayerState(s) => {
-                        let v = view(&s);
-                        let now = Some((s.current_index, s.queue_length, s.shuffle, v.now.as_ref().map(|n| n.song)));
-                        if place != now {
-                            place = now;
+                        let at = s.book.clone().map(|b| (b, s.player.track_id));
+                        if file != at {
+                            // The file before may be done, or the book was left at its place.
+                            file = at;
+                            books::forget();
+                            listener.books(audiobooks::get_settings(app.db()).is_ok_and(|s| s.enabled));
+                        }
+                        // (The waiting music doesn't move: read once.)
+                        let stale = WAITING_STALE.swap(false, Ordering::Relaxed);
+                        let v = match &song {
+                            Some(v) if s.book.is_some() && !stale && place.as_ref().is_some_and(|(b, ..)| *b) => v.clone(),
+                            _ => music(&s, &app).unwrap_or_else(|_| view(&s)),
+                        };
+                        let b = books::now(&s, &app).unwrap_or(None);
+                        let now = match s.book {
+                            Some(_) => (true, None, 0, v.shuffle, v.now.as_ref().map(|n| n.song)),
+                            None => (false, s.current_index, s.queue_length, s.shuffle, v.now.as_ref().map(|n| n.song)),
+                        };
+                        if place.as_ref() != Some(&now) {
+                            place = Some(now);
                             listener.queue();
                         }
-                        let cover = |v: &PlayerView| v.now.as_ref().and_then(|n| n.cover.clone());
-                        if shown.as_ref().map(|(old, _)| cover(old)) != Some(cover(&v)) {
+                        let cover = Some((v.now.as_ref().and_then(|n| n.cover.clone()), b.as_ref().and_then(|b| b.cover.clone())));
+                        if covers != cover {
+                            covers = cover;
                             listener.look();
                         }
-                        if !shown.as_ref().is_some_and(|(old, at)| goes_on(old, at.elapsed(), &v)) {
-                            shown = Some((v.clone(), Instant::now()));
-                            listener.controls(v.clone());
+                        let c = match (&s.book, &b) {
+                            (Some(_), Some(b)) => book_controls(&s, b, &app).unwrap_or_else(|_| view(&s)),
+                            _ => v.clone(),
+                        };
+                        if !shown.as_ref().is_some_and(|(old, at)| goes_on(old, at.elapsed(), &c)) {
+                            shown = Some((c.clone(), Instant::now()));
+                            listener.controls(c);
                         }
-                        listener.player(v);
+                        if song.as_ref() != Some(&v) {
+                            song = Some(v.clone());
+                            listener.player(v);
+                        }
+                        if book.as_ref() != Some(&b) {
+                            if book.as_ref().map(|b| b.as_ref().map(|b| (&b.key, b.chapter))) != Some(b.as_ref().map(|b| (&b.key, b.chapter))) {
+                                listener.books(audiobooks::get_settings(app.db()).is_ok_and(|s| s.enabled));
+                            }
+                            book = Some(b.clone());
+                            listener.book(b);
+                        }
                     }
-                    BackendEvent::LibraryChanged => listener.library(),
+                    BackendEvent::LibraryChanged => {
+                        books::forget();
+                        listener.books(audiobooks::get_settings(app.db()).is_ok_and(|s| s.enabled));
+                        listener.library();
+                        refresh(&app);
+                    }
+                    BackendEvent::BookProgress => {
+                        books::forget();
+                        listener.books(audiobooks::get_settings(app.db()).is_ok_and(|s| s.enabled));
+                        refresh(&app);
+                    }
                     BackendEvent::EqStateChanged(_) => listener.sound(),
                     BackendEvent::SleepTimer(_) => listener.sleep(),
                     BackendEvent::ScanProgress(p) => {
@@ -708,6 +895,7 @@ fn view(s: &FullPlayerState) -> PlayerView {
             RepeatMode::One => "This song",
         }
         .into(),
+        book: None,
     }
 }
 
@@ -740,7 +928,7 @@ mod tests {
     use super::*;
 
     fn at(position_ms: u64, is_playing: bool) -> PlayerView {
-        PlayerView { now: None, is_playing, position_ms, speed: 1.0, shuffle: false, repeat: Repeat::Off, repeat_text: String::new() }
+        PlayerView { now: None, is_playing, position_ms, speed: 1.0, shuffle: false, repeat: Repeat::Off, repeat_text: String::new(), book: None }
     }
 
     #[test]

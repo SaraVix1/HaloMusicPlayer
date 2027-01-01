@@ -3,13 +3,14 @@
 //! The Android app only reports what happened; what Halo does about it is
 //! decided here.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 
 use crate::audio::output::{self, Route};
 use crate::audio::PlaybackStatus;
 use crate::backend::{Backend, BackendEvent};
-use crate::commands::{eq, player};
+use crate::commands::{audiobooks, eq, player};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum PhoneEvent {
@@ -91,9 +92,120 @@ pub fn usual_folders(storage: &Path) -> Vec<String> {
         .collect()
 }
 
+// ── Audiobooks ───────────────────────────────────────────────────────────────
+
+/// The shared storage, once the app may read it.
+static STORAGE: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+pub fn set_storage(path: &Path) {
+    if let Ok(mut s) = STORAGE.lock() {
+        *s = Some(path.to_path_buf());
+    }
+}
+
+pub fn storage() -> Option<PathBuf> {
+    STORAGE.lock().ok()?.clone()
+}
+
+/// Android's own folder for books was added (once: removed, it stays away).
+const FOLDER_ADDED: &str = "audiobooks.phone_folder";
+/// The offer to turn audiobooks on was answered.
+const OFFERED: &str = "audiobooks.offered";
+
+fn saved(app: &Backend, key: &str) -> Result<bool, String> {
+    let conn = app.db().lock().map_err(|e| e.to_string())?;
+    Ok(player::read_string(&conn, key).is_some())
+}
+
+fn save(app: &Backend, key: &str) -> Result<(), String> {
+    let conn = app.db().lock().map_err(|e| e.to_string())?;
+    player::write_string(&conn, key, "1")
+}
+
+/// With audiobooks on, Android's "Audiobooks" folder is looked in too. Was it added now?
+pub fn add_books_folder(app: &Backend) -> Result<bool, String> {
+    let now = audiobooks::get_settings(app.db())?;
+    let Some(folder) = storage().map(|s| s.join("Audiobooks")).filter(|f| f.is_dir()) else { return Ok(false) };
+    if !now.enabled || saved(app, FOLDER_ADDED)? {
+        return Ok(false);
+    }
+    let mut folders = now.folders;
+    folders.push(folder.to_string_lossy().into_owned());
+    audiobooks::set_folders(app, folders)?;
+    save(app, FOLDER_ADDED)?;
+    Ok(true)
+}
+
+/// Offer to turn audiobooks on: there are some, and nobody answered yet.
+pub fn offer_books(app: &Backend) -> Result<bool, String> {
+    if audiobooks::get_settings(app.db())?.enabled || saved(app, OFFERED)? {
+        return Ok(false);
+    }
+    if storage().is_some_and(|s| has_audio(&s.join("Audiobooks"), 3)) {
+        return Ok(true);
+    }
+    let conn = app.db().lock().map_err(|e| e.to_string())?;
+    audiobooks::any_books(&conn)
+}
+
+pub fn answer_offer(app: &Backend) -> Result<(), String> {
+    save(app, OFFERED)
+}
+
+fn is_audio(path: &Path) -> bool {
+    const KINDS: [&str; 11] = ["mp3", "m4a", "m4b", "flac", "ogg", "opus", "aac", "wav", "wma", "aiff", "aif"];
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| KINDS.contains(&e.to_ascii_lowercase().as_str()))
+}
+
+/// The folders in `path` that can hold songs (hidden ones and apps' own can't), by name.
+fn folders_in(path: &Path) -> Vec<PathBuf> {
+    let Ok(all) = std::fs::read_dir(path) else { return Vec::new() };
+    let mut found: Vec<PathBuf> = all
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
+        .map(|e| e.path())
+        .collect();
+    found.sort_by_key(|p| p.to_string_lossy().to_lowercase());
+    found
+}
+
+fn has_audio(path: &Path, deep: usize) -> bool {
+    std::fs::read_dir(path).is_ok_and(|all| all.flatten().any(|e| is_audio(&e.path())))
+        || (deep > 0 && folders_in(path).iter().any(|f| has_audio(f, deep - 1)))
+}
+
+/// The folders under the shared storage with songs in them or below, the outer
+/// ones first: to choose where books are. `deep`: levels of folders to offer.
+pub fn audio_folders(storage: &Path, deep: usize) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    for f in folders_in(storage).into_iter().filter(|f| *f != storage.join("Android")) {
+        if has_audio(&f, 4) {
+            let below = if deep > 1 { audio_folders(&f, deep - 1) } else { Vec::new() };
+            found.push(f);
+            found.extend(below);
+        }
+    }
+    found
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn folders_with_songs_can_hold_books() {
+        let root = std::env::temp_dir().join(format!("halo-test-folders-{}", std::process::id()));
+        for f in ["Audiobooks/Dune/01.MP3", "Audiobooks/Emma/cd1/a.m4b", "Pictures/x.jpg", "Android/media/y.mp3", ".trash/z.mp3", "Music/s.flac"] {
+            let f = root.join(f);
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(f, "").unwrap();
+        }
+        let found = audio_folders(&root, 2);
+        let names: Vec<_> = found.iter().map(|f| f.strip_prefix(&root).unwrap().to_string_lossy().replace('\\', "/")).collect();
+        assert_eq!(names, ["Audiobooks", "Audiobooks/Dune", "Audiobooks/Emma", "Music"]);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 
     #[test]
     fn a_call_pauses_and_goes_on() {

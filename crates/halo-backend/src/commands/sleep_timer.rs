@@ -16,6 +16,8 @@ pub struct SleepTimerInner {
     pub pre_fade_volume: f32,
     /// To the end of the song: what was left of it when the fade began.
     pub fade_ms: u64,
+    /// The chapter to stop after: its file, where it ends, and the last position seen.
+    chapter: Option<(i64, i64, i64)>,
 }
 
 impl SleepTimerInner {
@@ -27,6 +29,7 @@ impl SleepTimerInner {
         self.fade_started_at = None;
         self.pre_fade_volume = 0.75;
         self.fade_ms = 0;
+        self.chapter = None;
     }
 }
 
@@ -48,6 +51,7 @@ impl SleepTimer {
             fade_started_at: None,
             pre_fade_volume: 0.75,
             fade_ms: 0,
+            chapter: None,
         }))
     }
 }
@@ -138,10 +142,30 @@ pub fn waits_for_song_end(app: &Backend) -> bool {
     app.state::<SleepTimer>().0.lock().is_ok_and(|st| st.active && st.end_of_song)
 }
 
+/// This long before a chapter's end (as heard) the ticker waits for it: longer than a tick.
+const CHAPTER_WAIT_MS: f32 = 450.0;
+
+/// How long to wait before stopping at a chapter's end (`None`: not yet).
+/// `now` and `before`: file, the chapter's end, position. `before` catches an
+/// end that passed between two ticks; a jump to the next chapter is no end.
+fn chapter_wait(now: Option<(i64, i64, i64)>, before: Option<(i64, i64, i64)>, speed: f32) -> Option<u64> {
+    let heard = |ms: i64| ms as f32 / speed.max(0.1);
+    if let Some((file, end, pos)) = before {
+        let passed = now.is_none_or(|n| n.0 == file && n.1 != end && n.2 >= end && heard(n.2 - end) < 1000.0);
+        if passed && heard(end - pos) < 1000.0 {
+            return Some(0);
+        }
+    }
+    let (_, end, pos) = now?;
+    (heard(end - pos) <= CHAPTER_WAIT_MS).then(|| heard((end - pos).max(0)) as u64)
+}
+
 /// Called every 250 ms by the ticker. Drives the deadline countdown and fade-out volume ramp.
 pub fn tick(app: &Backend) {
     let timer = app.state::<SleepTimer>();
     let player = app.state::<PlayerHandle>();
+    // (Reads the library: before the timer's lock, never under it.)
+    let chapter = if waits_for_song_end(app) { crate::commands::audiobooks::chapter_end(app) } else { None };
 
     let mut st = match timer.0.lock() {
         Ok(g) => g,
@@ -156,7 +180,23 @@ pub fn tick(app: &Backend) {
         // Quieter over the last FADE_SECS, or what is left of the song: silent at
         // its end, whatever is seeked meanwhile.
         let snap = player.snapshot();
-        if let (true, Some(_), Some(dur)) = (st.fade, snap.track_id, snap.duration_ms) {
+        let end = chapter.map(|c| c.1 as u64).or(snap.duration_ms);
+        let playing = snap.status == crate::audio::PlaybackStatus::Playing;
+        let before = std::mem::replace(&mut st.chapter, chapter);
+        if let Some(wait) = chapter_wait(chapter, before, snap.speed).filter(|_| playing) {
+            let volume = if st.fade_started_at.is_some() { st.pre_fade_volume } else { snap.volume };
+            let fade = st.fade;
+            st.reset();
+            drop(st);
+            if fade {
+                player.set_volume(0.0);
+            }
+            std::thread::sleep(Duration::from_millis(wait));
+            rest(player, fade.then_some(volume));
+            emit_info(app);
+            return;
+        }
+        if let (true, Some(_), Some(dur)) = (st.fade, snap.track_id, end) {
             let remaining = dur.saturating_sub(snap.position_ms);
             if st.fade_started_at.is_none() && remaining > 0 && remaining <= FADE_SECS * 1000 {
                 st.fade_started_at = Some(Instant::now());
@@ -195,19 +235,23 @@ pub fn tick(app: &Backend) {
         let was_fading = st.fade_started_at.is_some();
         st.reset();
         drop(st);
-        // Paused, not stopped: the song keeps its place, and the next launch doesn't
-        // start by itself. The waits let the glide reach silence, and the pause reach
-        // the sound, before the volume comes back.
         if was_fading {
             std::thread::sleep(Duration::from_millis(100));
         }
-        player.pause();
-        if was_fading {
-            std::thread::sleep(Duration::from_millis(100));
-            player.set_volume(pre_fade);
-        }
+        rest(player, was_fading.then_some(pre_fade));
         emit_info(app);
         // player-state is re-emitted by the ticker loop immediately after this returns
+    }
+}
+
+/// Paused, not stopped: the song keeps its place, and the next launch doesn't
+/// start by itself. After a fade (`volume`: what it was before) the wait lets
+/// the pause reach the sound before the volume comes back.
+fn rest(player: &PlayerHandle, volume: Option<f32>) {
+    player.pause();
+    if let Some(v) = volume {
+        std::thread::sleep(Duration::from_millis(100));
+        player.set_volume(v);
     }
 }
 
@@ -243,6 +287,20 @@ pub fn handle_track_end(app: &Backend) -> bool {
 mod tests {
     use super::*;
     use crate::commands::player;
+
+    #[test]
+    fn a_chapter_ends_where_it_should() {
+        let at = |pos| Some((1, 60_000, pos));
+        let next = |pos| Some((1, 120_000, pos));
+        assert_eq!(chapter_wait(at(30_000), at(29_750), 1.0), None);
+        assert_eq!(chapter_wait(at(59_800), at(59_550), 1.0), Some(200));
+        assert_eq!(chapter_wait(at(59_200), at(58_700), 2.0), Some(400));
+        assert_eq!(chapter_wait(next(60_100), at(59_500), 1.0), Some(0), "between two ticks");
+        assert_eq!(chapter_wait(None, at(59_500), 1.0), Some(0), "the last chapter began");
+        assert_eq!(chapter_wait(next(60_000), at(20_000), 1.0), None, "Next was pressed");
+        assert_eq!(chapter_wait(next(90_000), at(59_500), 1.0), None, "a jump");
+        assert_eq!(chapter_wait(None, None, 1.0), None);
+    }
 
     /// For real, as the crossfade test in player.rs: the time is up, and the song
     /// waits at its place, at the volume it had.

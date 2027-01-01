@@ -159,19 +159,162 @@ pub(crate) fn add_to_music(conn: &Connection, ids: &[i64], next: bool) -> Result
     Ok(at)
 }
 
+fn waiting_len(conn: &Connection) -> Result<i64, String> {
+    conn.query_row("SELECT COUNT(*) FROM music_queue", [], |r| r.get(0)).map_err(err)
+}
+
+/// Shuffle for the waiting music.
+pub(crate) fn shuffle_waiting(conn: &Connection, on: bool) -> Result<(), String> {
+    let mut m = read_music(conn);
+    m.shuffle = on;
+    m.order = if on { Some(ShuffleOrder::new(waiting_len(conn)?, m.index.unwrap_or(0), &mut fastrand::Rng::new())) } else { None };
+    write_music(conn, &m)
+}
+
+/// The waiting music's place, and its order while shuffle is on.
+fn waiting_place(conn: &Connection) -> Result<(Music, i64), String> {
+    let mut m = read_music(conn);
+    let len = waiting_len(conn)?;
+    m.index = m.index.filter(|i| (0..len).contains(i));
+    m.order = m.order.filter(|o| m.shuffle && o.is_consistent(len));
+    Ok((m, len))
+}
+
+fn waiting_next(conn: &Connection) -> Result<Vec<QueueTrack>, String> {
+    let (m, len) = waiting_place(conn)?;
+    let mut rows: Vec<Option<QueueTrack>> = player::queue_tracks(conn, "music_queue", None)?.into_iter().map(Some).collect();
+    let next = player::up_next_indices(m.order.as_ref(), m.index, len).1;
+    Ok(next.into_iter().filter_map(|i| rows.get_mut(i as usize).and_then(Option::take)).collect())
+}
+
+fn unqueue_waiting(conn: &Connection, entry: i64) -> Result<(), String> {
+    let (mut m, _) = waiting_place(conn)?;
+    let at: Option<i64> =
+        conn.query_row("SELECT position FROM music_queue WHERE id = ?1", [entry], |r| r.get(0)).optional().map_err(err)?;
+    let Some(at) = at else { return Ok(()) };
+    let tx = conn.unchecked_transaction().map_err(err)?;
+    tx.execute("DELETE FROM music_queue WHERE id = ?1", [entry]).map_err(err)?;
+    tx.execute("UPDATE music_queue SET position = position - 1 WHERE position > ?1", [at]).map_err(err)?;
+    if let Some(order) = m.order.as_mut() {
+        order.on_remove(at);
+    }
+    m.index = m.index.map(|i| if at < i { i - 1 } else { i });
+    write_music(&tx, &m)?;
+    tx.commit().map_err(err)
+}
+
+fn move_waiting(conn: &Connection, from: usize, to: usize) -> Result<(), String> {
+    let (mut m, len) = waiting_place(conn)?;
+    if let (Some(order), Some(_)) = (m.order.as_mut(), m.index) {
+        return if order.move_upcoming(from, to) { write_music(conn, &m) } else { Ok(()) };
+    }
+    let base = m.index.map_or(0, |i| i + 1);
+    let (a, b) = (base + from as i64, base + to as i64);
+    if a < len && b < len { player::move_queue_position(conn, "music_queue", a, b) } else { Ok(()) }
+}
+
+fn clear_waiting(conn: &Connection) -> Result<(), String> {
+    let (mut m, _) = waiting_place(conn)?;
+    let tx = conn.unchecked_transaction().map_err(err)?;
+    tx.execute("DELETE FROM music_queue WHERE position != ?1", [m.index.unwrap_or(-1)]).map_err(err)?;
+    tx.execute("UPDATE music_queue SET position = 0", []).map_err(err)?;
+    m.order = (m.shuffle && m.index.is_some()).then(|| ShuffleOrder { order: vec![0], pos: 0 });
+    m.index = m.index.map(|_| 0);
+    write_music(&tx, &m)?;
+    tx.commit().map_err(err)
+}
+
 // ── Commands ──────────────────────────────────────────────────────────────────
+
+/// The music that waits while a book plays.
+#[derive(Debug, Clone)]
+pub struct WaitingMusic {
+    pub track: Option<player::CurrentTrack>,
+    pub position_ms: i64,
+    pub shuffle: bool,
+    pub repeat: RepeatMode,
+}
+
+/// `None`: no book plays, the player has the music.
+pub fn waiting_music(app: &Backend) -> Result<Option<WaitingMusic>, String> {
+    let conn = app.db().lock().map_err(|e| e.to_string())?;
+    if active_book(&conn).is_none() {
+        return Ok(None);
+    }
+    let (m, _) = waiting_place(&conn)?;
+    let song = match m.index {
+        Some(i) => player::queue_track(&conn, "music_queue", i)?,
+        None => None,
+    };
+    Ok(Some(WaitingMusic {
+        position_ms: if song.as_ref().map(|s| s.track_id) == m.track_id { m.position_ms.max(0) } else { 0 },
+        track: song.and_then(|s| player::fetch_current_track(&conn, s.track_id)),
+        shuffle: m.shuffle,
+        repeat: RepeatMode::parse(&m.repeat),
+    }))
+}
+
+/// Where the loaded queue goes on while the player is stopped (after a start).
+pub fn saved_position(app: &Backend) -> Result<i64, String> {
+    let conn = app.db().lock().map_err(|e| e.to_string())?;
+    Ok(player::read_int(&conn, player::KEY_POSITION_MS).unwrap_or(0).max(0))
+}
+
+/// The music's "Up next", also while it waits for a book.
+pub fn music_up_next(app: &Backend) -> Result<Vec<QueueTrack>, String> {
+    {
+        let conn = app.db().lock().map_err(|e| e.to_string())?;
+        if active_book(&conn).is_some() {
+            return waiting_next(&conn);
+        }
+    }
+    Ok(player::get_up_next(app)?.upcoming)
+}
+
+/// A change to the music's "Up next".
+pub enum QueueEdit {
+    /// `QueueTrack::queue_id`
+    Remove(i64),
+    /// Places in "Up next", from 0.
+    Move(usize, usize),
+    Clear,
+}
+
+pub fn edit_music(app: &Backend, edit: QueueEdit) -> Result<(), String> {
+    {
+        let conn = app.db().lock().map_err(|e| e.to_string())?;
+        if active_book(&conn).is_some() {
+            return match edit {
+                QueueEdit::Remove(entry) => unqueue_waiting(&conn, entry),
+                QueueEdit::Move(from, to) => move_waiting(&conn, from, to),
+                QueueEdit::Clear => clear_waiting(&conn),
+            };
+        }
+    }
+    match edit {
+        QueueEdit::Remove(entry) => player::remove_from_queue(app.clone(), entry),
+        QueueEdit::Move(from, to) => player::move_up_next(app.clone(), from, to),
+        QueueEdit::Clear => player::clear_up_next(app.clone()),
+    }
+}
+
+/// A button of the music's own player: with a book playing, the music comes
+/// back first, at its place. Did it have to?
+pub fn take_over(app: &Backend) -> Result<bool, String> {
+    let book = active_book(&*app.db().lock().map_err(|e| e.to_string())?).is_some();
+    if book {
+        back_to_music(app, None, true)?;
+    }
+    Ok(book)
+}
 
 /// Home's "Resume music": continue the music where it stopped. Music already
 /// active: play / pause.
 pub fn resume_music(app: &Backend) -> Result<(), String> {
-    let book = {
-        let conn = app.db().lock().map_err(|e| e.to_string())?;
-        active_book(&conn).is_some()
-    };
-    if !book {
-        return player::toggle_play_pause(app.clone());
+    if take_over(app)? {
+        return Ok(());
     }
-    back_to_music(app, None, true)
+    player::toggle_play_pause(app.clone())
 }
 
 fn in_queue(app: &Backend, track_id: i64) -> bool {
@@ -477,5 +620,33 @@ mod tests {
         assert_eq!(crate::scanner::temporary::purge_temp(&conn, None).unwrap(), 1, "only 6, which waits nowhere");
         assert_eq!(crate::scanner::reconcile::purge_missing(&conn, 0).unwrap(), 0);
         assert_eq!(ids(&conn, "music_queue"), [1, 2, 3, 4, 5]);
+    }
+
+    #[test]
+    fn the_waiting_queue_can_be_edited() {
+        let conn = db();
+        start_book(&conn);
+        let next = |c: &Connection| waiting_next(c).unwrap().iter().map(|t| t.track_id).collect::<Vec<_>>();
+        let entry = |c: &Connection, song: i64| c.query_row("SELECT id FROM music_queue WHERE track_id = ?1", [song], |r| r.get::<_, i64>(0)).unwrap();
+        assert_eq!(next(&conn), [4, 5], "music 1-5, at song 3");
+        add_to_music(&conn, &[6], false).unwrap();
+        move_waiting(&conn, 2, 0).unwrap();
+        assert_eq!(next(&conn), [6, 4, 5]);
+        unqueue_waiting(&conn, entry(&conn, 1)).unwrap();
+        assert_eq!((next(&conn), read_music(&conn).index), (vec![6, 4, 5], Some(1)));
+        // Shuffled: the order moves, not the queue.
+        shuffle_waiting(&conn, true).unwrap();
+        let order = next(&conn);
+        assert_eq!(order.len(), 4);
+        move_waiting(&conn, 0, 1).unwrap();
+        assert_eq!(next(&conn)[..2], [order[1], order[0]]);
+        unqueue_waiting(&conn, entry(&conn, order[0])).unwrap();
+        assert!(!next(&conn).contains(&order[0]) && next(&conn).len() == 3);
+        clear_waiting(&conn).unwrap();
+        assert!(next(&conn).is_empty());
+        assert_eq!(ids(&conn, "queue"), [11, 12, 13], "the book is untouched");
+        restore_music(&conn).unwrap();
+        assert_eq!((ids(&conn, "queue"), read_int(&conn, player::KEY_CURRENT_INDEX)), (vec![3], Some(0)));
+        assert_eq!(read_int(&conn, player::KEY_POSITION_MS), Some(61_000));
     }
 }

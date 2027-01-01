@@ -282,7 +282,7 @@ private fun Position(v: PlayerView, now: Playing, wave: ByteArray?) {
     var dragged by remember(now.song) { mutableStateOf<Float?>(null) }
     val length = now.lengthMs.toLong()
     val shown = dragged?.let { (it * length).toLong().toULong() } ?: v.positionMs
-    SeekBar(dragged ?: v.at, wave, v.isPlaying, clockOf(shown, now.lengthMs), { dragged = it }) {
+    SeekBar(dragged ?: v.at, wave, v.isPlaying, clockOf(shown, now.lengthMs), onDrag = { dragged = it }) {
         app.send(Action.Seek((it * length).toLong().toULong()))
     }
     Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
@@ -400,7 +400,7 @@ fun Strip(cover: String?, title: String, about: String, at: Float?, end: @Compos
 fun SongSheet(song: Long, row: Long?, go: Go, onClose: () -> Unit) {
     val app = app
     val changes by app.changes.collectAsStateWithLifecycle()
-    val player by app.controls.collectAsStateWithLifecycle()
+    val player by app.player.collectAsStateWithLifecycle()
     val menu = asked(song, changes) { it.menu(song) } ?: return
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val scope = rememberCoroutineScope()
