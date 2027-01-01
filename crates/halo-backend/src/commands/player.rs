@@ -48,6 +48,10 @@ pub struct CurrentTrack {
     pub rating: i64,
     /// As its file says; the decoder's own guess can be seconds off.
     pub duration_ms: Option<i64>,
+    /// In kbit/s.
+    pub bitrate: Option<i64>,
+    /// In Hz.
+    pub sample_rate: Option<i64>,
     /// The book this file belongs to (`Some` for audiobooks, see `commands::audiobooks`).
     pub book_key: Option<String>,
 }
@@ -268,7 +272,7 @@ pub(crate) fn fetch_current_track(conn: &Connection, track_id: i64) -> Option<Cu
                 (SELECT GROUP_CONCAT(name, '||') FROM (
                  SELECT c.name FROM track_composers tc JOIN composers c ON c.id = tc.composer_id
                  WHERE tc.track_id = t.id ORDER BY tc.rowid)),
-                CASE WHEN t.kind = 'audiobook' THEN t.book_key END, t.duration_ms
+                CASE WHEN t.kind = 'audiobook' THEN t.book_key END, t.duration_ms, t.bitrate, t.sample_rate
          FROM tracks t WHERE t.id = ?1",
         [track_id],
         |row| {
@@ -283,6 +287,8 @@ pub(crate) fn fetch_current_track(conn: &Connection, track_id: i64) -> Option<Cu
                 rating: row.get(5)?,
                 book_key: row.get(8)?,
                 duration_ms: row.get(9)?,
+                bitrate: row.get(10)?,
+                sample_rate: row.get(11)?,
                 artists: artists_csv
                     .map(|s| s.split("||").map(String::from).collect())
                     .unwrap_or_default(),
