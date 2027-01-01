@@ -63,10 +63,16 @@ pub fn percent(listened_ms: i64, total_ms: i64) -> i64 {
     (listened_ms * 100 / total_ms.max(1)).clamp(0, 99)
 }
 
+/// Is chapter `i` one of several in its file? (Those follow each other.)
+fn shares_file(chapters: &[Chapter], i: usize) -> bool {
+    let same = |n: Option<usize>| n.and_then(|n| chapters.get(n)).is_some_and(|c| c.track_id == chapters[i].track_id);
+    same(i.checked_sub(1)) || same(Some(i + 1))
+}
+
 /// Is chapter `i` done: its file is finished, or the position has passed its end?
 pub fn chapter_done(chapters: &[Chapter], i: usize, progress: &HashMap<i64, Progress>, live: Option<(i64, i64)>) -> bool {
     let c = &chapters[i];
-    let several = chapters.iter().filter(|x| x.track_id == c.track_id).count() > 1;
+    let several = shares_file(chapters, i);
     progress.get(&c.track_id).is_some_and(|p| p.finished || (several && p.position_ms >= c.end_ms))
         || (several && live.is_some_and(|(id, pos)| id == c.track_id && pos >= c.end_ms))
 }
@@ -74,8 +80,7 @@ pub fn chapter_done(chapters: &[Chapter], i: usize, progress: &HashMap<i64, Prog
 /// Where a tap on chapter `i` plays from: a chapter inside a file starts at its
 /// mark, a file that is one chapter where you were (`None`).
 pub fn chapter_start(chapters: &[Chapter], i: usize) -> Option<i64> {
-    let c = &chapters[i];
-    (chapters.iter().filter(|x| x.track_id == c.track_id).count() > 1).then_some(c.start_ms)
+    shares_file(chapters, i).then_some(chapters[i].start_ms)
 }
 
 /// The book to offer under "Continue listening": the most recently listened

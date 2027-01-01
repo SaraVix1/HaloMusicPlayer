@@ -7,6 +7,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -85,6 +86,7 @@ class App : Application(), Listener {
 
     override fun onCreate() {
         super.onCreate()
+        scope.launch { for (x in draws) Widgets.draw(this@App, ring = !drawAll.getAndSet(false)) }
         val sound = Sound(this)
         thread(name = "halo-start") {
             Native.init(this)
@@ -145,5 +147,11 @@ class App : Application(), Listener {
     override fun problem(text: String) { tell(text) }
     override fun updates() { news.update { it + 1 } }
     override fun install(file: String) { scope.launch(Dispatchers.IO) { Updates.install(this@App, File(file)) } }
-    override fun widgets(ring: Boolean) { scope.launch { Widgets.draw(this@App, ring) } }
+    // While one drawing is on its way, those after it become one.
+    private val draws = Channel<Unit>(Channel.CONFLATED)
+    private val drawAll = AtomicBoolean()
+    override fun widgets(ring: Boolean) {
+        if (!ring) drawAll.set(true)
+        draws.trySend(Unit)
+    }
 }

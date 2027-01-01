@@ -690,13 +690,24 @@ A book is a folder: `reclassify` also sets `tracks.book_key` (the folder; folder
 - **Previews are deleted after their stable release:** once `v<version>` is published, `release.yml`'s `remove-previews` job deletes each `v<version>-preview.N` release (drafts too) and tag, matched exactly (not `v<version>0-…`, not branch builds or the next version's previews), **if its commit is part of the release** (GitHub compare: `ahead` / `identical`). So a preview made from `dev` after the release was started stays. Links to a deleted preview stop working; its commit stays on `dev`. It runs beside the version bump, so a failure there doesn't block the bump; re-delete by hand with `gh release delete <tag> --cleanup-tag`.
 - **Release notes:** every stable release needs a non-empty `## <version>` section in [CHANGELOG.md](../CHANGELOG.md). Release stable runs `scripts/release-notes.py --check` before it moves `main`, and `release.yml` fails before creating the release when the notes are missing. The release body is that section plus GitHub's generated list of PRs since the previous `vX.Y.Z` tag. Write bullets on **one line each**: GitHub release bodies turn every newline into a line break. **Consolidate:** many previews (`v<version>-preview.N`) can come before one regular release, and the section says what the version ships against the previous regular release. When a PR reworks something an earlier PR of the same version added, rewrite that bullet rather than adding a "changed X" one; drop bullets for things removed again. A published preview keeps the text it had when it was made, and the regular release's PR list (every PR, reworks included) is folded in a `<details>` under the notes. `bump-version.py` adds the next empty heading; in the bump workflow it also gets CHANGELOG.md from the release tag (`--released-changelog`) and moves bullets under the released version that the release didn't have to the new heading (a PR landed on `dev` while the release built), then puts back the released text, so check the bump commit's CHANGELOG.md. PRs into `dev` that don't touch CHANGELOG.md get a warning from the "CHANGELOG reminder" check, never a failure.
 
+## Play / pause must show at once
+
+**Symptom.** Pause is heard, but the button (and the phone's widget) changes up to a second later; with an audiobook of a thousand files up to five.
+
+**Cause.** `pause()` / `resume()` only send a command to the audio thread. The state was reported right after that, before the thread had got to it, so the *old* state went out and only the next round of the ticker put it right (250 ms, or 1 s while a phone rests). On top of that, every pause saves the book's place, and the phone then read the whole book again: it opened each of its files to look for chapter marks.
+
+**Fix / rules.**
+- What is asked of the player without waiting for an answer goes through `PlayerHandle::ask` ([audio/mod.rs](../crates/halo-backend/src/audio/mod.rs)): the wanted state shows at once, and the thread's own account (`Shown::report`) counts again when everything asked is done. A command with a reply calls `write_state()` before it replies.
+- Nothing reads files between a tap and its command, or in the phone's event loop (`listen` in `halo-ffi/src/lib.rs`). A book's chapter marks are read once per file (`book_marks`), only for MP4 kinds; progress alone changed: `books::heard_on()`, not `forget()`.
+- To measure: `eprintln!` with a mark at the action, the audio thread and the listener, `adb logcat -v epoch`, and a book of 1,000 small files. (January 2027, emulator: player 10–30 ms, widget drawn 40–125 ms.)
+
 ## Android: widgets
 
 - **One layout file per form, one `RemoteViews` per size.** The home screen reuses a widget's views when the same layout comes again, so a tint or a size set for one form sticks in the next: `Drawing.clear()` takes the tint away, and forms don't share files. In `RemoteViews(Map<SizeF, RemoteViews>)` every entry must be its own object, as each remembers its size.
 - **Pictures have a limit** of 6 × the screen's width × height in bytes, for all forms together; above it the update throws. Hence icons as `ALPHA_8` and small covers (`Widgets.kt`).
 - **No fonts of our own:** a widget's text is the phone's font.
 - **Starting sound from a closed app** is only allowed from the widget's tap itself: Play goes straight to `PlaybackService` with `getForegroundService`, which must call `startForeground` at once, before the library is open. Buttons that can't start sound go by broadcast.
-- **Redraws:** `Listener::widgets(ring)` comes only when something shown has changed, and while playing once per 2% for the ring. Don't send it from the 250 ms ticker.
+- **Redraws:** `Listener::widgets(ring)` comes only when something shown has changed, and while playing once per 2% for the ring. Don't send it from the 250 ms ticker. Calls that come while one drawing is on its way become one (`App.widgets`).
 
 ## Android: updates and the signing key
 
