@@ -15,11 +15,11 @@
 //! `catch_unwind`, so a panic becomes that file's error.
 
 pub mod book;
+mod leftovers;
 
 use std::path::Path;
 
-use lofty::config::WriteOptions;
-use lofty::file::{AudioFile, TaggedFileExt};
+use lofty::file::TaggedFileExt;
 use lofty::picture::{MimeType, Picture, PictureType};
 use lofty::probe::Probe;
 use lofty::tag::{Accessor, ItemKey, ItemValue, Tag, TagItem, TagType};
@@ -500,9 +500,7 @@ fn write_inner(path: &str, fields: &[(Field, Value)]) -> Result<(), String> {
             fields.iter().for_each(|(f, v)| set_simple(tag, *f, v));
         }
     }
-    tagged
-        .save_to_path(path, WriteOptions::default())
-        .map_err(|e| format!("Failed to save tags: {e}"))?;
+    leftovers::save(&tagged, path).map_err(|e| format!("Failed to save tags: {e}"))?;
     book::write_id3(path, &id3_pending)
 }
 
@@ -569,6 +567,8 @@ pub fn read_cover(path: &str) -> Result<Vec<Picture>, String> {
 
 #[cfg(test)]
 mod tests {
+    use lofty::config::WriteOptions;
+
     use super::*;
 
     /// A tiny silent WAV in a fresh temp dir.

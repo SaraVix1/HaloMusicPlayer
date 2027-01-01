@@ -120,6 +120,14 @@ The per-user **session** (`lastfm.session_key` / `lastfm.username` in `app_state
 
 ---
 
+## lofty can't save an MP3 with leftovers between its tag and the sound
+
+**Symptom.** "Failed to save tags: No format could be determined from the provided file", for a song Halo lists and plays (shrinking covers, Edit tags).
+
+**Cause.** Another program left more than 1024 bytes of an older tag after the ID3v2 tag. lofty reads by the file's name, but before writing it looks for the sound in the first 1024 bytes after the tag (`DEFAULT_MAX_JUNK_BYTES`; writing has no option for it).
+
+**Fix.** `halo_tags::write` saves through `leftovers::save`: on that error it drops what is between the tag and the first four MPEG frames in a row, in memory, and writes the file only once that worked. Save through it, not with `save_to_path`.
+
 ## lofty can panic on unusual files — guard tag reads / writes
 
 **Symptom.** Halo quits while saving tags (or reading them in the tag editor) for one odd file.
