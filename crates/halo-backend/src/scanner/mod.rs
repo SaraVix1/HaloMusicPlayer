@@ -1,5 +1,6 @@
 pub mod copies;
 pub mod art;
+pub mod damaged;
 pub mod lost_covers;
 pub mod metadata;
 pub mod reconcile;
@@ -141,7 +142,7 @@ pub fn run_scan_folders(app: Backend, options: ScanOptions, only: Option<&[i64]>
 
     for (idx, (folder_id, path)) in files.iter().enumerate() {
         let display = path.display().to_string();
-        match process_file(&app, state, Some(*folder_id), path, &options, &cache_dir) {
+        match process_file(state, Some(*folder_id), path, &options, &cache_dir) {
             Ok(Outcome::Inserted) => counts.inserted += 1,
             Ok(Outcome::Updated) => counts.updated += 1,
             Ok(Outcome::Skipped) => counts.skipped += 1,
@@ -298,7 +299,7 @@ pub fn import_paths(app: &Backend, paths: &[PathBuf], mode: ImportMode) -> Vec<i
             })
             .max_by_key(|(_, root)| root.components().count())
             .map(|(id, _)| *id);
-        match process_file(app, state, folder_id, path, &options, &cache_dir) {
+        match process_file(state, folder_id, path, &options, &cache_dir) {
             Ok(_) => {
                 if let Some(id) = track_id_for_path(state, path) {
                     if mode == ImportMode::Temporary {
@@ -343,7 +344,6 @@ enum Outcome {
 }
 
 fn process_file(
-    _app: &Backend,
     state: &Mutex<Connection>,
     folder_id: Option<i64>,
     path: &Path,

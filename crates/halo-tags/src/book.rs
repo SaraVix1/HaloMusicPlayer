@@ -68,9 +68,7 @@ fn clean(s: &str) -> Option<String> {
 
 /// An MP3's ID3v2 tag (`None` for other files or when it can't be read).
 fn read_id3(path: &Path) -> Option<Id3v2Tag> {
-    let mut f = std::fs::File::open(path).ok()?;
-    let mp3 = lofty::mpeg::MpegFile::read_from(&mut f, ParseOptions::new().read_properties(false)).ok()?;
-    mp3.id3v2().cloned()
+    crate::mend::id3v2(path)
 }
 
 /// The book fields of a file, from its primary tag (`tag`) and, for MP3s,

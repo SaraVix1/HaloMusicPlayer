@@ -15,13 +15,12 @@
 //! `catch_unwind`, so a panic becomes that file's error.
 
 pub mod book;
-mod leftovers;
+mod mend;
 
 use std::path::Path;
 
-use lofty::file::TaggedFileExt;
+use lofty::file::{FileType, TaggedFile, TaggedFileExt};
 use lofty::picture::{MimeType, Picture, PictureType};
-use lofty::probe::Probe;
 use lofty::tag::{Accessor, ItemKey, ItemValue, Tag, TagItem, TagType};
 use serde::{Deserialize, Serialize};
 
@@ -295,6 +294,18 @@ pub fn guarded<T>(f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
         .unwrap_or_else(|_| Err("The tag library couldn't handle this file.".into()))
 }
 
+/// The file as lofty knows it. Damaged tags don't stop it: what can still be
+/// read is there (see [`mend`]).
+pub fn open(path: &Path) -> Result<TaggedFile, String> {
+    guarded(|| mend::open(path)).map(|o| o.tagged)
+}
+
+/// Whether the file's tags can be read as they are. (For who reads from a
+/// copy of only a part of the file: a damaged one needs all of it.)
+pub fn healthy(path: &Path) -> bool {
+    guarded(|| mend::open(path)).is_ok_and(|o| o.fine)
+}
+
 /// Read a file's fields (primary tag, else the first one; a file with no tag
 /// reads as empty).
 pub fn read(path: &str) -> Result<Tags, String> {
@@ -302,7 +313,7 @@ pub fn read(path: &str) -> Result<Tags, String> {
 }
 
 fn read_inner(path: &str) -> Result<Tags, String> {
-    let tagged = Probe::open(path).and_then(|p| p.read()).map_err(|e| e.to_string())?;
+    let tagged = open(Path::new(path))?;
     let mut t = Tags::default();
     let Some(tag) = tagged.primary_tag().or_else(|| tagged.first_tag()) else {
         return Ok(t);
@@ -410,10 +421,19 @@ pub fn write(path: &str, fields: &[(Field, Value)]) -> Result<(), String> {
 }
 
 fn write_inner(path: &str, fields: &[(Field, Value)]) -> Result<(), String> {
-    let mut tagged = Probe::open(path)
-        .and_then(|p| p.read())
-        .map_err(|e| format!("Cannot read tags: {e}"))?;
-    if tagged.primary_tag().is_none() && tagged.first_tag().is_none_or(|t| SIMPLE.contains(&t.tag_type())) {
+    let mut id3_pending = Vec::new();
+    mend::save(Path::new(path), |tagged| {
+        id3_pending = change(tagged, fields)?;
+        Ok(())
+    })?;
+    book::write_id3(path, &id3_pending)
+}
+
+/// Put `fields` into the tags; returns what `book::write_id3` has to add.
+fn change(tagged: &mut TaggedFile, fields: &[(Field, Value)]) -> Result<Vec<book::Id3Pending>, String> {
+    // (In FLAC an ID3 tag can only be removed.)
+    let only_read = |t: &Tag| SIMPLE.contains(&t.tag_type()) || tagged.file_type() == FileType::Flac;
+    if tagged.primary_tag().is_none() && tagged.first_tag().is_none_or(only_read) {
         let kind = tagged.primary_tag_type();
         let full = tagged.tags().iter().find(|t| !SIMPLE.contains(&t.tag_type())).or(tagged.first_tag());
         let mut tag = full.cloned().unwrap_or_else(|| Tag::new(kind));
@@ -448,6 +468,12 @@ fn write_inner(path: &str, fields: &[(Field, Value)]) -> Result<(), String> {
             (Field::Composers, Value::List(l)) => set_items(tag, ItemKey::Composer, l),
             (Field::Genres, Value::List(l)) => set_items(tag, ItemKey::Genre, l),
             (Field::Year, Value::Number(n)) => match n {
+                Some(n) if *n > 9999 => return Err("The year must have 4 digits.".into()),
+                // (ID3 can't be read with a shorter one.)
+                Some(n) if tag.tag_type() == TagType::Id3v2 => {
+                    tag.remove_year();
+                    set_one(tag, ItemKey::RecordingDate, &Some(format!("{n:04}")));
+                }
                 Some(n) => tag.set_year(*n),
                 None => tag.remove_year(),
             },
@@ -484,7 +510,13 @@ fn write_inner(path: &str, fields: &[(Field, Value)]) -> Result<(), String> {
                     let _ = tag.push(TagItem::new(key, ItemValue::Text(n.to_string())));
                 }
             }
-            (Field::OriginalDate, Value::Text(t)) => set_one(tag, ItemKey::OriginalReleaseDate, t),
+            (Field::OriginalDate, Value::Text(t)) => {
+                let fixed = match tag.tag_type() {
+                    TagType::Id3v2 => t.as_deref().and_then(mend::correct_date),
+                    _ => t.clone(),
+                };
+                set_one(tag, ItemKey::OriginalReleaseDate, &fixed)
+            }
             (Field::Mood, Value::Text(t)) => set_one(tag, ItemKey::Mood, t),
             (Field::Isrc, Value::Text(t)) => set_one(tag, ItemKey::Isrc, t),
             (Field::SortTitle, Value::Text(t)) => set_one(tag, ItemKey::TrackTitleSortOrder, t),
@@ -500,8 +532,7 @@ fn write_inner(path: &str, fields: &[(Field, Value)]) -> Result<(), String> {
             fields.iter().for_each(|(f, v)| set_simple(tag, *f, v));
         }
     }
-    leftovers::save(&tagged, path).map_err(|e| format!("Failed to save tags: {e}"))?;
-    book::write_id3(path, &id3_pending)
+    Ok(id3_pending)
 }
 
 // ── Covers ────────────────────────────────────────────────────────────────────
@@ -558,7 +589,7 @@ fn set_cover(tag: &mut Tag, new: &[(String, u8)]) -> Result<(), String> {
 /// The file's cover pictures (see [`cover_slots`]), as they are.
 pub fn read_cover(path: &str) -> Result<Vec<Picture>, String> {
     guarded(|| {
-        let tagged = Probe::open(path).and_then(|p| p.read()).map_err(|e| e.to_string())?;
+        let tagged = open(Path::new(path))?;
         let Some(tag) = tagged.primary_tag().or_else(|| tagged.first_tag()) else { return Ok(Vec::new()) };
         let pics = tag.pictures();
         Ok(cover_slots(pics).1.into_iter().map(|i| pics[i].clone()).collect())
@@ -568,6 +599,7 @@ pub fn read_cover(path: &str) -> Result<Vec<Picture>, String> {
 #[cfg(test)]
 mod tests {
     use lofty::config::WriteOptions;
+    use lofty::probe::Probe;
 
     use super::*;
 
@@ -727,15 +759,41 @@ mod tests {
     }
 
     #[test]
-    fn a_lofty_panic_becomes_an_error() {
+    fn a_flac_without_room_can_be_saved() {
         // lofty 0.21 panics writing a FLAC whose last block isn't PADDING.
-        let (dir, p) = flac("panic");
+        let (dir, p) = flac("no-room");
         let mut b = std::fs::read(&p).unwrap();
         b[4] = 0x80; // STREAMINFO is now the last block…
         b.truncate(4 + 4 + 34); // …and the padding is gone
         std::fs::write(&p, b).unwrap();
-        assert!(write(&p, &[(Field::Mood, Value::Text(Some("x".into())))]).is_err());
+        write(&p, &[(Field::Mood, Value::Text(Some("x".into())))]).unwrap();
+        assert_eq!(read(&p).unwrap().mood.as_deref(), Some("x"));
         assert!(read("/no/such/file.mp3").is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// (lofty can only remove an ID3 tag from a FLAC.)
+    #[test]
+    fn a_flac_with_only_an_id3_tag_gets_its_own() {
+        let (dir, p) = flac("id3");
+        let mut b = b"ID3\x03\0\0\0\0\0\x0eTIT2\0\0\0\x04\0\0\0Old".to_vec();
+        b.extend(std::fs::read(&p).unwrap());
+        std::fs::write(&p, b).unwrap();
+        assert_eq!(read(&p).unwrap().title.as_deref(), Some("Old"));
+        write(&p, &[(Field::Album, Value::Text(Some("Album".into())))]).unwrap();
+        let t = read(&p).unwrap();
+        assert_eq!((t.title.as_deref(), t.album.as_deref()), (Some("Old"), Some("Album")));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_wrong_file_name_ending_is_no_problem() {
+        let (dir, p) = wav("ending");
+        let other = dir.join("song.flac");
+        std::fs::copy(&p, &other).unwrap();
+        let p = other.to_str().unwrap();
+        write(p, &[(Field::Title, Value::Text(Some("New".into())))]).unwrap();
+        assert_eq!(read(p).unwrap().title.as_deref(), Some("New"));
         let _ = std::fs::remove_dir_all(dir);
     }
 

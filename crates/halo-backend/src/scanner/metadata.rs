@@ -33,11 +33,11 @@ pub struct TrackMetadata {
 }
 
 pub fn extract(path: &Path) -> Result<TrackMetadata, String> {
-    let tagged_file = match Probe::open(path).map_err(|e| e.to_string())?.read() {
+    let tagged_file = match halo_tags::open(path) {
         Ok(f) => f,
-        // A broken tag (e.g. an invalid date frame) fails the whole file: keep
-        // the audio with the file name as its title rather than skip it.
-        Err(e) => return extract_without_tags(path).map_err(|_| e.to_string()),
+        // Not even damaged tags can be read: keep the audio with the file name
+        // as its title rather than skip it.
+        Err(e) => return extract_without_tags(path).map_err(|_| e),
     };
 
     let properties = tagged_file.properties();

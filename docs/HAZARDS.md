@@ -120,21 +120,30 @@ The per-user **session** (`lastfm.session_key` / `lastfm.username` in `app_state
 
 ---
 
-## lofty can't save an MP3 with leftovers between its tag and the sound
+## Damaged tags: open files with `halo_tags::open`, never with lofty
 
-**Symptom.** "Failed to save tags: No format could be determined from the provided file", for a song Halo lists and plays (shrinking covers, Edit tags).
+**Symptom.** "… can't be read: Encountered an invalid timestamp", or "No format could be determined", for a song that plays; in the library it has only its file name.
 
-**Cause.** Another program left more than 1024 bytes of an older tag after the ID3v2 tag. lofty reads by the file's name, but before writing it looks for the sound in the first 1024 bytes after the tag (`DEFAULT_MAX_JUNK_BYTES`; writing has no option for it).
+**Cause.** lofty 0.21 refuses the whole file over one bad item (a date of letters, text in a wrong encoding, a size that is off), also with `ParsingMode::Relaxed`. Other damage it passes over in silence: a frame that swallowed the ones after it, M4A tags behind free room, the rest of several ID3 tags.
 
-**Fix.** `halo_tags::write` saves through `leftovers::save`: on that error it drops what is between the tag and the first four MPEG frames in a row, in memory, and writes the file only once that worked. Save through it, not with `save_to_path`.
+**Fix.** `crates/halo-tags/src/mend/`: `open` tries the file as it is, then with its tags put right (`View`: pieces of the file and new bytes, nothing is written), at last without them. `read`, `read_cover`, `write`, the scanner and "extract cover" all go through it. So:
+
+- Read with `halo_tags::open` / `read`, save with `halo_tags::write`; not with `Probe` or `save_to_path`.
+- `mend::save` builds the new file in memory, reads it back with lofty alone and only then writes it; on an error the file is as it was.
+- lofty cuts off as much as an ID3 tag says it is long, also when that is wrong, and with it the start of the sound. So `mend::save` compares the sound before it writes (`same_sound`, `same_ogg`).
+- lofty writes Ogg wrong when a header packet's size is a multiple of 255 (about one save in 255, also of healthy files). Ogg pages are written by `vorbis.rs` itself (`save_ogg`).
+- lofty's FLAC writer needs PADDING as the last block: without it it panics, or marks a wrong byte as the last block's, which damages the file without a word. `vorbis::with_room` adds it first.
+- M4A: nothing may move (`stco` has places in the file), so bad items become `free` boxes where they are, behind the good ones.
+- After a change here run `cargo test -p halo-tags --test damaged -- --ignored --nocapture` (ffmpeg, a minute): every kind of file with its tags damaged in about 90 ways (`HALO_RANDOM` for more, `HALO_KINDS=mp3,flac`, `HALO_KEEP=<folder>` keeps what fails). Each must read, take a new title and keep its sound.
+- Songs an older Halo knew by file name only are read once more at the first start (`scanner/damaged.rs`): a scan skips them, as their files haven't changed.
 
 ## lofty can panic on unusual files — guard tag reads / writes
 
 **Symptom.** Halo quits while saving tags (or reading them in the tag editor) for one odd file.
 
-**Cause.** lofty 0.21 panics on some inputs instead of returning an error (e.g. writing a FLAC whose last metadata block isn't PADDING indexes out of bounds), and `app::bg` treats a panicking background task as fatal.
+**Cause.** lofty 0.21 panics on some inputs instead of returning an error, and `app::bg` treats a panicking background task as fatal.
 
-**Fix.** `halo_tags::read` / `write` / `read_cover` run lofty inside `guarded` (`catch_unwind`), so a panic becomes that file's error and the save goes on (`a_lofty_panic_becomes_an_error`). The scanner doesn't do this yet. Also: BPM lives under `ItemKey::IntegerBpm` for ID3v2 (TBPM) and MP4 (tmpo) but `ItemKey::Bpm` for Vorbis / APE — `write_fields` picks by tag type.
+**Fix.** Everything in `halo_tags` runs lofty inside `guarded` (`catch_unwind`), so a panic becomes that file's error. Also: BPM lives under `ItemKey::IntegerBpm` for ID3v2 (TBPM) and MP4 (tmpo) but `ItemKey::Bpm` for Vorbis / APE — `write_fields` picks by tag type.
 
 ---
 
