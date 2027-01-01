@@ -34,6 +34,7 @@ Every desktop feature on the phone, Android 12 and newer. Two looks, switchable 
    11. **Bass, treble, voice clarity** (branch `feat/bass-treble-clarity`, desktop too, HAZARDS): first on the Sound page, the equalizer below folds away while it is off. Audiobooks keep their own equalizer. Heard on a real phone. Next: more than 16 bit from the decoder.
   12. **An easier Library** (branch `feat/easier-library`): strip with letters, years or dates (`strip.rs`), a title that shrinks, Play and Shuffle above the songs, tabs to swipe, hide and reorder (`tabs.rs`), a filter for the open list, "Now playing" leads back to the song.
    13. **Picking several songs** (branch `feat/pick-songs`): hold a song in any song list (not Up next), then tap others; play, play next, queue, playlist, shuffle, stars, remove from a playlist (`several.rs`, `Picking.kt`). The song's menu is now only on its ⋮ button. Left: trying it on a real phone, a screen reader. Not on the desktop.
+   14. **Damaged tags never stop reading or editing** (branch `fix/damaged-tags`, desktop and Halo Tagsmith too, HAZARDS): `crates/halo-tags/src/mend/`. Left: a look at the song it started with, on the phone.
 Later: Android Auto, moving the library over from the desktop.
 
 The desktop app's name (branch `feat/desktop-name`): "Halo Music Player" in the title bar, taskbar, tray, Settings and on Windows (`APP_NAME` in `halo-backend/src/lib.rs`); the command stays `halo`. Left: a look on a real Windows PC (Start menu, media panel, Task Manager).

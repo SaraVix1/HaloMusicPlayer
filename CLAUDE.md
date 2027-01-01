@@ -80,7 +80,7 @@ crates/
 │       │                       # media_controls.rs (souvlaki: SMTC / MPRIS / macOS)
 │       ├── db/                 # connection (WAL, FKs) + versioned migrations
 │       ├── scanner/            # walker, lofty metadata, art cache, waveform peaks, import_paths,
-│       │                       # reconcile (missing songs on rescan), lost_covers (covers gone from the disk: read again at start), temporary (played-from-outside songs), copies (the phone's copies of songs other apps open, HAZARDS),
+│       │                       # reconcile (missing songs on rescan), lost_covers (covers gone from the disk: read again at start), damaged (songs known by file name only: read once more), temporary (played-from-outside songs), copies (the phone's copies of songs other apps open, HAZARDS),
 │       │                       # suggestions ("add this folder?") — HAZARDS
 │       └── commands/           # Plain functions the UI calls (formerly Tauri commands):
 │                               # library, player, sessions (music and the book each keep their place, HAZARDS),
@@ -91,7 +91,8 @@ crates/
 │                               # musicbrainz (rate limit, User-Agent, name_key), composer_images, cover_optimizer, lastfm, scan, folders, stats, sleep_timer, ui (prefs),
 │                               # mini (mini-player prefs), updater (newer releases: look, download, check, install; HAZARDS)
 ├── halo-tags/                  # Reading / writing music + audiobook tags (lofty only: no DB, no UI):
-│                               # Field / Value / Tags, read, write, set_items (multi-value forms), covers,
+│                               # Field / Value / Tags, open, read, write, set_items (multi-value forms), covers,
+│                               # mend/ (damaged tags: read and save them all the same, HAZARDS),
 │                               # book (narrator, series, description); shared with Halo Tagsmith later
 ├── halo-ffi/                   # The backend for Kotlin (UniFFI): `Halo::send(Action)`, `Listener`, view records;
 │                               # android.rs = JNI set-up, stderr → logcat

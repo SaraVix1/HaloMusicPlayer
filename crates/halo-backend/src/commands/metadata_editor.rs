@@ -5,7 +5,6 @@
 use super::musicbrainz::{mb_rate_limit, name_key, user_agent};
 use lofty::file::TaggedFileExt;
 use lofty::picture::{MimeType, Picture, PictureType};
-use lofty::probe::Probe;
 use rusqlite::Connection;
 use serde::Serialize;
 use std::io::Read;
@@ -43,10 +42,7 @@ pub fn extract_track_art(
     };
 
     let path = Path::new(&file_path);
-    let tagged_file = Probe::open(path)
-        .map_err(|e| format!("Cannot open file: {e}"))?
-        .read()
-        .map_err(|e| format!("Cannot read tags: {e}"))?;
+    let tagged_file = halo_tags::open(path).map_err(|e| format!("Cannot read tags: {e}"))?;
 
     let tag = tagged_file
         .primary_tag()
