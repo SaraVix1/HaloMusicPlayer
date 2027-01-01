@@ -26,6 +26,7 @@ Every desktop feature on the phone, Android 12 and newer. Two looks, switchable 
    3. **Separate equalizer for music and audiobooks** (branch `feat/book-sound`, desktop too): each app's Sound page sets its own, Settings → Equalizer on the desktop has a switch (HAZARDS). Left: listening on a real phone with headphones.
    4. **OnePlus' island opens the book** (branch `fix/island-opens-book`, HAZARDS). Left: trying it on a real OnePlus.
    5. **Finer waveform, bit rate and kHz in the player** (branch `feat/finer-wave`): as many thin bars as fit (`waveBars` in `Parts.kt`), `quality` in `screens.rs`.
+   6. **Folder view** (branch `feat/folder-view`): Settings → Library, the Folders tab as a tree or as a flat list of every folder with songs (names after Poweramp and Samsung Music; `View`, `flat` in `folder_tree.rs`, pref `library.folder_view`). Phone only: the desktop's Folders page doesn't read it yet.
 Later: Android Auto, moving the library over from the desktop.
 
 ### 15. Auto update (merged 31 Dec, PR #27; Windows .exe / .msi and .rpm still to be tried before the release)

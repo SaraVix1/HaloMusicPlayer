@@ -1,5 +1,7 @@
 package com.saravix.halo.ui
 
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.layout.onSizeChanged
@@ -400,10 +402,14 @@ private fun Position(v: PlayerView, now: Playing) {
             app.send(Action.Seek((it * length).toLong().toULong()))
         }
     }
-    Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(12.dp)) {
-        Words(clock(shown), 13.sp, color = paint.quiet)
-        Words(now.format, capped(13.sp, 1.3f), color = paint.quiet, modifier = Modifier.weight(1f), align = TextAlign.Center)
-        Words(clock(now.lengthMs), 13.sp, color = paint.quiet)
+    // Both times as wide as the longest can get: what is between them stands still while the seconds run.
+    val all = clock(now.lengthMs)
+    val widest = rememberTextMeasurer().measure(all.replace(Regex("\\d"), "0"), TextStyle(fontSize = 13.sp, fontFamily = face, letterSpacing = 0.sp)).size.width
+    val side = Modifier.width(with(density) { widest.toDp() } + 2.dp)
+    Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+        Words(clock(shown), 13.sp, color = paint.quiet, modifier = side, tight = true)
+        Words(now.format, capped(11.sp, 1.3f), color = paint.quiet, modifier = Modifier.weight(1f), align = TextAlign.Center)
+        Words(all, 13.sp, color = paint.quiet, modifier = side, align = TextAlign.End, tight = true)
     }
 }
 

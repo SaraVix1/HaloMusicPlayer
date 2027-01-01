@@ -8,7 +8,7 @@ use halo_backend::commands::playlists::PlaylistTrack;
 use halo_backend::commands::smart_playlists::SmartTrack;
 use halo_backend::commands::musicbrainz::name_key;
 use halo_backend::commands::{folders, playlists as lists, search, sessions, smart_playlists as smart};
-use halo_backend::folder_tree::{self, FolderNode};
+use halo_backend::folder_tree::{self, FolderNode, View};
 use halo_backend::library_sort::{self as sort, LibraryTab};
 use halo_backend::scanner::copies;
 use halo_backend::{phone, platform, Backend};
@@ -387,10 +387,13 @@ fn tracks(list: &Group, app: &Backend) -> Result<Vec<Track>, String> {
 }
 
 /// The ids to play, and where to start: at the row `from`, or at any when `shuffle`.
-/// A folder as a whole plays with all the folders in it.
+/// A folder as a whole plays with all the folders in it, unless those stand beside it ([`View::Flat`]).
 pub fn to_play(list: &Group, from: Option<i64>, shuffle: bool, app: &Backend) -> Result<(Vec<i64>, i64), String> {
     let songs = match list {
-        Group::Folder { path } if from.is_none() => library::get_dir_tracks(path.clone(), true, app.db())?.into_iter().map(Entry::from).collect(),
+        Group::Folder { path } if from.is_none() => {
+            let own = if View::saved(app.db()) == View::Flat { entries(list, app)? } else { Vec::new() };
+            if own.is_empty() { library::get_dir_tracks(path.clone(), true, app.db())?.into_iter().map(Entry::from).collect() } else { own }
+        }
         _ => entries(list, app)?,
     };
     start_at(songs, from, shuffle)
@@ -434,6 +437,8 @@ pub fn songs(list: &Group, app: &Backend) -> Result<SongList, String> {
         Group::Folder { path } => {
             let roots = folder_tree::tree(&library::get_folder_tracks(app.db())?);
             match folder_tree::find(&roots, path).and_then(|chain| chain.last().copied()) {
+                // (Its folders are in the same list as itself.)
+                Some(f) if View::saved(app.db()) == View::Flat && f.direct > 0 => (f.name.clone(), format!("{count}, {time}"), f.art.clone()),
                 Some(f) => {
                     below = f.children.iter().map(folder_tile).collect();
                     (f.name.clone(), folder_about(f), f.art.clone())
@@ -511,6 +516,12 @@ fn drag(title: &str) -> String {
     format!("Drag to move {title}")
 }
 
+fn flat_tile(f: folder_tree::FlatFolder) -> Tile {
+    let songs = plural(f.songs as i64, "song", "songs");
+    let about = if f.parent.is_empty() { songs } else { format!("{}, {songs}", f.parent) };
+    Tile { list: Group::Folder { path: f.path }, title: f.name, about, cover: f.art }
+}
+
 /// Albums, artists, folders … (songs come from [`songs`]).
 pub fn tiles(tab: Tab, app: &Backend) -> Result<TileList, String> {
     let db: &Db = app.db();
@@ -581,7 +592,13 @@ pub fn tiles(tab: Tab, app: &Backend) -> Result<TileList, String> {
         }
         Tab::Folders => {
             let roots = folder_tree::tree(&library::get_folder_tracks(db)?);
-            (plural(roots.len() as i64, "music folder", "music folders"), roots.iter().map(folder_tile).collect())
+            match View::saved(db) {
+                View::Tree => (plural(roots.len() as i64, "music folder", "music folders"), roots.iter().map(folder_tile).collect()),
+                View::Flat => {
+                    let all = folder_tree::flat(&roots);
+                    (plural(all.len() as i64, "folder", "folders"), all.into_iter().map(flat_tile).collect())
+                }
+            }
         }
     };
     let sort = (!sort::options(tab.into()).is_empty()).then(|| sort_view(tab, app));
@@ -867,6 +884,38 @@ mod tests {
         assert_eq!(to_play(&tamil, None, false, &app).unwrap().0.len(), 2, "with the folders in it");
         assert_eq!(to_play(&tamil, Some(2), false, &app).unwrap().0, [2], "a row: this folder's own songs");
         assert!(songs(&Group::Folder { path: "/gone".into() }, &app).unwrap().songs.is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn folders_with_songs_in_one_list() {
+        let dir = std::env::temp_dir().join(format!("halo-ffi-flat-{}", std::process::id()));
+        // (No sound card on some test machines.)
+        let Ok(app) = Backend::start_with(halo_backend::AppPaths { data_dir: dir.join("d"), cache_dir: dir.join("c") }) else { return };
+        app.db()
+            .lock()
+            .unwrap()
+            .execute_batch(
+                "INSERT INTO folders (id, path) VALUES (1, '/m');
+                 INSERT INTO tracks (id, file_path, title, folder_id, duration_ms) VALUES
+                   (1, '/m/Tamil/b.mp3', 'B', 1, 60000), (2, '/m/Tamil/Raja/c.mp3', 'C', 1, 60000), (3, '/m/Tamil/Raja/d.mp3', 'D', 1, 60000);",
+            )
+            .unwrap();
+        let shown = || crate::library::settings(&app).unwrap().folder_view.chosen;
+        assert_eq!((shown(), tiles(Tab::Folders, &app).unwrap().tiles.len()), (0, 1), "the tree at first");
+        crate::library::show_folders(1, &app).unwrap();
+        assert_eq!(shown(), 1);
+        let all = tiles(Tab::Folders, &app).unwrap();
+        let read: Vec<_> = all.tiles.iter().map(|t| (t.title.as_str(), t.about.as_str())).collect();
+        assert_eq!((all.about.as_str(), read), ("2 folders", vec![("Raja", "Tamil, 2 songs"), ("Tamil", "m, 1 song")]));
+
+        let tamil = Group::Folder { path: "/m/Tamil".into() };
+        let page = songs(&tamil, &app).unwrap();
+        assert_eq!((page.songs.len(), page.folders.len(), page.about.as_str()), (1, 0, "1 song, 1 min"));
+        assert_eq!(to_play(&tamil, None, false, &app).unwrap().0, [1], "what its page shows");
+        // Left open from before, and without songs of its own: as it was.
+        let m = Group::Folder { path: "/m".into() };
+        assert_eq!((songs(&m, &app).unwrap().folders.len(), to_play(&m, None, false, &app).unwrap().0.len()), (1, 3));
         let _ = std::fs::remove_dir_all(dir);
     }
 

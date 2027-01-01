@@ -38,6 +38,8 @@ fun LibrarySettingsPage(go: Go, room: PaddingValues) {
         }
         Together(*folders.toTypedArray(), { SettingRow(Ic.Plus, say.addFolder, null, { adding = true }) })
         Gap(12.dp)
+        Together({ SettingRow(Ic.Folder, say.folderView, s.folderViewAbout, wide = true) { Select(say.folderView, s.folderView) { app.send(Action.ShowFolders(it)) } } })
+        Gap(12.dp)
         s.missing?.let {
             Together({ SettingRow(Ic.Info, it, say.missingAbout) }, { SettingRow(Ic.Delete, say.cleanUp, null, { cleaning = true }) })
             Gap(12.dp)

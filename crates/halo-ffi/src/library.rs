@@ -5,8 +5,10 @@ use std::path::Path;
 use std::sync::Mutex;
 
 use halo_backend::commands::{audiobooks, composer_images, folders, scan, ui};
+use halo_backend::folder_tree::View;
 use halo_backend::{phone, Backend};
 
+use crate::playlists::Choice;
 use crate::screens::plural;
 
 /// A folder of the phone.
@@ -27,6 +29,9 @@ pub(crate) fn folder(path: &str) -> Folder {
 #[derive(Debug, uniffi::Record)]
 pub struct LibrarySettings {
     pub folders: Vec<Folder>,
+    /// What the Folders tab shows.
+    pub folder_view: Choice,
+    pub folder_view_about: String,
     /// "12 missing songs"; `None`: none are.
     pub missing: Option<String>,
     pub photos: bool,
@@ -39,13 +44,29 @@ pub struct LibrarySettings {
 pub fn settings(app: &Backend) -> Result<LibrarySettings, String> {
     let separators = scan::get_scan_settings(app.db())?.delimiters;
     let missing = scan::missing_count(app.db())?;
+    let view = View::saved(app.db());
     Ok(LibrarySettings {
+        folder_view: Choice {
+            options: VIEWS.iter().map(|(_, name, _)| name.to_string()).collect(),
+            chosen: VIEWS.iter().position(|(v, ..)| *v == view).unwrap_or(0) as u32,
+        },
+        folder_view_about: VIEWS.iter().find(|(v, ..)| *v == view).map(|(.., about)| about.to_string()).unwrap_or_default(),
         folders: folders::get_folders(app.db())?.iter().map(|f| folder(&f.path)).collect(),
         missing: (missing > 0).then(|| plural(missing, "missing song", "missing songs")),
         photos: composer_images::enabled(app.db()),
         separators_about: spaced(&separators),
         separators,
     })
+}
+
+const VIEWS: [(View, &str, &str); 2] = [
+    (View::Tree, "Tree", "Folders inside folders, like in a file manager"),
+    (View::Flat, "Flat list", "All folders with songs, in one list"),
+];
+
+pub fn show_folders(option: u32, app: &Backend) -> Result<(), String> {
+    let (view, ..) = VIEWS.get(option as usize).ok_or("No such view")?;
+    view.save(app.db())
 }
 
 fn spaced(separators: &str) -> String {

@@ -207,6 +207,8 @@ pub enum Action {
     /// Forgets missing songs.
     CleanUp,
     TurnPhotos { on: bool },
+    /// The Folders tab: one of [`LibrarySettings::folder_view`].
+    ShowFolders { option: u32 },
     /// Between several names in one tag: ",;&".
     SetSeparators { text: String },
     /// Halo was opened, and the user lets it read the music. `storage`: the shared
@@ -838,6 +840,7 @@ fn act(app: &Backend, action: Action, listener: &Arc<dyn Listener>) -> Result<()
         Action::ReadAgain => scan_aside(app, listener, true),
         Action::CleanUp => library::clean_up(app).map(|t| listener.done(t)),
         Action::TurnPhotos { on } => library::turn_photos(on, app).map(|()| listener.library()),
+        Action::ShowFolders { option } => library::show_folders(option, app).map(|()| listener.library()),
         Action::SetSeparators { text } => {
             let changed = library::set_separators(&text, app)?;
             listener.library();

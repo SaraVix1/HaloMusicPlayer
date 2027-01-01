@@ -62,6 +62,7 @@ texts! {
     library_about: "Music folders, new songs, composer photos",
     music_folders: "Music folders",
     music_folders_about: "Halo looks for songs in these folders each time you open it.",
+    folder_view: "Folder view",
     remove_folder_question: "Remove this folder?",
     remove_folder_warning: "Its songs leave Halo. The files stay on your phone.",
     remove: "Remove",
