@@ -406,11 +406,9 @@ impl Iterator for StereoExpander {
         let width = self.eq_state.get_stereo_width();
         let mid = 0.5 * (left + right);
         let side = 0.5 * (left - right) * width;
-        let out_l = (mid + side).clamp(-1.0, 1.0);
-        let out_r = (mid - side).clamp(-1.0, 1.0);
-
-        self.pending_right = Some(out_r);
-        Some(out_l)
+        // (What gets too loud is the limiter's business.)
+        self.pending_right = Some(mid - side);
+        Some(mid + side)
     }
 }
 

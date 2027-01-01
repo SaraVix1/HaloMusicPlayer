@@ -190,8 +190,12 @@ impl Backend {
             eprintln!("startup: purging temporary songs failed: {e}");
         }
 
-        let saved_volume: Option<f32> = read_app_state(&conn, "player.volume")
-            .and_then(|s| s.parse::<f32>().ok());
+        // A phone has its own volume buttons and no slider here: always all of it.
+        let saved_volume: Option<f32> = if crate::audio::output::is_phone() {
+            Some(1.0)
+        } else {
+            read_app_state(&conn, "player.volume").and_then(|s| s.parse::<f32>().ok())
+        };
         let initial_theme =
             read_app_state(&conn, "ui.theme").unwrap_or_else(|| "dark".to_string());
 
