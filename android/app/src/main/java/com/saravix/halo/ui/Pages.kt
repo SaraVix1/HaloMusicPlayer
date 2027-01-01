@@ -22,9 +22,6 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
@@ -34,12 +31,9 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -81,8 +75,6 @@ import uniffi.halo_ffi.LastfmStep
 import uniffi.halo_ffi.PlaylistView
 import uniffi.halo_ffi.Resume
 import uniffi.halo_ffi.Song
-import uniffi.halo_ffi.SortView
-import uniffi.halo_ffi.Tab
 import uniffi.halo_ffi.Task
 import uniffi.halo_ffi.Tile
 
@@ -106,6 +98,8 @@ interface Go {
     fun covers()
     /** Settings, Library. */
     fun library()
+    /** Which tabs the Library has. */
+    fun tabs()
     /** To choose another photo. */
     fun photo(composer: String)
     fun tags(song: Long)
@@ -136,7 +130,7 @@ fun HomePage(go: Go, room: PaddingValues, playing: Boolean, song: Long?) {
             item { Nothing(none.title, scanning?.count ?: none.about) }
             if (scanning == null) item {
                 Box(Modifier.fillMaxWidth().padding(16.dp), Alignment.Center) {
-                    if (home.noFolders) Pill(say.addFolder, Ic.Plus, strong = true, onClick = go::library)
+                    if (home.noFolders) Pill(told.addFolder, Ic.Plus, strong = true, onClick = go::library)
                     else Pill(say.lookAgain, Ic.Refresh, strong = true) { app.send(Action.Scan) }
                 }
             }
@@ -173,7 +167,7 @@ private fun TileGrid(tiles: List<Tile>, go: Go) {
 }
 
 @Composable
-private fun tileColumns() = ((pageWidth - 18) / 164).coerceAtLeast(2)
+fun tileColumns() = ((pageWidth - 18) / 164).coerceAtLeast(2)
 
 @Composable
 private fun TileLine(line: List<Tile>, columns: Int, go: Go) = Row(Modifier.padding(16.dp, 0.dp, 16.dp, 8.dp), Arrangement.spacedBy(14.dp)) {
@@ -189,13 +183,13 @@ private fun BooksOffer() {
         Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
             Pic(Ic.Book, 24.dp, paint.main)
             Column(Modifier.weight(1f), Arrangement.spacedBy(4.dp)) {
-                Words(say.offerBooks, 16.sp, FontWeight.SemiBold, lines = 3)
-                Words(say.offerBooksAbout, 14.sp, color = paint.quiet, lines = 6)
+                Words(told.offerBooks, 16.sp, FontWeight.SemiBold, lines = 3)
+                Words(told.offerBooksAbout, 14.sp, color = paint.quiet, lines = 6)
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Pill(say.notNow, null, Modifier.weight(1f)) { app.send(Action.Book(BookAction.Decline)) }
-            Pill(say.turnOn, null, Modifier.weight(1f), strong = true) { app.send(Action.Book(BookAction.Turn(true))) }
+            Pill(told.notNow, null, Modifier.weight(1f)) { app.send(Action.Book(BookAction.Decline)) }
+            Pill(told.turnOn, null, Modifier.weight(1f), strong = true) { app.send(Action.Book(BookAction.Turn(true))) }
         }
     }
 }
@@ -214,7 +208,7 @@ private fun AddFolder(q: FolderQuestion) {
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Pill(say.notNow, null, Modifier.weight(1f)) { answer(FolderAnswer.NOT_NOW) }
+            Pill(told.notNow, null, Modifier.weight(1f)) { answer(FolderAnswer.NOT_NOW) }
             Pill(say.add, null, Modifier.weight(1f), strong = true) { answer(FolderAnswer.ADD) }
         }
         Box(Modifier.fillMaxWidth(), Alignment.Center) { TextBtn(say.neverAsk, color = paint.quiet) { answer(FolderAnswer.NEVER) } }
@@ -284,121 +278,6 @@ fun Nothing(title: String, about: String, ic: Ic = Ic.Note) {
         Pic(ic, 40.dp, paint.quiet)
         Words(title, 20.sp, FontWeight.SemiBold, lines = 3, align = TextAlign.Center)
         Words(about, 15.sp, color = paint.quiet, lines = 8, align = TextAlign.Center)
-    }
-}
-
-// ── Library ──────────────────────────────────────────────────────────────────
-
-@Composable
-fun LibraryPage(go: Go, room: PaddingValues, song: Long?) {
-    val app = app
-    var at by rememberSaveable { mutableIntStateOf(0) }
-    val tab = pick.library[at].tab
-    Box(Modifier.fillMaxSize()) {
-        Column(Modifier.padding(top = room.calculateTopPadding())) {
-            BigTitle(say.library) {
-                if (!look.material) IconBtn(Ic.Shuffle, say.shuffleAllSongs) { app.send(Action.ShuffleList(Group.All)) }
-                if (space == Space.Phone) IconBtn(Ic.Settings, say.settings, onClick = go::settings)
-            }
-            Chips(pick.library.map { it.name }, at) { at = it }
-            val below = PaddingValues(bottom = room.calculateBottomPadding() + if (look.material) 72.dp else 0.dp)
-            when (tab) {
-                Tab.SONGS -> Songs(go, below, song)
-                Tab.GENRES, Tab.YEARS -> key(tab) { Rows(tab, go, below) }
-                // (Keyed: albums must not show under Artists while those load.)
-                else -> key(tab) { Tiles(tab, go, below) }
-            }
-        }
-        if (look.material && tab == Tab.SONGS) {
-            Row(
-                Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = room.calculateBottomPadding() + 8.dp)
-                    .clip(RoundedCornerShape(16.dp)).background(paint.main)
-                    .clickable(role = Role.Button) { app.send(Action.ShuffleList(Group.All)) }.heightIn(min = 56.dp).padding(horizontal = 18.dp),
-                Arrangement.spacedBy(10.dp), Alignment.CenterVertically,
-            ) {
-                Pic(Ic.Shuffle, 24.dp, paint.onMain)
-                Words(say.shuffle, 16.sp, FontWeight.SemiBold, paint.onMain)
-            }
-        }
-    }
-}
-
-@Composable
-private fun Songs(go: Go, room: PaddingValues, song: Long?) {
-    val app = app
-    val changes by app.changes.collectAsStateWithLifecycle()
-    val list = asked(changes) { it.songs(Group.All) } ?: return
-    if (list.songs.isEmpty()) return Nothing(list.empty.title, list.empty.about)
-    SortLine(list.about, list.sort, Tab.SONGS)
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = room) {
-        items(list.songs, key = { it.id }) { s ->
-            ListSong(s, s.id == song, { go.menu(s.id) }) { app.send(Action.PlayList(Group.All, s.key)) }
-        }
-    }
-}
-
-@Composable
-private fun Tiles(tab: Tab, go: Go, room: PaddingValues) {
-    val changes by app.changes.collectAsStateWithLifecycle()
-    val all = asked(changes) { it.tiles(tab) } ?: return
-    if (all.tiles.isEmpty()) return Nothing(all.empty.title, all.empty.about)
-    SortLine(all.about, all.sort, tab)
-    LazyVerticalGrid(
-        GridCells.Adaptive(150.dp), Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp, 0.dp, 16.dp, room.calculateBottomPadding()),
-        horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) { items(all.tiles) { AlbumTile(it, Modifier) { go.list(it.list) } } }
-}
-
-@Composable
-private fun Rows(tab: Tab, go: Go, room: PaddingValues) {
-    val changes by app.changes.collectAsStateWithLifecycle()
-    val all = asked(changes) { it.tiles(tab) } ?: return
-    if (all.tiles.isEmpty()) return Nothing(all.empty.title, all.empty.about)
-    SortLine(all.about, all.sort, tab)
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = room) {
-        items(all.tiles) { t ->
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 8.dp).clip(RoundedCornerShape(16.dp)).clickable { go.list(t.list) }
-                    .heightIn(min = 64.dp).padding(horizontal = 12.dp),
-                Arrangement.spacedBy(14.dp), Alignment.CenterVertically,
-            ) {
-                Box(Modifier.size(48.dp).clip(coverShape).background(paint.soft), Alignment.Center) { Pic(if (tab == Tab.YEARS) Ic.Calendar else Ic.Note, 22.dp, paint.onSoft) }
-                Column(Modifier.weight(1f)) {
-                    Words(t.title, 16.sp, FontWeight.Medium)
-                    Words(t.about, 13.sp, color = paint.quiet)
-                }
-                Pic(Ic.Right, 20.dp, paint.quiet)
-            }
-        }
-    }
-}
-
-@Composable
-private fun SortLine(about: String, sort: SortView?, tab: Tab) {
-    val app = app
-    var open by remember { mutableStateOf(false) }
-    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = if (look.material) 16.dp else 20.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Words(about, 14.sp, color = paint.quiet, modifier = Modifier.weight(1f))
-        if (sort != null) Box {
-            Row(
-                Modifier.heightIn(min = 48.dp).clip(CircleShape).clickable(role = Role.Button) { open = true }.padding(horizontal = 12.dp),
-                Arrangement.spacedBy(6.dp), Alignment.CenterVertically,
-            ) {
-                Pic(Ic.Sort, 18.dp, label = say.sortBy)
-                Words(sort.options.getOrElse(sort.chosen.toInt()) { "" }, 14.sp, FontWeight.Medium)
-            }
-            DropdownMenu(open, { open = false }, containerColor = paint.high, shape = RoundedCornerShape(16.dp)) {
-                sort.options.forEachIndexed { i, name ->
-                    val on = i == sort.chosen.toInt()
-                    DropdownMenuItem(
-                        { Words(name, 15.sp, if (on) FontWeight.SemiBold else FontWeight.Normal) },
-                        { app.send(Action.SortBy(tab, i.toUInt())); open = false },
-                        trailingIcon = { if (on) Pic(if (sort.descending) Ic.ArrowDown else Ic.Up, 18.dp, label = sort.direction) },
-                    )
-                }
-            }
-        }
     }
 }
 
@@ -537,10 +416,10 @@ fun SearchPage(go: Go, room: PaddingValues, song: Long?) {
 }
 
 @Composable
-fun SearchField(text: String, name: String, hint: String, asked: FocusRequester? = null, onText: (String) -> Unit) {
+fun SearchField(text: String, name: String, hint: String, asked: FocusRequester? = null, modifier: Modifier = Modifier.padding(16.dp, 12.dp).fillMaxWidth(), onText: (String) -> Unit) {
     val focus = LocalFocusManager.current
     Row(
-        Modifier.padding(16.dp, 12.dp).fillMaxWidth().heightIn(min = 56.dp).clip(if (look.material) CircleShape else RoundedCornerShape(16.dp))
+        modifier.heightIn(min = 56.dp).clip(if (look.material) CircleShape else RoundedCornerShape(16.dp))
             .background(if (look.material) paint.high else paint.card).padding(start = 18.dp, end = 4.dp),
         Arrangement.spacedBy(12.dp), Alignment.CenterVertically,
     ) {
@@ -647,9 +526,9 @@ fun SettingsPage(go: Go, room: PaddingValues) {
         Gap(12.dp)
         val books = app.books.collectAsStateWithLifecycle().value == true
         val switch: @Composable () -> Unit = {
-            SwitchRow(Ic.Book, say.books, if (books) say.booksOnAbout else say.booksAbout, books) { app.send(Action.Book(BookAction.Turn(it))) }
+            SwitchRow(Ic.Book, told.books, if (books) told.booksOnAbout else told.booksAbout, books) { app.send(Action.Book(BookAction.Turn(it))) }
         }
-        if (books) Together(switch, { SettingRow(Ic.Right, say.openBooks, null, go::books) }) else Together(switch)
+        if (books) Together(switch, { SettingRow(Ic.Right, told.openBooks, null, go::books) }) else Together(switch)
         Gap(12.dp)
         val news = updates()
         val reset: @Composable () -> Unit = { SettingRow(Ic.Stats, say.resetStats, say.resetStatsAbout, { resetting = true }) }

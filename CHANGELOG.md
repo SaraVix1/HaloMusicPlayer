@@ -9,7 +9,7 @@ A section describes the version as it ships, compared with the previous regular 
 ## 0.1.11
 
 ### New
-- **Halo Music for Android** (Android 12 and newer): your music with playlists, smart playlists, synced lyrics, equalizer, sleep timer, Last.fm, the tag editor, home-screen widgets and a layout for tablets. It comes in two looks, Material 3 and Halo's own, and picks the one that fits your phone. Audiobooks get an app icon of their own, Halo Books. It works with large text and screen readers, and updates itself. Download the `arm64` APK below.
+- **Halo Music for Android** (Android 12 and newer): your music with playlists, smart playlists, synced lyrics, equalizer, sleep timer, Last.fm, the tag editor, home-screen widgets and a layout for tablets. It comes in two looks, Material 3 and Halo's own, and picks the one that fits your phone. The Library has an A–Z strip for long lists, a filter for the list you are in, and tabs you can swipe, hide and reorder. Audiobooks get an app icon of their own, Halo Books. It works with large text and screen readers, and updates itself. Download the `arm64` APK below.
 - **Bass and Treble**, two sliders above the equalizer, also while it is off. *Hold to hear the original* compares your sound with the recording.
 - **Voice clarity** for audiobooks: less rumble, clearer words. It starts at *Normal*; *Off* and *Strong* are beside it.
 - A *Vocal Boost* preset in the equalizer.

@@ -20,6 +20,8 @@ mod playlists;
 mod screens;
 mod sleep;
 mod sound;
+mod strip;
+mod tabs;
 mod tags;
 mod updates;
 mod widget;
@@ -53,6 +55,7 @@ use opened::Handed;
 use lyrics::{LyricsHits, LyricsQuery, LyricsView, SourceView};
 use playlists::{PlaylistsView, RuleDraft, RulesStart, Shown};
 use screens::{Group, HomeView, Kind, SearchView, SongList, SongMenu, Tab, TileList, UpNext};
+use tabs::LibraryTabs;
 use sleep::Sleeping;
 use sound::{Preset, SoundView};
 use tags::{CoverHits, Cut, TagForm, TagTarget};
@@ -191,6 +194,11 @@ pub enum Action {
     /// The same number again takes them away.
     Stars { song: i64, stars: u8 },
     SortBy { tab: Tab, option: u32 },
+    /// The Library starts with it the next time.
+    OpenTab { tab: Tab },
+    ShowTab { tab: Tab, on: bool },
+    /// `to`: its new place among all the tabs.
+    MoveTab { tab: Tab, to: u32 },
     /// The search led somewhere.
     Searched { text: String },
     PickLook { pick: Pick },
@@ -480,8 +488,17 @@ impl Halo {
         Ok(screens::songs(&list, &self.backend)?)
     }
 
-    pub fn tiles(&self, tab: Tab) -> Result<TileList, Problem> {
-        Ok(screens::tiles(tab, &self.backend)?)
+    /// `text`: what is typed above the list; empty: all of them.
+    pub fn library_songs(&self, text: String) -> Result<SongList, Problem> {
+        Ok(screens::library_songs(&text, &self.backend)?)
+    }
+
+    pub fn tiles(&self, tab: Tab, text: String) -> Result<TileList, Problem> {
+        Ok(screens::tiles(tab, &text, &self.backend)?)
+    }
+
+    pub fn library_tabs(&self) -> Result<LibraryTabs, Problem> {
+        Ok(tabs::view(self.backend.db())?)
     }
 
     pub fn find(&self, text: String, only: Option<Kind>) -> Result<SearchView, Problem> {
@@ -812,6 +829,9 @@ fn act(app: &Backend, action: Action, listener: &Arc<dyn Listener>) -> Result<()
             listener.library();
             Ok(())
         }
+        Action::OpenTab { tab } => tabs::opened(tab, app.db()),
+        Action::ShowTab { tab, on } => tabs::show(tab, on, app.db()).map(|()| listener.library()),
+        Action::MoveTab { tab, to } => tabs::move_to(tab, to, app.db()).map(|()| listener.library()),
         Action::Searched { text } => search::remember_search(&text, app.db()),
         Action::PickLook { pick } => looks::set_pick(pick, app.db()).map(|()| new_look(listener)),
         Action::PickMode { mode } => looks::set_mode(mode, app.db()).map(|()| new_look(listener)),

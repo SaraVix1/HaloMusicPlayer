@@ -28,6 +28,8 @@ import uniffi.halo_ffi.Look
 import uniffi.halo_ffi.Texts
 import uniffi.halo_ffi.choices
 import uniffi.halo_ffi.texts
+import uniffi.halo_ffi.BookTexts
+import uniffi.halo_ffi.bookTexts
 
 /** Rust's colours, as Compose draws them. */
 class Paint(
@@ -64,6 +66,8 @@ val paint: Paint @Composable @ReadOnlyComposable get() = LocalPaint.current
 private val fixed by lazy { texts() }
 val pick: Choices by lazy { choices() }
 val say: Texts get() = fixed
+/** Those about audiobooks. */
+val told: BookTexts by lazy { bookTexts() }
 
 val face: FontFamily @Composable @ReadOnlyComposable get() = LocalFont.current
 

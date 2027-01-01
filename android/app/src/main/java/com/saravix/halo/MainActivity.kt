@@ -73,6 +73,7 @@ import com.saravix.halo.ui.HomePage
 import com.saravix.halo.ui.LastfmPage
 import com.saravix.halo.ui.LibraryPage
 import com.saravix.halo.ui.LibrarySettingsPage
+import com.saravix.halo.ui.LibraryTabsPage
 import com.saravix.halo.ui.ListPage
 import com.saravix.halo.ui.LyricSettingsPage
 import com.saravix.halo.ui.LyricsPage
@@ -304,12 +305,13 @@ private const val SOUND = "sound"
 private const val LASTFM = "lastfm"
 private const val COVERS = "covers"
 private const val LIBRARY = "library"
+private const val TABS = "tabs"
 private const val UPDATES = "updates"
 private const val RULES = "rules:"
 private const val TAGS = "tags:"
 private const val PHOTO = "photo:"
 /** What the settings lead to. */
-private val SET_UP = setOf(SETTINGS, APPEARANCE, LYRICS, SOUND, LASTFM, COVERS, LIBRARY, UPDATES)
+private val SET_UP = setOf(SETTINGS, APPEARANCE, LYRICS, SOUND, LASTFM, COVERS, LIBRARY, TABS, UPDATES)
 
 private fun Group.key() = when (this) {
     is Group.Album -> "album:$name"
@@ -392,6 +394,7 @@ private fun Pages(app: App) {
             override fun lastfm() = to(LASTFM)
             override fun covers() = to(COVERS)
             override fun library() = to(LIBRARY)
+            override fun tabs() = to(TABS)
             override fun photo(composer: String) = to("$PHOTO$composer")
             override fun tags(song: Long) = to("${TAGS}song:$song")
             override fun albumTags(name: String) = to("${TAGS}album:$name")
@@ -469,6 +472,7 @@ private fun Pages(app: App) {
                             LASTFM -> LastfmPage(go, room)
                             COVERS -> CoversPage(go, room)
                             LIBRARY -> LibrarySettingsPage(go, room)
+                            TABS -> LibraryTabsPage(go::back, room)
                             else -> when {
                                 page.startsWith(RULES) -> RulesPage(page.removePrefix(RULES).toLong(), go, room)
                                 page.startsWith(TAGS) -> TagsPage(edited(page.removePrefix(TAGS)), go::back, room)
