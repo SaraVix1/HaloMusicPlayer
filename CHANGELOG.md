@@ -26,6 +26,7 @@ A section describes the version as it ships, compared with the previous regular 
 - *Edit tags:* saving the song that plays no longer makes it jump or click.
 - *Edit tags:* WAV files (and some others with only a simple tag) keep the cover, album artist and composer you give them. They were dropped without a word.
 - *Edit tags:* the online cover search finds more, and tries again when MusicBrainz is busy.
+- *Edit tags* and *Shrink covers* work for MP3s that still hold remains of an older tag. They said "No format could be determined".
 - *Restore original covers* leaves a cover alone that you chose after the shrinking.
 - Album covers come back by themselves after something emptied Halo's cache folder.
 - An equalizer profile saved for one output (your headphones, say) no longer stays on when you change to an output without one.
