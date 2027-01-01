@@ -2,7 +2,9 @@ package com.saravix.halo
 
 import android.app.Application
 import kotlin.concurrent.thread
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
 import uniffi.halo_ffi.Action
 import uniffi.halo_ffi.Halo
 import uniffi.halo_ffi.Listener
@@ -17,8 +19,13 @@ class App : Application(), Listener {
     val controls = MutableStateFlow<PlayerView?>(null)
     /** Counts up when the library changed. */
     val changes = MutableStateFlow(0)
+    /** Counts up when "Up next" changed. */
+    val queue = MutableStateFlow(0)
+    /** Counts up when the look or its colours changed. */
+    val looks = MutableStateFlow(0)
     val scanning = MutableStateFlow<String?>(null)
-    val problem = MutableStateFlow<String?>(null)
+    /** To tell the user, once each. */
+    val notes = Channel<String>(Channel.BUFFERED)
 
     override fun onCreate() {
         super.onCreate()
@@ -28,7 +35,7 @@ class App : Application(), Listener {
             try {
                 halo.value = Halo(Places(filesDir.path, cacheDir.path), sound.output(), this)
             } catch (e: Exception) {
-                problem.value = e.message
+                notes.trySend(e.message.orEmpty())
             }
         }
         sound.follow()
@@ -38,7 +45,10 @@ class App : Application(), Listener {
 
     override fun player(view: PlayerView) { player.value = view }
     override fun controls(view: PlayerView) { controls.value = view }
-    override fun library() { changes.value++ }
+    override fun library() { changes.update { it + 1 } }
     override fun scanning(text: String?) { scanning.value = text }
-    override fun problem(text: String) { problem.value = text }
+    override fun look() { looks.update { it + 1 } }
+    override fun queue() { queue.update { it + 1 } }
+    override fun done(text: String) { notes.trySend(text) }
+    override fun problem(text: String) { notes.trySend(text) }
 }

@@ -39,6 +39,10 @@ android {
         }
     }
     buildFeatures.compose = true
+    buildFeatures.buildConfig = true
+    // Halo's own typeface (Modern look), the desktop's files.
+    sourceSets["main"].assets.srcDir(File(repo, "crates/halo-app/assets/fonts"))
+    androidResources.ignoreAssetsPattern = "!lucide.ttf:!GeistMono-*:!Geist-Bold.ttf"
 }
 
 /** Halo's backend for Android, one library for each kind of processor. */

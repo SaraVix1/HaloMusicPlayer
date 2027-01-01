@@ -21,6 +21,8 @@ bindgen = ["uniffi/cli"]
 [dependencies]
 halo-backend = { path = "../halo-backend" }
 halo-core = { path = "../halo-core" }
+fastrand = "2"
+rusqlite = { version = "0.32", features = ["bundled"] }
 thiserror = "1"
 uniffi = "0.33"
 

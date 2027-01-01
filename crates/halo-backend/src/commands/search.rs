@@ -5,6 +5,7 @@
 //! a word starts-with > contains, title above artist above album — with
 //! play count and then name breaking ties, and picks the Top result.
 
+use super::ui;
 use rusqlite::{Connection, ToSql};
 use serde::Serialize;
 use std::cmp::Ordering;
@@ -72,6 +73,38 @@ const PLAYLISTS: usize = 3;
 /// Rows each SQL query may return for ranking.
 const CANDIDATES: i64 = 200;
 const MAX_WORDS: usize = 6;
+
+// ── Recent searches ──────────────────────────────────────────────────────────
+
+const RECENT_PREF: &str = "search.recent";
+const RECENT_MAX: usize = 6;
+
+/// The last searches that led somewhere, newest first.
+pub fn recent_searches(db: &Mutex<Connection>) -> Vec<String> {
+    ui::get_pref(RECENT_PREF.into(), db)
+        .ok()
+        .flatten()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+/// `query` led somewhere.
+pub fn remember_search(query: &str, db: &Mutex<Connection>) -> Result<(), String> {
+    if query.trim().is_empty() {
+        return Ok(());
+    }
+    let json = serde_json::to_string(&push_recent(&recent_searches(db), query)).map_err(|e| e.to_string())?;
+    ui::set_pref(RECENT_PREF.into(), json, db)
+}
+
+/// `query` first, without case-insensitive duplicates, at most RECENT_MAX.
+fn push_recent(recent: &[String], query: &str) -> Vec<String> {
+    let q = query.trim();
+    let mut out = vec![q.to_string()];
+    out.extend(recent.iter().filter(|r| !r.eq_ignore_ascii_case(q)).cloned());
+    out.truncate(RECENT_MAX);
+    out
+}
 
 // ── Scoring ──────────────────────────────────────────────────────────────────
 
@@ -374,6 +407,19 @@ mod tests {
 
     fn titles(r: &SearchResults) -> Vec<&str> {
         r.tracks.iter().map(|t| t.title.as_str()).collect()
+    }
+
+    #[test]
+    fn recent_searches_dedupe_and_cap() {
+        let v = push_recent(&[], " roja ");
+        assert_eq!(v, ["roja"]);
+        let v = push_recent(&v, "Ilaiyaraaja");
+        assert_eq!(v, ["Ilaiyaraaja", "roja"]);
+        // Same query again (any case) moves to the front, not duplicated.
+        let v = push_recent(&v, "ROJA");
+        assert_eq!(v, ["ROJA", "Ilaiyaraaja"]);
+        let many: Vec<String> = (0..10).map(|i| format!("q{i}")).collect();
+        assert_eq!(push_recent(&many, "new").len(), 6);
     }
 
     #[test]

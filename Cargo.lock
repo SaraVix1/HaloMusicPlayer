@@ -2283,11 +2283,13 @@ dependencies = [
 name = "halo-ffi"
 version = "0.1.11"
 dependencies = [
+ "fastrand",
  "halo-backend",
  "halo-core",
  "jni 0.21.1",
  "libc",
  "ndk-context",
+ "rusqlite",
  "thiserror 1.0.69",
  "uniffi",
 ]

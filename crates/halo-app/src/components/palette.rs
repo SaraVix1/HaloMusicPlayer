@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use halo_backend::commands::library::{self, TracksQuery};
 use halo_backend::commands::search::{self, SearchResults, TopHit};
-use halo_backend::commands::{player, playlists, ui as prefs};
+use halo_backend::commands::{player, playlists};
 use iced::keyboard::Modifiers;
 use iced::widget::{
     button, center, column, container, hover, mouse_area, opaque, row, scrollable, stack, text,
@@ -36,8 +36,6 @@ const LIST_ID: &str = "command-palette-list";
 const ROW_H: f32 = 48.0;
 const TOP_H: f32 = 76.0;
 const GROUP_H: f32 = 26.0;
-const RECENT_PREF: &str = "search.recent";
-const RECENT_MAX: usize = 6;
 
 #[derive(Default)]
 pub struct State {
@@ -205,15 +203,6 @@ fn row_top(rows: &[Row], i: usize) -> f32 {
     y
 }
 
-/// `query` first, without case-insensitive duplicates, at most RECENT_MAX.
-fn push_recent(recent: &[String], query: &str) -> Vec<String> {
-    let q = query.trim();
-    let mut out = vec![q.to_string()];
-    out.extend(recent.iter().filter(|r| !r.eq_ignore_ascii_case(q)).cloned());
-    out.truncate(RECENT_MAX);
-    out
-}
-
 pub fn subscription(app: &Halo) -> Option<Subscription<Message>> {
     app.palette.open.then(|| {
         event::listen_with(|e, _, _| match e {
@@ -230,13 +219,7 @@ pub fn update(app: &mut Halo, msg: Msg) -> Task<Message> {
             *st = State { open: true, ..State::default() };
             let load = bg(
                 &app.backend,
-                |b| {
-                    prefs::get_pref(RECENT_PREF.into(), b.db())
-                        .ok()
-                        .flatten()
-                        .and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok())
-                        .unwrap_or_default()
-                },
+                |b| search::recent_searches(b.db()),
                 |v| pm(Msg::Recent(v)),
             );
             Task::batch([iced::widget::operation::focus(INPUT_ID), load])
@@ -336,8 +319,7 @@ pub fn update(app: &mut Halo, msg: Msg) -> Task<Message> {
             let save = if query.is_empty() {
                 Task::none()
             } else {
-                let json = serde_json::to_string(&push_recent(&st.recent, &query)).unwrap_or_default();
-                bg(&app.backend, move |b| prefs::set_pref(RECENT_PREF.into(), json, b.db()), |_| Message::Noop)
+                bg(&app.backend, move |b| search::remember_search(&query, b.db()), |_| Message::Noop)
             };
             *st = State::default();
             Task::batch([save, run(app, row.kind, action)])
@@ -573,22 +555,4 @@ fn box_icon<'a>(i: Icon, side: f32) -> Element<'a, Message> {
             ..Default::default()
         })
         .into()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::push_recent;
-
-    #[test]
-    fn recent_searches_dedupe_and_cap() {
-        let v = push_recent(&[], " roja ");
-        assert_eq!(v, ["roja"]);
-        let v = push_recent(&v, "Ilaiyaraaja");
-        assert_eq!(v, ["Ilaiyaraaja", "roja"]);
-        // Same query again (any case) moves to the front, not duplicated.
-        let v = push_recent(&v, "ROJA");
-        assert_eq!(v, ["ROJA", "Ilaiyaraaja"]);
-        let many: Vec<String> = (0..10).map(|i| format!("q{i}")).collect();
-        assert_eq!(push_recent(&many, "new").len(), 6);
-    }
 }

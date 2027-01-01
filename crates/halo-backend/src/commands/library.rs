@@ -204,6 +204,12 @@ pub fn get_tracks(query: TracksQuery, db: &Mutex<Connection>) -> Result<Vec<Trac
     rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
 }
 
+/// One song.
+pub fn get_track(id: i64, db: &Mutex<Connection>) -> Result<Track, String> {
+    let conn = db.lock().map_err(|e| e.to_string())?;
+    conn.query_row(&format!("SELECT {TRACK_COLUMNS} FROM tracks t WHERE t.id = ?1"), [id], track_row).map_err(|e| e.to_string())
+}
+
 // ── Recently played ───────────────────────────────────────────────────────────
 
 pub fn get_recently_played(db: &Mutex<Connection>) -> Result<Vec<Track>, String> {

@@ -1,18 +1,9 @@
-//! Accent colour from album art: the most vivid hue in a 64 px thumbnail.
-//! The theme turns it into `primary` (see `theme::t`), clamping lightness
-//! for the light / dark background.
+//! Accent colour from album art. The rule is in `halo_backend::looks`; the
+//! theme turns it into `primary` (see `theme::t`), clamping lightness for the
+//! light / dark background.
 
+use halo_backend::looks;
 use iced::Color;
-use image::RgbaImage;
-
-/// Hue buckets (15° each).
-const BINS: usize = 24;
-/// Pixels duller / darker than this don't count as "colour".
-const MIN_SAT: f32 = 0.25;
-const MIN_VAL: f32 = 0.20;
-/// Fraction of the image (by vividness weight) the winning hue must cover;
-/// below it the cover is treated as grey / black-and-white.
-const MIN_SHARE: f32 = 0.03;
 
 /// Load `path`, shrink it and pick its accent. `None`: unreadable, or no
 /// vivid colour (the caller falls back to Halo's default accent).
@@ -21,53 +12,14 @@ pub fn from_path(path: &str) -> Option<Color> {
     from_image(&img.thumbnail(64, 64).into_rgba8())
 }
 
-/// The dominant vivid hue of `img`: pixels are bucketed by hue and
-/// weighted by saturation × value, so a small bright patch can beat a large
-/// dull area; the winner is the weighted mean colour of its bucket.
-pub fn from_image(img: &RgbaImage) -> Option<Color> {
-    let mut weight = [0f32; BINS];
-    let mut sum = [[0f32; 3]; BINS];
-    let mut n = 0usize;
-    for p in img.pixels() {
-        let [r, g, b, alpha] = p.0;
-        if alpha < 128 {
-            continue;
-        }
-        n += 1;
-        let (r, g, b) = (r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0);
-        let max = r.max(g).max(b);
-        let min = r.min(g).min(b);
-        let v = max;
-        let s = if max > 0.0 { (max - min) / max } else { 0.0 };
-        if s < MIN_SAT || v < MIN_VAL {
-            continue;
-        }
-        let (h, _, _) = crate::theme::to_hsl(Color::from_rgb(r, g, b));
-        let bin = ((h / 360.0 * BINS as f32) as usize).min(BINS - 1);
-        let w = s * v;
-        weight[bin] += w;
-        sum[bin][0] += r * w;
-        sum[bin][1] += g * w;
-        sum[bin][2] += b * w;
-    }
-    if n == 0 {
-        return None;
-    }
-    // Neighbouring bins count towards a hue (a gradient across a bucket
-    // edge shouldn't split its vote).
-    let score = |i: usize| weight[i] + 0.5 * (weight[(i + BINS - 1) % BINS] + weight[(i + 1) % BINS]);
-    let best = (0..BINS).max_by(|&a, &b| score(a).total_cmp(&score(b)))?;
-    if weight[best] <= 0.0 || score(best) / (n as f32) < MIN_SHARE {
-        return None;
-    }
-    let w = weight[best];
-    Some(Color::from_rgb(sum[best][0] / w, sum[best][1] / w, sum[best][2] / w))
+pub fn from_image(img: &image::RgbaImage) -> Option<Color> {
+    looks::vivid(img).map(|[r, g, b]| Color::from_rgb(r, g, b))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use image::Rgba;
+    use image::{Rgba, RgbaImage};
 
     fn solid(w: u32, h: u32, c: [u8; 3]) -> RgbaImage {
         RgbaImage::from_pixel(w, h, Rgba([c[0], c[1], c[2], 255]))

@@ -268,16 +268,6 @@ pub fn on_loaded(app: &mut Halo, r: Result<HomeShelves, String>) {
     }
 }
 
-/// "Good morning" 5–11, "Good afternoon" 12–16, otherwise "Good evening".
-pub fn greeting(hour: Option<u8>) -> &'static str {
-    match hour {
-        Some(5..=11) => "Good morning",
-        Some(12..=16) => "Good afternoon",
-        Some(_) => "Good evening",
-        None => "Welcome back",
-    }
-}
-
 /// How many cards fit in `width`, and how wide each one is.
 fn columns(width: f32) -> (usize, f32) {
     let n = (((width + GAP) / (CARD_MIN + GAP)).floor() as usize).max(1);
@@ -286,7 +276,7 @@ fn columns(width: f32) -> (usize, f32) {
 }
 
 pub fn view(app: &Halo) -> Element<'_, Message> {
-    let hello = greeting(halo_backend::platform::local_hour());
+    let hello = halo_backend::platform::greeting(halo_backend::platform::local_hour());
     let st = &app.pages.home;
     responsive(move |size| {
         let (n, side) = columns(size.width - PX * 2.0);
@@ -369,17 +359,6 @@ fn shelf<'a>(title: &'a str, albums: &'a [Album], all: Route, n: usize, side: f3
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn greeting_by_hour() {
-        assert_eq!(greeting(Some(5)), "Good morning");
-        assert_eq!(greeting(Some(11)), "Good morning");
-        assert_eq!(greeting(Some(12)), "Good afternoon");
-        assert_eq!(greeting(Some(16)), "Good afternoon");
-        assert_eq!(greeting(Some(17)), "Good evening");
-        assert_eq!(greeting(Some(2)), "Good evening");
-        assert_eq!(greeting(None), "Welcome back");
-    }
 
     #[test]
     fn columns_fit_width() {

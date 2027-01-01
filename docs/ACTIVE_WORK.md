@@ -10,9 +10,9 @@ The one place for what's planned, in flight and next. Keep entries short; when a
 
 ### 17. Android app (started 31 Dec)
 Every desktop feature on the phone, Android 12 and newer. Two looks, switchable in Settings: Material 3 and Modern (Halo's own look); Automatic picks Material 3 on Pixel, Motorola and other stock Android, Modern on Samsung and the rest. Kotlin only draws and passes on what Android reports; everything else, also small things, is in Rust (`crates/halo-ffi`, `halo-backend/src/phone.rs`).
-1. **Engine and test app** (branch `feat/android-engine`): library, playback with the screen off, notification and headset controls, calls, unplugging. Tried on Android 12 and 37 emulators; left: a real phone (sound, Bluetooth, battery).
-2. Drawings of both looks, to approve before any real screen.
-3. Everyday screens (Home, Library, Search, Queue, now playing) and the themes.
+1. **Engine and test app** (merged 31 Dec, PR #32): library, playback with the screen off, notification and headset controls, calls, unplugging.
+2. Drawings of both looks: approved 31 Dec.
+3. **Everyday screens and the themes** (branch `feat/android-screens`): first start, Home, Library (songs, albums, artists, genres), album / artist / genre page, Search, Up next, now playing, song menu, Settings → Appearance. What they show is made in `halo-ffi/src/screens.rs`, the look and its colours in `halo-backend/src/looks.rs`. Tried on Android 12 and 37 emulators; left: a real phone. What isn't built yet has no button.
 4. Playlists and smart playlists, lyrics, equalizer, speed, crossfade, audiobooks, sleep timer, Last.fm, stats.
 5. Tag editor, cover optimiser, composer photos, folders, "Open with".
 6. Widget, tablets, updater, accessibility, signed APKs on GitHub.

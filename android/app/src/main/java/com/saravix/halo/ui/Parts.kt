@@ -1,0 +1,453 @@
+package com.saravix.halo.ui
+
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.util.LruCache
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.saravix.halo.App
+import kotlin.math.PI
+import kotlin.math.sin
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import uniffi.halo_ffi.Halo
+import uniffi.halo_ffi.Song
+
+val app: App @Composable get() = LocalContext.current.applicationContext as App
+
+/** A phone held sideways. */
+val lowScreen: Boolean @Composable get() = LocalConfiguration.current.screenHeightDp < 500
+
+/** What Rust answers, asked again when one of [keys] changes; the old answer stays until then. */
+@Composable
+fun <T> asked(vararg keys: Any?, ask: (Halo) -> T): T? {
+    val app = app
+    val halo by app.halo.collectAsStateWithLifecycle()
+    val answer by produceState<T?>(null, halo, *keys) {
+        val h = halo ?: return@produceState
+        withContext(Dispatchers.IO) { runCatching { ask(h) } }
+            .onSuccess { value = it }
+            .onFailure { app.notes.trySend(it.message.orEmpty()) }
+    }
+    return answer
+}
+
+@Composable
+fun Words(
+    text: String, size: TextUnit = 16.sp, weight: FontWeight = FontWeight.Normal, color: Color = paint.onBack,
+    modifier: Modifier = Modifier, lines: Int = 1, align: TextAlign? = null,
+) = Text(
+    text, modifier, color, fontSize = size, fontWeight = weight, fontFamily = face, letterSpacing = 0.sp, lineHeight = 1.3.em,
+    textAlign = align, maxLines = lines, overflow = TextOverflow.Ellipsis,
+)
+
+// ── Covers ───────────────────────────────────────────────────────────────────
+
+private object Covers {
+    val kept = object : LruCache<String, Bitmap>((Runtime.getRuntime().maxMemory() / 6).toInt()) {
+        override fun sizeOf(key: String, value: Bitmap) = value.byteCount
+    }
+
+    /** No larger than needed for [px]. */
+    fun read(path: String, px: Int): Bitmap? {
+        val size = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(path, size)
+        var step = 1
+        while (minOf(size.outWidth, size.outHeight) / (step * 2) >= px) step *= 2
+        return BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = step })
+    }
+}
+
+/** [size]: how large it is drawn, to load no more than that. */
+@Composable
+fun Cover(path: String?, size: Dp, shape: Shape, modifier: Modifier = Modifier.size(size), empty: Ic = Ic.Note) {
+    val px = with(androidx.compose.ui.platform.LocalDensity.current) { size.roundToPx() }
+    val key = "$px $path"
+    val image by produceState(path?.let { Covers.kept.get(key) }, key) {
+        value = path?.let { p ->
+            Covers.kept.get(key) ?: withContext(Dispatchers.IO) { Covers.read(p, px)?.also { Covers.kept.put(key, it) } }
+        }
+    }
+    Box(modifier.clip(shape).background(paint.high), Alignment.Center) {
+        val shown = image
+        if (shown != null) Image(shown.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+        else Pic(empty, size * 0.4f, paint.quiet)
+    }
+}
+
+/** Corner of small covers. */
+val coverShape: Shape @Composable get() = RoundedCornerShape(if (look.material) 12.dp else 8.dp)
+/** Corner of cards and groups. */
+val cardShape: Shape @Composable get() = RoundedCornerShape(if (look.material) 28.dp else 16.dp)
+
+// ── Buttons ──────────────────────────────────────────────────────────────────
+
+@Composable
+fun IconBtn(
+    ic: Ic, label: String, modifier: Modifier = Modifier, size: Dp = 48.dp, pic: Dp = 24.dp,
+    back: Color = Color.Transparent, color: Color = paint.onBack, filled: Boolean = false, shape: Shape = CircleShape,
+    state: String? = null, onClick: () -> Unit,
+) {
+    Box(
+        modifier.size(size).clip(shape).background(back)
+            .clickable(role = Role.Button, onClick = onClick)
+            .semantics { contentDescription = label; if (state != null) stateDescription = state },
+        Alignment.Center,
+    ) { Pic(ic, pic, color, filled) }
+}
+
+@Composable
+fun Pill(
+    text: String, ic: Ic?, modifier: Modifier = Modifier, strong: Boolean = false, height: Dp = 48.dp, onClick: () -> Unit,
+) {
+    val color = if (strong) paint.onMain else paint.onSecond
+    Row(
+        modifier.heightIn(min = height).clip(if (look.material) CircleShape else RoundedCornerShape(12.dp))
+            .background(if (strong) paint.main else paint.second)
+            .clickable(role = Role.Button, onClick = onClick).padding(horizontal = 20.dp),
+        Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), Alignment.CenterVertically,
+    ) {
+        if (ic != null) Pic(ic, 20.dp, color, ic == Ic.Play)
+        Words(text, 15.sp, FontWeight.SemiBold, color, lines = 2)
+    }
+}
+
+@Composable
+fun PlayButton(playing: Boolean, size: Dp, back: Color, color: Color, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    // Material 3's shape change: rounder while paused.
+    val corner by animateDpAsState(if (!look.material || !playing) size / 2 else size * 0.35f, label = "shape")
+    IconBtn(
+        if (playing) Ic.Pause else Ic.Play, if (playing) "Pause" else "Play", modifier, size, size * 0.45f,
+        back, color, true, RoundedCornerShape(corner), onClick = onClick,
+    )
+}
+
+// ── Page parts ───────────────────────────────────────────────────────────────
+
+/** The large title of the main pages. */
+@Composable
+fun BigTitle(text: String, actions: @Composable RowScope.() -> Unit) {
+    if (look.material) {
+        Column(Modifier.padding(horizontal = 4.dp)) {
+            Row(Modifier.fillMaxWidth().height(56.dp), Arrangement.End, Alignment.CenterVertically, actions)
+            Words(text, 34.sp, FontWeight.SemiBold, modifier = Modifier.padding(12.dp, 4.dp, 12.dp, 14.dp).semantics { heading() })
+        }
+    } else {
+        Row(Modifier.heightIn(min = 72.dp).padding(start = 20.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Words(text, 28.sp, FontWeight.SemiBold, lines = 2, modifier = Modifier.weight(1f).semantics { heading() })
+            actions()
+        }
+    }
+}
+
+@Composable
+fun BackBar(title: String, onBack: () -> Unit, actions: @Composable RowScope.() -> Unit = {}) {
+    Row(Modifier.heightIn(min = 64.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        IconBtn(Ic.Back, "Back", onClick = onBack)
+        Words(title, if (look.material) 22.sp else 20.sp, if (look.material) FontWeight.Medium else FontWeight.SemiBold, modifier = Modifier.weight(1f).padding(start = 4.dp).semantics { heading() })
+        actions()
+    }
+}
+
+@Composable
+fun Chips(names: List<String>, chosen: Int, modifier: Modifier = Modifier, onPick: (Int) -> Unit) {
+    val material = look.material
+    Row(modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp), Arrangement.spacedBy(if (material) 8.dp else 2.dp)) {
+        names.forEachIndexed { i, name ->
+            val on = i == chosen
+            val color = when {
+                material -> if (on) paint.onSecond else paint.quiet
+                else -> if (on) paint.back else paint.quiet
+            }
+            Row(
+                Modifier.height(44.dp)
+                    .clip(RoundedCornerShape(if (material && on) 22.dp else 12.dp))
+                    .background(if (material) if (on) paint.second else paint.card else if (on) paint.onBack else Color.Transparent)
+                    .clickable(role = Role.Tab) { onPick(i) }
+                    .semantics { selected = on }
+                    .padding(horizontal = 14.dp),
+                Arrangement.spacedBy(6.dp), Alignment.CenterVertically,
+            ) {
+                if (material && on) Pic(Ic.Check, 18.dp, color)
+                Words(name, 15.sp, if (on) FontWeight.SemiBold else FontWeight.Medium, color)
+            }
+        }
+    }
+}
+
+@Composable
+fun SongRow(
+    title: String, about: String, cover: String?, modifier: Modifier = Modifier, active: Boolean = false,
+    number: String? = null, round: Boolean = false, onHold: (() -> Unit)? = null, onClick: () -> Unit, end: @Composable RowScope.() -> Unit = {},
+) {
+    val material = look.material
+    Row(
+        modifier.fillMaxWidth().padding(horizontal = 8.dp)
+            .clip(RoundedCornerShape(if (material) 16.dp else 12.dp))
+            .background(if (!active) Color.Transparent else if (material) paint.second else paint.card)
+            .combinedClickable(onClick = onClick, onLongClick = onHold)
+            .semantics { selected = active }
+            .heightIn(min = if (number != null) 56.dp else 64.dp).padding(start = 12.dp, end = 4.dp),
+        Arrangement.spacedBy(14.dp), Alignment.CenterVertically,
+    ) {
+        if (number != null) Box(Modifier.width(24.dp), Alignment.Center) { Words(number, 15.sp, color = paint.quiet) }
+        else Cover(cover, 48.dp, if (round) CircleShape else coverShape, empty = if (round) Ic.Artist else Ic.Note)
+        Column(Modifier.weight(1f)) {
+            Words(title, 16.sp, FontWeight.Medium, if (active && !material) paint.main else paint.onBack)
+            if (about.isNotEmpty()) Words(about, if (material) 14.sp else 13.sp, color = paint.quiet)
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, content = end)
+    }
+}
+
+/** A song in a list, with its length and menu. */
+@Composable
+fun ListSong(s: Song, active: Boolean, onMenu: () -> Unit, onClick: () -> Unit) {
+    SongRow(s.title, if (s.number != null) "" else s.about, s.cover, active = active, number = s.number, onHold = onMenu, onClick = onClick) {
+        if (s.number != null && s.stars > 0u) {
+            Row(Modifier.padding(end = 10.dp).semantics { contentDescription = "${s.stars} of 5 stars" }) {
+                repeat(s.stars.toInt()) { Pic(Ic.Star, 13.dp, paint.main, true) }
+            }
+        }
+        Words(s.length, 13.sp, color = paint.quiet)
+        IconBtn(Ic.More, "More for ${s.title}", pic = 20.dp, color = paint.quiet, onClick = onMenu)
+    }
+}
+
+/** Settings rows that belong together. */
+@Composable
+fun Together(vararg rows: @Composable () -> Unit) {
+    if (look.material) {
+        Column(Modifier.padding(horizontal = 16.dp), Arrangement.spacedBy(2.dp)) {
+            rows.forEachIndexed { i, row ->
+                val top = if (i == 0) 20.dp else 4.dp
+                val end = if (i == rows.lastIndex) 20.dp else 4.dp
+                Box(Modifier.clip(RoundedCornerShape(top, top, end, end)).background(paint.card)) { row() }
+            }
+        }
+    } else {
+        Column(Modifier.padding(horizontal = 16.dp).clip(RoundedCornerShape(16.dp)).background(paint.card)) { rows.forEach { it() } }
+    }
+}
+
+@Composable
+fun SettingRow(ic: Ic, title: String, about: String?, onClick: (() -> Unit)? = null, end: @Composable () -> Unit = {}) {
+    Row(
+        (if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+            .fillMaxWidth().heightIn(min = 68.dp).padding(horizontal = 16.dp, vertical = 8.dp),
+        Arrangement.spacedBy(14.dp), Alignment.CenterVertically,
+    ) {
+        Pic(ic, 22.dp, paint.quiet)
+        Column(Modifier.weight(1f)) {
+            Words(title, 16.sp, FontWeight.Medium, lines = 2)
+            if (about != null) Words(about, if (look.material) 14.sp else 13.sp, color = paint.quiet, lines = 3)
+        }
+        end()
+    }
+}
+
+@Composable
+fun SwitchRow(ic: Ic, title: String, about: String?, on: Boolean, onChange: (Boolean) -> Unit) {
+    Row(
+        Modifier.semantics(mergeDescendants = true) { role = Role.Switch; stateDescription = if (on) "On" else "Off" }
+            .clickable { onChange(!on) },
+    ) { SettingRow(ic, title, about) { Toggle(on) } }
+}
+
+@Composable
+private fun Toggle(on: Boolean) {
+    val material = look.material
+    val knob = if (material) if (on) 24.dp else 16.dp else 22.dp
+    val room = if (material) if (on) 4.dp else 8.dp else 3.dp
+    val at by animateDpAsState(if (on) (if (material) 52.dp else 48.dp) - knob - room else room, label = "switch")
+    Box(
+        Modifier.size(if (material) 52.dp else 48.dp, if (material) 32.dp else 28.dp).clip(CircleShape)
+            .background(if (on) paint.main else paint.track),
+        Alignment.CenterStart,
+    ) {
+        Box(Modifier.padding(start = at).size(knob).clip(CircleShape).background(if (on) paint.onMain else if (material) paint.quiet else paint.onBack), Alignment.Center) {
+            if (material && on) Pic(Ic.Check, 16.dp, paint.main)
+        }
+    }
+}
+
+@Composable
+fun Stars(stars: Int, onPick: (Int) -> Unit) {
+    Row {
+        repeat(5) { i ->
+            IconBtn(
+                Ic.Star, if (i == 0) "1 star" else "${i + 1} stars", Modifier.width(40.dp), pic = 22.dp,
+                color = if (i < stars) paint.main else if (look.material) paint.track else paint.quiet, filled = i < stars,
+                state = if (i + 1 == stars) "Chosen" else null,
+            ) { onPick(i + 1) }
+        }
+    }
+}
+
+// ── Where the song is ────────────────────────────────────────────────────────
+
+/** Modern: the song's waves. Material 3: a wavy line. [at] and [onSeek]: 0 to 1. */
+@Composable
+fun SeekBar(at: Float, wave: ByteArray?, moving: Boolean, words: String, onDrag: (Float?) -> Unit, onSeek: (Float) -> Unit) {
+    val material = look.material
+    val (main, track) = paint.main to paint.track
+    val seek by rememberUpdatedState(onSeek)
+    val drag by rememberUpdatedState(onDrag)
+    BoxWithConstraints(Modifier.fillMaxWidth().height(if (material) 48.dp else 56.dp)) {
+        val width = constraints.maxWidth.toFloat()
+        Canvas(
+            Modifier.fillMaxSize()
+                .semantics {
+                    contentDescription = "Song position"
+                    stateDescription = words
+                    progressBarRangeInfo = ProgressBarRangeInfo(at, 0f..1f)
+                    setProgress { seek(it); true }
+                }
+                .pointerInput(width) { detectTapGestures { seek((it.x / width).coerceIn(0f, 1f)) } }
+                .pointerInput(width) {
+                    var x = 0f
+                    detectHorizontalDragGestures(
+                        onDragStart = { x = it.x; drag((x / width).coerceIn(0f, 1f)) },
+                        onDragEnd = { seek((x / width).coerceIn(0f, 1f)); drag(null) },
+                        onDragCancel = { drag(null) },
+                    ) { change, by -> change.consume(); x += by; drag((x / width).coerceIn(0f, 1f)) }
+                },
+        ) { if (material) wavy(at, moving, main, track) else waves(at, wave, main, track) }
+    }
+}
+
+private fun DrawScope.waves(at: Float, wave: ByteArray?, main: Color, track: Color) {
+    val n = WAVE_BARS
+    val step = size.width / n
+    repeat(n) { i ->
+        val loud = wave?.takeIf { it.size == n }?.let { (it[i].toInt() and 0xff) / 255f } ?: 0f
+        val h = maxOf(4.dp.toPx(), size.height * 0.9f * loud)
+        drawRoundRect(
+            if ((i + 0.5f) / n <= at) main else track,
+            Offset(i * step + step * 0.2f, (size.height - h) / 2), Size(step * 0.6f, h), CornerRadius(step * 0.3f),
+        )
+    }
+}
+
+const val WAVE_BARS = 64
+
+private fun DrawScope.wavy(at: Float, moving: Boolean, main: Color, track: Color) {
+    val mid = size.height / 2
+    val thick = 4.dp.toPx()
+    val x = size.width * at
+    val gap = 6.dp.toPx()
+    if (x + gap < size.width) drawLine(track, Offset(x + gap, mid), Offset(size.width - thick / 2, mid), thick, StrokeCap.Round)
+    if (x - gap > thick) {
+        val high = if (moving) 3.dp.toPx() else 0f
+        val long = 20.dp.toPx()
+        val line = Path().apply {
+            moveTo(thick / 2, mid)
+            var i = thick / 2
+            while (i < x - gap) {
+                i = minOf(i + 2f, x - gap)
+                lineTo(i, mid + high * sin(i / long * 2 * PI).toFloat())
+            }
+        }
+        drawPath(line, main, style = Stroke(thick, cap = StrokeCap.Round))
+    }
+    val left = (x - thick / 2).coerceIn(0f, size.width - thick)
+    drawRoundRect(main, Offset(left, mid - 10.dp.toPx()), Size(thick, 20.dp.toPx()), CornerRadius(thick / 2))
+}
+
+/** The ring round Modern's small cover. */
+@Composable
+fun Ring(at: Float, size: Dp, inner: @Composable () -> Unit) {
+    val (main, track) = paint.main to paint.track
+    Box(Modifier.size(size), Alignment.Center) {
+        Canvas(Modifier.fillMaxSize()) {
+            val w = 3.dp.toPx()
+            val box = Size(this.size.width - w, this.size.height - w)
+            drawArc(track, 0f, 360f, false, Offset(w / 2, w / 2), box, style = Stroke(w))
+            drawArc(main, -90f, 360f * at, false, Offset(w / 2, w / 2), box, style = Stroke(w, cap = StrokeCap.Round))
+        }
+        inner()
+    }
+}
+
+@Composable
+fun Heading(text: String, onAll: (() -> Unit)? = null) {
+    Row(Modifier.fillMaxWidth().padding(start = if (look.material) 16.dp else 20.dp, end = 8.dp).heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+        Words(text, if (look.material) 22.sp else 18.sp, FontWeight.SemiBold, modifier = Modifier.weight(1f).semantics { heading() })
+        if (onAll != null) {
+            Box(Modifier.clip(CircleShape).clickable(role = Role.Button, onClick = onAll).heightIn(min = 48.dp).padding(horizontal = 12.dp), Alignment.Center) {
+                Words("See all", 14.sp, FontWeight.Medium, if (look.material) paint.main else paint.quiet)
+            }
+        }
+    }
+}
+
+@Composable
+fun Gap(size: Dp) = Spacer(Modifier.size(size))

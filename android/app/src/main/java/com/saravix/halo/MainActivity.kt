@@ -3,127 +3,203 @@ package com.saravix.halo
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.provider.Settings
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.clickable
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawingPadding
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.material3.Button
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.lightColorScheme
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Snackbar
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
+import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import com.saravix.halo.ui.AppearancePage
+import com.saravix.halo.ui.Dock
+import com.saravix.halo.ui.Go
+import com.saravix.halo.ui.HomePage
+import com.saravix.halo.ui.LibraryPage
+import com.saravix.halo.ui.ListPage
+import com.saravix.halo.ui.PlayerPage
+import com.saravix.halo.ui.SearchPage
+import com.saravix.halo.ui.SettingsPage
+import com.saravix.halo.ui.SongSheet
+import com.saravix.halo.ui.Themed
+import com.saravix.halo.ui.UpNextPage
+import com.saravix.halo.ui.Welcome
+import com.saravix.halo.ui.asked
+import com.saravix.halo.ui.paint
 import uniffi.halo_ffi.Action
-import uniffi.halo_ffi.PlayerView
-import uniffi.halo_ffi.Song
-import uniffi.halo_ffi.clock
+import uniffi.halo_ffi.Group
+import uniffi.halo_ffi.Phone
 
-/** A plain screen to try the engine with. The real ones come later. */
 class MainActivity : ComponentActivity() {
     private val permission =
         if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_AUDIO else Manifest.permission.READ_EXTERNAL_STORAGE
     private var allowed by mutableStateOf(false)
-    private val ask = registerForActivityResult(ActivityResultContracts.RequestPermission()) { allowed = it }
+    private val ask = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+        allowed = it
+        // Refused for good: Android no longer asks, only its settings help.
+        if (!it && !shouldShowRequestPermissionRationale(permission)) {
+            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
-        allowed = checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
         startService(Intent(this, PlaybackService::class.java))
-        setContent {
-            MaterialTheme(if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme()) {
-                Surface(Modifier.fillMaxSize()) { Screen(application as App, allowed) { ask.launch(permission) } }
-            }
-        }
+        setContent { Root(application as App, allowed) { ask.launch(permission) } }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        allowed = checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
+    }
+
+    fun barsOn(dark: Boolean) = WindowCompat.getInsetsController(window, window.decorView).run {
+        isAppearanceLightStatusBars = !dark
+        isAppearanceLightNavigationBars = !dark
     }
 }
 
 @Composable
-private fun Screen(app: App, allowed: Boolean, ask: () -> Unit) {
-    val halo by app.halo.collectAsStateWithLifecycle()
-    val player by app.player.collectAsStateWithLifecycle()
-    val changes by app.changes.collectAsStateWithLifecycle()
-    val scanning by app.scanning.collectAsStateWithLifecycle()
-    val problem by app.problem.collectAsStateWithLifecycle()
-    var songs by remember { mutableStateOf(emptyList<Song>()) }
+private fun Root(app: App, allowed: Boolean, ask: () -> Unit) {
+    val context = LocalContext.current
+    val dark = isSystemInDarkTheme()
+    val looks by app.looks.collectAsStateWithLifecycle()
+    // (A new wallpaper changes the configuration.)
+    val phone = remember(LocalConfiguration.current) {
+        Phone(Build.MANUFACTURER, dark, context.getColor(android.R.color.system_accent1_500).toUInt())
+    }
+    val look = asked(looks, phone) { it.look(phone) } ?: return
+    SideEffect { (context as MainActivity).barsOn(look.dark) }
 
+    val halo by app.halo.collectAsStateWithLifecycle()
     LaunchedEffect(halo, allowed) {
         if (allowed) halo?.send(Action.MusicAllowed(Environment.getExternalStorageDirectory().path))
     }
-    LaunchedEffect(halo, changes) {
-        halo?.let { h -> songs = withContext(Dispatchers.IO) { runCatching { h.songs() }.getOrDefault(emptyList()) } }
-    }
+    Themed(look) { if (allowed) Pages(app) else Welcome(ask) }
+}
 
-    Column(Modifier.safeDrawingPadding().padding(horizontal = 16.dp)) {
-        Text("Halo engine test", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(vertical = 12.dp))
-        if (!allowed) Button(ask) { Text("Let Halo read your music") }
-        Text(scanning ?: if (halo == null) "Opening…" else "${songs.size} songs")
-        problem?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-        LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
-            itemsIndexed(songs, key = { _, s -> s.id }) { i, s ->
-                Column(
-                    Modifier.fillMaxWidth()
-                        .clickable { app.send(Action.PlaySongs(songs.map { it.id }, i.toUInt())) }
-                        .padding(vertical = 10.dp),
-                ) {
-                    Text(s.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(s.about, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-            }
-        }
-        player?.let { Bar(it, app::send) }
+/** The main pages, one on the other: each is a word, and what it shows. */
+private const val MAIN = "main"
+private const val SETTINGS = "settings"
+private const val APPEARANCE = "appearance"
+
+private fun Group.key() = when (this) {
+    is Group.Album -> "album:$name"
+    is Group.Artist -> "artist:$name"
+    is Group.Genre -> "genre:$name"
+    Group.All -> "all:"
+    Group.RecentlyPlayed -> "played:"
+    Group.MostPlayed -> "most:"
+    Group.RecentlyAdded -> "added:"
+}
+
+private fun group(key: String): Group {
+    val name = key.substringAfter(':')
+    return when (key.substringBefore(':')) {
+        "album" -> Group.Album(name)
+        "artist" -> Group.Artist(name)
+        "genre" -> Group.Genre(name)
+        "played" -> Group.RecentlyPlayed
+        "most" -> Group.MostPlayed
+        "added" -> Group.RecentlyAdded
+        else -> Group.All
     }
 }
 
 @Composable
-private fun Bar(v: PlayerView, send: (Action) -> Unit) {
-    val now = v.now ?: return
-    var dragged by remember(now.song) { mutableStateOf(false) }
-    var at by remember(now.song) { mutableFloatStateOf(0f) }
-    val length = now.lengthMs.toFloat().coerceAtLeast(1f)
-    Column(Modifier.padding(vertical = 8.dp)) {
-        Text(now.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Text("${clock(v.positionMs)} / ${clock(now.lengthMs)}", style = MaterialTheme.typography.bodySmall)
-        Slider(
-            value = if (dragged) at else v.positionMs.toFloat().coerceAtMost(length),
-            onValueChange = { dragged = true; at = it },
-            onValueChangeFinished = { send(Action.Seek(at.toLong().toULong())); dragged = false },
-            valueRange = 0f..length,
-        )
-        Row(horizontalArrangement = Arrangement.SpaceEvenly, modifier = Modifier.fillMaxWidth()) {
-            TextButton({ send(Action.ToggleShuffle) }) { Text(if (v.shuffle) "Shuffle on" else "Shuffle off") }
-            TextButton({ send(Action.Previous) }) { Text("Previous") }
-            TextButton({ send(Action.Toggle) }) { Text(if (v.isPlaying) "Pause" else "Play") }
-            TextButton({ send(Action.Next) }) { Text("Next") }
+private fun Pages(app: App) {
+    var tab by rememberSaveable { mutableIntStateOf(0) }
+    var open by rememberSaveable { mutableStateOf(listOf(MAIN)) }
+    var player by rememberSaveable { mutableStateOf(false) }
+    var upNext by rememberSaveable { mutableStateOf(false) }
+    var menu by rememberSaveable { mutableStateOf<Long?>(null) }
+    val kept = rememberSaveableStateHolder()
+    val go = remember {
+        object : Go {
+            fun to(page: String) { if (open.last() != page) open = open + page; player = false; upNext = false }
+            override fun list(group: Group) = to(group.key())
+            override fun settings() = to(SETTINGS)
+            override fun appearance() = to(APPEARANCE)
+            override fun back() { if (open.size > 1) open = open.dropLast(1) }
+            override fun menu(song: Long) { menu = song }
+        }
+    }
+    BackHandler(open.size > 1 || tab != 0) { if (open.size > 1) go.back() else tab = 0 }
+
+    val controls by app.controls.collectAsStateWithLifecycle()
+    val song = controls?.now?.song
+    val playing = controls?.isPlaying == true
+    val density = LocalDensity.current
+    var dock by remember { mutableIntStateOf(0) }
+    val bars = WindowInsets.systemBars.asPaddingValues()
+    val room = PaddingValues(top = bars.calculateTopPadding(), bottom = with(density) { dock.toDp() } + 12.dp)
+    val notes = remember { SnackbarHostState() }
+    LaunchedEffect(Unit) { for (note in app.notes) notes.showSnackbar(note) }
+
+    Box(Modifier.fillMaxSize().background(paint.back)) {
+        val page = open.last()
+        kept.SaveableStateProvider(if (page == MAIN) "$MAIN$tab" else "${open.size}$page") {
+            when (page) {
+                MAIN -> when (tab) {
+                    0 -> HomePage(go, room, playing, song)
+                    1 -> LibraryPage(go, room, song)
+                    else -> SearchPage(go, room, song)
+                }
+                SETTINGS -> SettingsPage(go, room, BuildConfig.VERSION_NAME)
+                APPEARANCE -> AppearancePage(go, room)
+                else -> ListPage(group(page), go, room, song)
+            }
+        }
+        Dock(tab, { tab = it; open = listOf(MAIN) }, { player = true }, Modifier.align(Alignment.BottomCenter).onSizeChanged { dock = it.height })
+        AnimatedVisibility(player, enter = slideInVertically { it }, exit = slideOutVertically { it }) {
+            BackHandler { player = false }
+            PlayerPage({ player = false }, { menu = it }, { upNext = true })
+        }
+        AnimatedVisibility(upNext, enter = slideInVertically { it }, exit = slideOutVertically { it }) {
+            BackHandler { upNext = false }
+            UpNextPage { upNext = false }
+        }
+        menu?.let { SongSheet(it, go::list) { menu = null } }
+        SnackbarHost(notes, Modifier.align(Alignment.BottomCenter).padding(bottom = room.calculateBottomPadding())) {
+            Snackbar(it, shape = RoundedCornerShape(16.dp), containerColor = paint.onBack, contentColor = paint.back)
         }
     }
 }
