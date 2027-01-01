@@ -5,21 +5,26 @@
 use halo_backend::looks::Mode;
 
 use crate::playlists::Shown;
-use crate::screens::{Kind, Tab};
+use crate::screens::Kind;
 
 macro_rules! texts {
-    ($($name:ident: $text:expr,)*) => {
+    ($all:ident, $get:ident, $($name:ident: $text:expr,)*) => {
         #[derive(uniffi::Record)]
-        pub struct Texts { $(pub $name: String,)* }
+        pub struct $all { $(pub $name: String,)* }
 
         #[uniffi::export]
-        pub fn texts() -> Texts {
-            Texts { $($name: $text.into(),)* }
+        pub fn $get() -> $all {
+            $all { $($name: $text.into(),)* }
         }
+
+        // (Android can't load a class made from more: the app would crash at the start.)
+        const _: () = assert!([$(stringify!($name)),*].len() <= 254, "too many texts in one record: start another");
     };
 }
 
 texts! {
+    Texts, texts,
+
     // Everywhere
     back: "Back",
     cancel: "Cancel",
@@ -46,6 +51,13 @@ texts! {
 
     // Library
     library: "Library",
+    close_search: "Close search",
+    now_playing: "Now playing",
+    show_playing: "Show the song that is playing",
+    jump: "Jump to a place in the list",
+    library_tabs: "Library tabs",
+    library_tabs_about: "Show, hide and reorder them",
+    library_tabs_help: "Turn off the tabs you don’t use. Drag the handle on the right to change the order.",
     songs_in_folder: "Songs in this folder",
     add: "Add",
     never_ask: "Never ask about this folder",
@@ -227,6 +239,51 @@ texts! {
     love: "Love on Last.fm",
     no_browser: "There is no browser to open Last.fm with.",
 
+    // Settings
+    settings: "Settings",
+    reset_stats: "Reset statistics",
+    reset_stats_about: "Plays, skips, last played and stars",
+    reset_stats_question: "Reset statistics?",
+    reset_stats_warning: "This clears play counts, skip counts, last played dates and star ratings for every song. It can’t be undone.",
+    appearance: "Appearance",
+    appearance_about: "Look, dark mode, colours",
+    lyrics_about: "Where Halo looks for them",
+    new_songs: "Look for new songs",
+    new_songs_about: "In your music folders",
+    updates: "Updates",
+    check_now: "Check now",
+    auto_check: "Look for updates by itself",
+    auto_check_about: "Once a day, when you open Halo. Nothing about you is sent, and nothing is installed before you say so.",
+    whats_new: "What's new",
+    skip_version: "Not this version",
+    allow_install: "Let Halo update itself",
+    allow_install_about: "Android asks for this once. On the next page, turn on \"Allow from this source\", then come back.",
+    go_on: "Continue",
+    version: concat!("Halo Music ", env!("CARGO_PKG_VERSION")),
+    what_is_sent: "What is sent",
+    what_is_sent_about: "Only while the lyrics are open and the song has none: its title, album, artist names (never composers) and length. Lyrics in the song’s tags or in a .lrc file beside it are used first.",
+
+    // Settings, Appearance
+    automatic_look: "Choose the look automatically",
+    automatic_look_about: "Fits your phone’s own style",
+    material: "Material 3",
+    modern: "Modern",
+    cover_colors: "Colours from the cover",
+    cover_colors_about: "Follows the song that plays",
+    wallpaper_colors: "Colours from the wallpaper",
+    wallpaper_colors_about: "When the cover has none",
+    pure_black: "Pure black",
+    pure_black_about: "Saves power on OLED screens",
+
+    // The first start
+    welcome: "Find the music on this phone",
+    welcome_about: "Halo Music needs Android’s permission to see your songs. They stay on your phone.",
+    allow: "Allow and find my music",
+}
+
+texts! {
+    BookTexts, book_texts,
+
     // Halo Books
     books: "Audiobooks",
     books_about: "An app of their own, Halo Books, with its own icon",
@@ -273,47 +330,6 @@ texts! {
     skip_forward: "Skip forward",
     rewind: "Rewind when you go on",
     first_speed: "Speed of a new book",
-
-    // Settings
-    settings: "Settings",
-    reset_stats: "Reset statistics",
-    reset_stats_about: "Plays, skips, last played and stars",
-    reset_stats_question: "Reset statistics?",
-    reset_stats_warning: "This clears play counts, skip counts, last played dates and star ratings for every song. It can’t be undone.",
-    appearance: "Appearance",
-    appearance_about: "Look, dark mode, colours",
-    lyrics_about: "Where Halo looks for them",
-    new_songs: "Look for new songs",
-    new_songs_about: "In your music folders",
-    updates: "Updates",
-    check_now: "Check now",
-    auto_check: "Look for updates by itself",
-    auto_check_about: "Once a day, when you open Halo. Nothing about you is sent, and nothing is installed before you say so.",
-    whats_new: "What's new",
-    skip_version: "Not this version",
-    allow_install: "Let Halo update itself",
-    allow_install_about: "Android asks for this once. On the next page, turn on \"Allow from this source\", then come back.",
-    go_on: "Continue",
-    version: concat!("Halo Music ", env!("CARGO_PKG_VERSION")),
-    what_is_sent: "What is sent",
-    what_is_sent_about: "Only while the lyrics are open and the song has none: its title, album, artist names (never composers) and length. Lyrics in the song’s tags or in a .lrc file beside it are used first.",
-
-    // Settings, Appearance
-    automatic_look: "Choose the look automatically",
-    automatic_look_about: "Fits your phone’s own style",
-    material: "Material 3",
-    modern: "Modern",
-    cover_colors: "Colours from the cover",
-    cover_colors_about: "Follows the song that plays",
-    wallpaper_colors: "Colours from the wallpaper",
-    wallpaper_colors_about: "When the cover has none",
-    pure_black: "Pure black",
-    pure_black_about: "Saves power on OLED screens",
-
-    // The first start
-    welcome: "Find the music on this phone",
-    welcome_about: "Halo Music needs Android’s permission to see your songs. They stay on your phone.",
-    allow: "Allow and find my music",
 }
 
 /// The pages of the bar at the bottom.
@@ -328,12 +344,6 @@ pub enum MainPage {
 #[derive(uniffi::Record)]
 pub struct PageChoice {
     pub page: MainPage,
-    pub name: String,
-}
-
-#[derive(uniffi::Record)]
-pub struct TabChoice {
-    pub tab: Tab,
     pub name: String,
 }
 
@@ -367,7 +377,6 @@ pub struct SleepChoice {
 #[derive(uniffi::Record)]
 pub struct Choices {
     pub pages: Vec<PageChoice>,
-    pub library: Vec<TabChoice>,
     pub search: Vec<KindChoice>,
     pub playlists: Vec<ShownChoice>,
     pub modes: Vec<ModeChoice>,
@@ -384,7 +393,6 @@ pub struct Choices {
 #[uniffi::export]
 pub fn choices() -> Choices {
     let page = |page, name: &str| PageChoice { page, name: name.into() };
-    let tab = |tab, name: &str| TabChoice { tab, name: name.into() };
     let kind = |only, name: &str| KindChoice { only, name: name.into() };
     let shown = |shown, name: &str| ShownChoice { shown, name: name.into() };
     let mode = |mode, name: &str| ModeChoice { mode, name: name.into() };
@@ -394,16 +402,6 @@ pub fn choices() -> Choices {
             page(MainPage::Library, "Library"),
             page(MainPage::Playlists, "Playlists"),
             page(MainPage::Search, "Search"),
-        ],
-        library: vec![
-            tab(Tab::Songs, "Songs"),
-            tab(Tab::Albums, "Albums"),
-            tab(Tab::Artists, "Artists"),
-            tab(Tab::Genres, "Genres"),
-            tab(Tab::Composers, "Composers"),
-            tab(Tab::AlbumArtists, "Album artists"),
-            tab(Tab::Years, "Years"),
-            tab(Tab::Folders, "Folders"),
         ],
         search: vec![
             kind(None, "All"),

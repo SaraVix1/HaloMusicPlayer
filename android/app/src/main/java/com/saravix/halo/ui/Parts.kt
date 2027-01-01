@@ -289,7 +289,7 @@ fun BackBar(title: String, onBack: (() -> Unit)?, actions: @Composable RowScope.
 }
 
 @Composable
-fun Chips(names: List<String>, chosen: Int, modifier: Modifier = Modifier, onPick: (Int) -> Unit) {
+fun Chips(names: List<String>, chosen: Int, modifier: Modifier = Modifier, end: @Composable () -> Unit = {}, onPick: (Int) -> Unit) {
     val material = look.material
     val scroll = rememberScrollState()
     // The chosen one stays in sight, with its neighbour before it.
@@ -316,6 +316,7 @@ fun Chips(names: List<String>, chosen: Int, modifier: Modifier = Modifier, onPic
                 Words(name, 15.sp, if (on) FontWeight.SemiBold else FontWeight.Medium, color, tight = true)
             }
         }
+        end()
     }
 }
 

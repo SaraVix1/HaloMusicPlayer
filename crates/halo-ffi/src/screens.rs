@@ -9,13 +9,14 @@ use halo_backend::commands::smart_playlists::SmartTrack;
 use halo_backend::commands::musicbrainz::name_key;
 use halo_backend::commands::{folders, playlists as lists, search, sessions, smart_playlists as smart};
 use halo_backend::folder_tree::{self, FolderNode, View};
-use halo_backend::library_sort::{self as sort, LibraryTab};
+use halo_backend::library_sort::{self as sort, LibraryTab, SortBy};
 use halo_backend::scanner::copies;
 use halo_backend::{phone, platform, Backend};
 use rusqlite::Connection;
 
 use crate::library::FolderQuestion;
 use crate::playlists::{self, Empty, PlaylistView};
+use crate::strip::{places, Mark, Place};
 use crate::{clock, title};
 
 type Db = Mutex<Connection>;
@@ -125,6 +126,8 @@ pub struct SongList {
     pub composers: Option<Credits>,
     /// The folders in this folder.
     pub folders: Vec<Tile>,
+    /// The Library's songs only.
+    pub places: Vec<Place>,
 }
 
 /// Who wrote an album.
@@ -152,6 +155,7 @@ pub struct TileList {
     pub sort: Option<SortView>,
     /// Shown when there are none.
     pub empty: Empty,
+    pub places: Vec<Place>,
 }
 
 #[derive(Debug, uniffi::Record)]
@@ -412,6 +416,67 @@ fn start_at(entries: Vec<Entry>, from: Option<i64>, shuffle: bool) -> Result<(Ve
     Ok((there.iter().map(|e| e.id).collect(), start as i64))
 }
 
+/// What was typed above a list, and is in its rows then.
+struct Typed(Vec<String>);
+
+impl Typed {
+    fn new(text: &str) -> Self {
+        Self(text.split_whitespace().map(name_key).filter(|w| !w.is_empty()).collect())
+    }
+
+    /// All of its words are somewhere in `texts`.
+    fn is_in<'a>(&self, texts: impl IntoIterator<Item = &'a str>) -> bool {
+        if self.0.is_empty() {
+            return true;
+        }
+        let keys: Vec<String> = texts.into_iter().map(name_key).collect();
+        self.0.iter().all(|w| keys.iter().any(|k| k.contains(w.as_str())))
+    }
+
+    fn nothing(text: &str, what: &str) -> Empty {
+        Empty { title: "Nothing found".into(), about: format!("No {what} has “{}” in it.", text.trim()) }
+    }
+}
+
+/// The Library's songs: those with `text`, or all.
+pub fn library_songs(text: &str, app: &Backend) -> Result<SongList, String> {
+    let by = sort::saved(LibraryTab::Songs, app).unwrap_or(sort::default_for(LibraryTab::Songs)).by;
+    let typed = Typed::new(text);
+    let mut found = tracks(&Group::All, app)?;
+    found.retain(|t| {
+        // (Without a title, the file's name is shown.)
+        let name = t.title.clone().filter(|n| !n.trim().is_empty()).unwrap_or_else(|| title(None, &t.file_path));
+        typed.is_in(t.artists.iter().chain(&t.album_name).chain([&name]).map(String::as_str))
+    });
+    let marks: Vec<Mark> = found.iter().map(|t| song_mark(t, by)).collect();
+    let empty = if typed.0.is_empty() { playlists::empty(&Group::All) } else { Typed::nothing(text, "title, artist or album") };
+    Ok(SongList {
+        title: "Songs".into(),
+        about: plural(found.len() as i64, "song", "songs"),
+        cover: None,
+        sort: Some(sort_view(Tab::Songs, app)),
+        empty,
+        playlist: None,
+        composers: None,
+        folders: Vec::new(),
+        places: places(&marks),
+        songs: found.into_iter().map(|t| song(t.into(), &Group::All)).collect(),
+    })
+}
+
+fn song_mark(t: &Track, by: SortBy) -> Mark {
+    match by {
+        SortBy::Artist => Mark::Name(t.artists.first().cloned()),
+        SortBy::Album => Mark::Name(t.album_name.clone()),
+        SortBy::Duration => Mark::Length(t.duration_ms),
+        SortBy::Year => Mark::Year(t.year),
+        SortBy::Added => Mark::Added(Some(t.added_at.clone())),
+        SortBy::Plays => Mark::Plays(t.play_count),
+        SortBy::Rating => Mark::Stars(t.rating),
+        SortBy::Title | SortBy::Name | SortBy::Count | SortBy::TrackNumber => Mark::Name(t.title.clone()),
+    }
+}
+
 pub fn songs(list: &Group, app: &Backend) -> Result<SongList, String> {
     let found = entries(list, app)?;
     let count = plural(found.len() as i64, "song", "songs");
@@ -450,7 +515,7 @@ pub fn songs(list: &Group, app: &Backend) -> Result<SongList, String> {
             let cover = found.iter().find_map(|t| t.cover.clone());
             (name.clone(), format!("{count}, {time}"), cover)
         }
-        Group::All => ("Songs".into(), count, None),
+        Group::All => return library_songs("", app),
         Group::RecentlyPlayed => ("Recently played".into(), count, None),
         Group::MostPlayed => ("Most played".into(), count, None),
         Group::RecentlyAdded => ("Recently added".into(), count, None),
@@ -468,9 +533,8 @@ pub fn songs(list: &Group, app: &Backend) -> Result<SongList, String> {
             (p.name, about, None)
         }
     };
-    let sort = (*list == Group::All).then(|| sort_view(Tab::Songs, app));
     let songs = found.into_iter().map(|t| song(t, list)).collect();
-    Ok(SongList { title, about, cover, sort, playlist, composers, folders: below, empty: playlists::empty(list), songs })
+    Ok(SongList { title, about, cover, sort: None, places: Vec::new(), playlist, composers, folders: below, empty: playlists::empty(list), songs })
 }
 
 fn credits(c: &library::AlbumCredits) -> Option<Credits> {
@@ -522,87 +586,99 @@ fn flat_tile(f: folder_tree::FlatFolder) -> Tile {
     Tile { list: Group::Folder { path: f.path }, title: f.name, about, cover: f.art }
 }
 
-/// Albums, artists, folders … (songs come from [`songs`]).
-pub fn tiles(tab: Tab, app: &Backend) -> Result<TileList, String> {
+/// Albums, artists, folders … with `text`, or all. (Songs come from [`library_songs`].)
+pub fn tiles(tab: Tab, text: &str, app: &Backend) -> Result<TileList, String> {
     let db: &Db = app.db();
     let by = sort::saved(tab.into(), app).unwrap_or(sort::default_for(tab.into()));
     let count = |n: i64| plural(n, "song", "songs");
-    let (about, tiles) = match tab {
+    let named = |name: &str, songs: i64| Mark::named(by.by, name, songs);
+    let ((one, many), mut tiles): (_, Vec<(Mark, Tile)>) = match tab {
         Tab::Songs => return Err("Songs are not tiles.".into()),
         Tab::Albums => {
             let mut all = library::get_albums(db)?;
             sort::albums(&mut all, by);
-            (plural(all.len() as i64, "album", "albums"), all.into_iter().map(album_tile).collect())
+            let mark = |a: &Album| match by.by {
+                SortBy::Artist => Mark::Name(a.album_artists.first().cloned()),
+                SortBy::Year => Mark::Year(a.year),
+                SortBy::Added => Mark::Added(a.added.clone()),
+                _ => Mark::Name(Some(a.name.clone())),
+            };
+            (("album", "albums"), all.into_iter().map(|a| (mark(&a), album_tile(a))).collect())
         }
         Tab::Artists => {
             let mut all = library::get_artists(db)?;
             sort::named(&mut all, by);
-            let about = plural(all.len() as i64, "artist", "artists");
-            let tile = |a: library::Artist| Tile {
+            let tile = |a: library::Artist| (named(&a.name, a.track_count), Tile {
                 list: Group::Artist { name: a.name.clone() },
                 title: a.name,
                 about: count(a.track_count),
                 cover: a.album_art_path,
-            };
-            (about, all.into_iter().map(tile).collect())
+            });
+            (("artist", "artists"), all.into_iter().map(tile).collect())
         }
         Tab::Genres => {
             let mut all = library::get_genres(db)?;
             sort::named(&mut all, by);
-            let about = plural(all.len() as i64, "genre", "genres");
-            let tile = |g: library::Genre| Tile {
+            let tile = |g: library::Genre| (named(&g.name, g.track_count), Tile {
                 list: Group::Genre { name: g.name.clone() },
                 title: g.name,
                 about: count(g.track_count),
                 cover: None,
-            };
-            (about, all.into_iter().map(tile).collect())
+            });
+            (("genre", "genres"), all.into_iter().map(tile).collect())
         }
         Tab::Composers => {
             let mut all = library::get_composers(db)?;
             sort::named(&mut all, by);
             let photos = halo_backend::commands::composer_images::all(db)?;
-            let about = plural(all.len() as i64, "composer", "composers");
-            let tile = |c: library::Composer| Tile {
+            let tile = |c: library::Composer| (named(&c.name, c.track_count), Tile {
                 list: Group::Composer { name: c.name.clone() },
                 about: count(c.track_count),
                 cover: photos.get(&name_key(&c.name)).cloned().flatten(),
                 title: c.name,
-            };
-            (about, all.into_iter().map(tile).collect())
+            });
+            (("composer", "composers"), all.into_iter().map(tile).collect())
         }
         Tab::AlbumArtists => {
             let mut all = library::get_album_artists(db)?;
             sort::named(&mut all, by);
-            let about = plural(all.len() as i64, "album artist", "album artists");
-            let tile = |a: library::AlbumArtist| Tile {
+            let tile = |a: library::AlbumArtist| (named(&a.name, a.track_count), Tile {
                 list: Group::AlbumArtist { name: a.name.clone() },
                 title: a.name,
                 about: format!("{}, {}", plural(a.album_count, "album", "albums"), count(a.track_count)),
                 cover: a.album_art_path,
-            };
-            (about, all.into_iter().map(tile).collect())
+            });
+            (("album artist", "album artists"), all.into_iter().map(tile).collect())
         }
         Tab::Years => {
             let mut all = library::get_years(db)?;
             sort::years(&mut all, by);
-            let about = plural(all.len() as i64, "year", "years");
-            let tile = |y: library::YearStat| Tile { list: Group::Year { year: y.year }, title: y.year.to_string(), about: count(y.track_count), cover: None };
-            (about, all.into_iter().map(tile).collect())
+            let tile = |y: library::YearStat| {
+                let mark = if by.by == SortBy::Count { Mark::Songs(y.track_count) } else { Mark::Decade(y.year) };
+                (mark, Tile { list: Group::Year { year: y.year }, title: y.year.to_string(), about: count(y.track_count), cover: None })
+            };
+            (("year", "years"), all.into_iter().map(tile).collect())
         }
         Tab::Folders => {
             let roots = folder_tree::tree(&library::get_folder_tracks(db)?);
+            let marked = |t: Tile| (Mark::Name(Some(t.title.clone())), t);
             match View::saved(db) {
-                View::Tree => (plural(roots.len() as i64, "music folder", "music folders"), roots.iter().map(folder_tile).collect()),
-                View::Flat => {
-                    let all = folder_tree::flat(&roots);
-                    (plural(all.len() as i64, "folder", "folders"), all.into_iter().map(flat_tile).collect())
-                }
+                View::Tree => (("music folder", "music folders"), roots.iter().map(folder_tile).map(marked).collect()),
+                View::Flat => (("folder", "folders"), folder_tree::flat(&roots).into_iter().map(flat_tile).map(marked).collect()),
             }
         }
     };
     let sort = (!sort::options(tab.into()).is_empty()).then(|| sort_view(tab, app));
-    Ok(TileList { about, tiles, sort, empty: no_tiles(tab) })
+    let typed = Typed::new(text);
+    // (Under an album there are its artists.)
+    tiles.retain(|(_, t)| typed.is_in([t.title.as_str()].into_iter().chain((tab == Tab::Albums).then_some(t.about.as_str()))));
+    let empty = match tab {
+        _ if typed.0.is_empty() => no_tiles(tab),
+        Tab::Albums => Typed::nothing(text, "album or its artist"),
+        _ => Typed::nothing(text, "name here"),
+    };
+    let (marks, tiles): (Vec<Mark>, Vec<Tile>) = tiles.into_iter().unzip();
+    Ok(TileList { about: plural(tiles.len() as i64, one, many), places: places(&marks), tiles, sort, empty })
 }
 
 fn no_tiles(tab: Tab) -> Empty {
@@ -810,6 +886,14 @@ mod tests {
     }
 
     #[test]
+    fn typing_narrows_a_list() {
+        let has = |text: &str| Typed::new(text).is_in(["Köhler’s Song", "A.R. Rahman", "Low Tide"]);
+        assert!(has("") && has("  ") && has("?!"));
+        assert!(has("kohler") && has("RAHMAN tide") && has("ar rahman") && has("lowt"));
+        assert!(!has("rahman high"));
+    }
+
+    #[test]
     fn search_shows_the_best_hit_once() {
         let db = db();
         let all = find("lantern".into(), None, &db).unwrap();
@@ -870,14 +954,26 @@ mod tests {
             .unwrap();
         }
         let names = |t: &TileList| t.tiles.iter().map(|t| t.title.clone()).collect::<Vec<_>>();
-        let composers = tiles(Tab::Composers, &app).unwrap();
+        let composers = tiles(Tab::Composers, "", &app).unwrap();
         assert_eq!(names(&composers), ["A. R. Rahman", "Ilaiyaraaja"]);
         assert_eq!((composers.tiles[0].cover.as_deref(), composers.tiles[1].about.as_str()), (Some("/p.jpg"), "2 songs"));
         set_sort(Tab::Composers, 1, &app).unwrap();
-        assert_eq!(names(&tiles(Tab::Composers, &app).unwrap()), ["Ilaiyaraaja", "A. R. Rahman"], "most songs first");
-        assert_eq!(names(&tiles(Tab::Years, &app).unwrap()), ["1992", "1980"]);
+        assert_eq!(names(&tiles(Tab::Composers, "", &app).unwrap()), ["Ilaiyaraaja", "A. R. Rahman"], "most songs first");
+        assert_eq!(names(&tiles(Tab::Years, "", &app).unwrap()), ["1992", "1980"]);
 
-        let roots = tiles(Tab::Folders, &app).unwrap();
+        // What the strip shows follows the order, and typing narrows a list.
+        let strip = |t: &TileList| t.places.iter().map(|p| (p.at, p.short.clone())).collect::<Vec<_>>();
+        assert_eq!(strip(&tiles(Tab::Years, "", &app).unwrap()), [(0, "1990s".into()), (1, "1980s".into())]);
+        assert_eq!(strip(&tiles(Tab::Composers, "", &app).unwrap())[0], (0, "2".into()), "by number of songs");
+        let typed = tiles(Tab::Composers, "ar rah", &app).unwrap();
+        assert_eq!((names(&typed), typed.about.as_str()), (vec!["A. R. Rahman".to_string()], "1 composer"));
+        let none = tiles(Tab::Composers, "zzz", &app).unwrap();
+        assert!(none.tiles.is_empty() && none.places.is_empty() && none.empty.about.contains("zzz"));
+        let every = library_songs("", &app).unwrap();
+        assert_eq!(every.places.first().map(|p| p.at), Some(0));
+        assert_eq!(library_songs(&every.songs[0].title, &app).unwrap().songs[0].id, every.songs[0].id);
+
+        let roots = tiles(Tab::Folders, "", &app).unwrap();
         assert_eq!((names(&roots), roots.sort.is_none(), roots.tiles[1].about.as_str()), (vec!["dl".to_string(), "m".into()], true, "3 songs, 3 min"));
         let tamil = Group::Folder { path: "/m/Tamil".into() };
         let page = songs(&tamil, &app).unwrap();
@@ -903,10 +999,10 @@ mod tests {
             )
             .unwrap();
         let shown = || crate::library::settings(&app).unwrap().folder_view.chosen;
-        assert_eq!((shown(), tiles(Tab::Folders, &app).unwrap().tiles.len()), (0, 1), "the tree at first");
+        assert_eq!((shown(), tiles(Tab::Folders, "", &app).unwrap().tiles.len()), (0, 1), "the tree at first");
         crate::library::show_folders(1, &app).unwrap();
         assert_eq!(shown(), 1);
-        let all = tiles(Tab::Folders, &app).unwrap();
+        let all = tiles(Tab::Folders, "", &app).unwrap();
         let read: Vec<_> = all.tiles.iter().map(|t| (t.title.as_str(), t.about.as_str())).collect();
         assert_eq!((all.about.as_str(), read), ("2 folders", vec![("Raja", "Tamil, 2 songs"), ("Tamil", "m, 1 song")]));
 

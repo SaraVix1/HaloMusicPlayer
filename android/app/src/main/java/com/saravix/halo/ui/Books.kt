@@ -178,7 +178,7 @@ private fun BookBar(onOpen: (String) -> Unit, modifier: Modifier) {
     val color = if (material) paint.onSoft else paint.onBack
     Row(
         modifier.navigationBarsPadding().padding(12.dp, 0.dp, 12.dp, 10.dp).fillMaxWidth().then(if (material) Modifier else Modifier.shadow(16.dp, shape))
-            .clip(shape).background(if (material) paint.soft else paint.card).clickable(onClickLabel = say.openBook) { onOpen(b.key) }.padding(10.dp, 8.dp, 6.dp, 8.dp),
+            .clip(shape).background(if (material) paint.soft else paint.card).clickable(onClickLabel = told.openBook) { onOpen(b.key) }.padding(10.dp, 8.dp, 6.dp, 8.dp),
         Arrangement.spacedBy(12.dp), Alignment.CenterVertically,
     ) {
         if (material) Cover(b.cover, 44.dp, RoundedCornerShape(12.dp), empty = Ic.Book) else Ring(b.at, 52.dp) { Cover(b.cover, 42.dp, CircleShape, empty = Ic.Book) }
@@ -224,19 +224,19 @@ private fun ShelfPage(room: PaddingValues, beside: String?, onBook: (String) -> 
     LaunchedEffect(gone) { onBelow(gone) }
     LazyColumn(Modifier.fillMaxSize(), list, room) {
         item {
-            BigTitle(say.books, if (look.material) (if (beside != null) 28.sp else 34.sp) else if (beside != null) capped(22.sp, 1.1f) else 28.sp) {
-                if (!books.isNullOrEmpty()) IconBtn(Ic.Search, say.searchBooks, onClick = onSearch)
-                IconBtn(Ic.Settings, say.bookSettings, onClick = onSettings)
+            BigTitle(told.books, if (look.material) (if (beside != null) 28.sp else 34.sp) else if (beside != null) capped(22.sp, 1.1f) else 28.sp) {
+                if (!books.isNullOrEmpty()) IconBtn(Ic.Search, told.searchBooks, onClick = onSearch)
+                IconBtn(Ic.Settings, told.bookSettings, onClick = onSettings)
             }
         }
         if (books == null) return@LazyColumn
         if (books.isEmpty()) {
-            item { Nothing(say.noBooks, scanning?.count ?: say.noBooksAbout, Ic.Book) }
-            item { Box(Modifier.fillMaxWidth().padding(16.dp), Alignment.Center) { Pill(say.bookFolders, Ic.Folder, strong = true, onClick = onSettings) } }
+            item { Nothing(told.noBooks, scanning?.count ?: told.noBooksAbout, Ic.Book) }
+            item { Box(Modifier.fillMaxWidth().padding(16.dp), Alignment.Center) { Pill(told.bookFolders, Ic.Folder, strong = true, onClick = onSettings) } }
             return@LazyColumn
         }
         if (beside == null) now?.let { b -> item { LastBook(b) { onBook(b.key) } } }
-        item { Box(Modifier.padding(top = 10.dp)) { Heading(say.yourBooks) } }
+        item { Box(Modifier.padding(top = 10.dp)) { Heading(told.yourBooks) } }
         // (What was heard is saved now and then: the one that plays knows better.)
         items(books, key = { it.key }) { b -> BookRow(b, now?.takeIf { it.key == b.key && b.heard != null }?.left ?: b.about, b.key == beside) { onBook(b.key) } }
     }
@@ -250,19 +250,19 @@ private fun LastBook(b: BookNow, onOpen: () -> Unit) {
     val quiet = if (material) paint.onSoft else paint.quiet
     Column(
         Modifier.padding(horizontal = 16.dp).fillMaxWidth().clip(cardShape).background(if (material) paint.soft else paint.card)
-            .clickable(onClickLabel = say.openBook, onClick = onOpen).padding(14.dp),
+            .clickable(onClickLabel = told.openBook, onClick = onOpen).padding(14.dp),
         Arrangement.spacedBy(12.dp),
     ) {
         Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
             Cover(b.cover, 104.dp, RoundedCornerShape(if (material) 18.dp else 12.dp), empty = Ic.Book)
             Column(Modifier.weight(1f), Arrangement.spacedBy(3.dp)) {
-                Words(if (b.isPlaying) say.playingNow else say.continueBook, 13.sp, color = quiet)
+                Words(if (b.isPlaying) say.playingNow else told.continueBook, 13.sp, color = quiet)
                 Words(b.title, 19.sp, FontWeight.SemiBold, color, lines = 2)
                 Words(b.chapterTitle, 14.sp, color = color, lines = 2)
                 Words(b.left, 13.sp, FontWeight.Medium, if (material) color else paint.main)
             }
         }
-        Pill(if (b.isPlaying) say.pause else say.resume, if (b.isPlaying) Ic.Pause else Ic.Play, Modifier.fillMaxWidth(), strong = true) { app.send(BookAction.Toggle(b.key)) }
+        Pill(if (b.isPlaying) say.pause else told.resume, if (b.isPlaying) Ic.Pause else Ic.Play, Modifier.fillMaxWidth(), strong = true) { app.send(BookAction.Toggle(b.key)) }
     }
 }
 
@@ -301,7 +301,7 @@ private fun BookSearch(room: PaddingValues, beside: String?, onBack: () -> Unit,
     Column(Modifier.padding(top = room.calculateTopPadding())) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             IconBtn(Ic.Back, say.back, Modifier.padding(start = 4.dp), onClick = onBack)
-            Box(Modifier.weight(1f)) { SearchField(text, say.searchBooks, say.searchBooksHint, field) { text = it } }
+            Box(Modifier.weight(1f)) { SearchField(text, told.searchBooks, told.searchBooksHint, field) { text = it } }
         }
         val keys = WindowInsets.ime.asPaddingValues().calculateBottomPadding()
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = maxOf(room.calculateBottomPadding(), keys))) {
@@ -323,9 +323,9 @@ private fun BookPage(key: String, room: PaddingValues, onBack: (() -> Unit)?, on
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var speed by rememberSaveable { mutableStateOf(false) }
     Column(Modifier.fillMaxSize().padding(top = room.calculateTopPadding())) {
-        BackBar(say.audiobook, onBack) {
+        BackBar(told.audiobook, onBack) {
             if (view != null) {
-                IconBtn(Ic.Bookmark, say.addBookmark) { app.send(BookAction.Mark(key)) }
+                IconBtn(Ic.Bookmark, told.addBookmark) { app.send(BookAction.Mark(key)) }
                 BookMenu(view, onTags)
             }
         }
@@ -339,10 +339,10 @@ private fun BookPage(key: String, room: PaddingValues, onBack: (() -> Unit)?, on
                     SleepPill(Modifier.weight(1f), onSleep)
                 }
             }
-            item { Chips(listOf(say.chapters, say.bookmarks), tab, Modifier.padding(top = 4.dp, bottom = 8.dp)) { tab = it } }
+            item { Chips(listOf(told.chapters, told.bookmarks), tab, Modifier.padding(top = 4.dp, bottom = 8.dp)) { tab = it } }
             if (tab == 0) itemsIndexed(view.chapters) { i, c -> Chapter(c, i == now.chapter.toInt()) { app.send(BookAction.PlayChapter(key, i.toUInt())) } }
             else {
-                if (view.marks.isEmpty()) item { Nothing(say.noBookmarks, say.noBookmarksAbout, Ic.Bookmark) }
+                if (view.marks.isEmpty()) item { Nothing(told.noBookmarks, told.noBookmarksAbout, Ic.Bookmark) }
                 items(view.marks, key = { it.id }) { m ->
                     Row(
                         Modifier.fillMaxWidth().padding(horizontal = 8.dp).clip(RoundedCornerShape(12.dp)).clickable(role = Role.Button) { app.send(BookAction.PlayMark(key, m.id)) }
@@ -366,12 +366,12 @@ private fun BookMenu(view: BookView, onTags: () -> Unit) {
     var open by remember { mutableStateOf(false) }
     var asking by rememberSaveable { mutableStateOf(false) }
     // (Nothing heard: nothing to forget.)
-    val names = listOfNotNull(say.editTags, say.markUnplayed.takeIf { view.started })
+    val names = listOfNotNull(say.editTags, told.markUnplayed.takeIf { view.started })
     Box {
         IconBtn(Ic.More, say.more) { open = true }
         Menu(open, { open = false }, names) { if (it == 0) onTags() else asking = true }
     }
-    if (asking) AskDialog(say.unplayedQuestion, say.unplayedWarning, say.markUnplayed, say.cancel, { asking = false }) { app.send(BookAction.Unplayed(view.key)) }
+    if (asking) AskDialog(told.unplayedQuestion, told.unplayedWarning, told.markUnplayed, say.cancel, { asking = false }) { app.send(BookAction.Unplayed(view.key)) }
 }
 
 @Composable
@@ -391,7 +391,7 @@ private fun About(v: BookView, now: BookNow) {
         v.description?.let {
             Words(
                 it, 14.sp, color = paint.quiet, lines = if (all) 200 else 2,
-                modifier = Modifier.fillMaxWidth().clickable(onClickLabel = if (all) say.showLess else say.showMore) { all = !all }.heightIn(min = 48.dp).padding(vertical = 4.dp),
+                modifier = Modifier.fillMaxWidth().clickable(onClickLabel = if (all) told.showLess else told.showMore) { all = !all }.heightIn(min = 48.dp).padding(vertical = 4.dp),
             )
         }
     }
@@ -406,7 +406,7 @@ private fun BookPlayer(b: BookNow) {
             var dragged by remember(b.key, b.chapter) { mutableStateOf<Float?>(null) }
             val length = b.lengthMs.toLong()
             val shown = dragged?.let { (it * length).toLong().toULong() } ?: b.ms
-            SeekBar(dragged ?: b.at, null, b.isPlaying, clockOf(shown, b.lengthMs), say.chapterPosition, plain = true, { dragged = it }) {
+            SeekBar(dragged ?: b.at, null, b.isPlaying, clockOf(shown, b.lengthMs), told.chapterPosition, plain = true, { dragged = it }) {
                 app.send(BookAction.Seek(b.key, (it * length).toLong().toULong()))
             }
             Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
@@ -415,11 +415,11 @@ private fun BookPlayer(b: BookNow) {
             }
         }
         Row(Modifier.fillMaxWidth().padding(12.dp, 10.dp, 12.dp, 0.dp), Arrangement.SpaceEvenly, Alignment.CenterVertically) {
-            IconBtn(Ic.Previous, say.previousChapter, size = 52.dp, pic = 26.dp, filled = true) { app.send(BookAction.Step(b.key, false)) }
+            IconBtn(Ic.Previous, told.previousChapter, size = 52.dp, pic = 26.dp, filled = true) { app.send(BookAction.Step(b.key, false)) }
             SkipBtn(b.key, false)
             PlayButton(b.isPlaying, 76.dp, paint.main, paint.onMain) { app.send(BookAction.Toggle(b.key)) }
             SkipBtn(b.key, true)
-            IconBtn(Ic.Next, say.nextChapter, size = 52.dp, pic = 26.dp, filled = true) { app.send(BookAction.Step(b.key, true)) }
+            IconBtn(Ic.Next, told.nextChapter, size = 52.dp, pic = 26.dp, filled = true) { app.send(BookAction.Step(b.key, true)) }
         }
         b.back?.let { Pill(it, Ic.Back, Modifier.padding(16.dp, 12.dp, 16.dp, 0.dp).fillMaxWidth(), strong = true) { app.send(BookAction.BackToPlace(b.key)) } }
     }
@@ -433,7 +433,7 @@ private fun Chapter(c: ChapterRow, active: Boolean, onPlay: () -> Unit) {
         Modifier.fillMaxWidth().padding(horizontal = 8.dp).clip(RoundedCornerShape(if (material) 16.dp else 12.dp))
             .then(if (active) Modifier.background(if (material) paint.second else paint.card) else Modifier)
             .clickable(role = Role.Button, onClick = onPlay)
-            .semantics(mergeDescendants = true) { selected = active; if (c.done) stateDescription = say.done }.heightIn(min = 52.dp).padding(12.dp, 6.dp),
+            .semantics(mergeDescendants = true) { selected = active; if (c.done) stateDescription = told.done }.heightIn(min = 52.dp).padding(12.dp, 6.dp),
         Arrangement.spacedBy(12.dp), Alignment.CenterVertically,
     ) {
         Box(Modifier.width(32.dp), Alignment.Center) {
@@ -452,16 +452,16 @@ private fun SpeedSheet(b: BookNow, onClose: () -> Unit) {
     val dial = remember(b.speed) { speedRange(b.speed) }
     ModalBottomSheet(onClose, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = paint.card, contentColor = paint.onBack) {
         Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 20.dp)) {
-            Words(say.speed, 22.sp, FontWeight.SemiBold, modifier = Modifier.padding(20.dp, 0.dp, 20.dp, 12.dp).semantics { heading() })
+            Words(told.speed, 22.sp, FontWeight.SemiBold, modifier = Modifier.padding(20.dp, 0.dp, 20.dp, 12.dp).semantics { heading() })
             Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-                IconBtn(Ic.Minus, say.slower, size = 60.dp, back = paint.second, color = paint.onSecond) { set(speedStep(b.speed, false)) }
+                IconBtn(Ic.Minus, told.slower, size = 60.dp, back = paint.second, color = paint.onSecond) { set(speedStep(b.speed, false)) }
                 Box(
-                    Modifier.weight(1f).padding(horizontal = 12.dp).clip(RoundedCornerShape(16.dp)).clickable(onClickLabel = say.normalSpeed, role = Role.Button) { set(1f) }.heightIn(min = 60.dp),
+                    Modifier.weight(1f).padding(horizontal = 12.dp).clip(RoundedCornerShape(16.dp)).clickable(onClickLabel = told.normalSpeed, role = Role.Button) { set(1f) }.heightIn(min = 60.dp),
                     Alignment.Center,
                 ) { Words(speedText(b.speed), 34.sp, FontWeight.SemiBold, align = TextAlign.Center) }
-                IconBtn(Ic.Plus, say.faster, size = 60.dp, back = paint.second, color = paint.onSecond) { set(speedStep(b.speed, true)) }
+                IconBtn(Ic.Plus, told.faster, size = 60.dp, back = paint.second, color = paint.onSecond) { set(speedStep(b.speed, true)) }
             }
-            DialRow(say.speed, dial, ::speedText, titled = false, ::set)
+            DialRow(told.speed, dial, ::speedText, titled = false, ::set)
         }
     }
 }
@@ -504,18 +504,18 @@ private fun BookSettingsPage(room: PaddingValues, onBack: () -> Unit, onAppearan
         BackBar(say.settings, onBack)
         if (s == null) return@Column
         Column {
-            Heading(say.bookFolders)
-            Words(scanning?.text ?: say.bookFoldersAbout, 14.sp, color = paint.quiet, lines = 6, modifier = Modifier.padding(20.dp, 0.dp, 20.dp, 12.dp))
+            Heading(told.bookFolders)
+            Words(scanning?.text ?: told.bookFoldersAbout, 14.sp, color = paint.quiet, lines = 6, modifier = Modifier.padding(20.dp, 0.dp, 20.dp, 12.dp))
             val folders: List<@Composable () -> Unit> = s.folders.map { f ->
                 { SettingRow(Ic.Folder, f.name, null) { IconBtn(Ic.Close, f.remove, pic = 20.dp, color = paint.quiet) { app.send(BookAction.RemoveFolder(f.path)) } } }
             }
-            Together(*folders.toTypedArray(), { SettingRow(Ic.Plus, say.addFolder, null, { adding = true }) })
+            Together(*folders.toTypedArray(), { SettingRow(Ic.Plus, told.addFolder, null, { adding = true }) })
         }
         Together(
-            { SettingRow(Ic.Rewind, say.skipBack, null, wide = true) { Select(say.skipBack, s.back) { app.send(BookAction.SetTime(BookTime.BACK, it)) } } },
-            { SettingRow(Ic.Refresh, say.skipForward, null, wide = true) { Select(say.skipForward, s.forward) { app.send(BookAction.SetTime(BookTime.FORWARD, it)) } } },
-            { SettingRow(Ic.Recent, say.rewind, null, wide = true) { Select(say.rewind, s.rewind) { app.send(BookAction.SetTime(BookTime.REWIND, it)) } } },
-            { DialRow(say.firstSpeed, s.speed, ::speedText) { app.send(BookAction.SetFirstSpeed(it)) } },
+            { SettingRow(Ic.Rewind, told.skipBack, null, wide = true) { Select(told.skipBack, s.back) { app.send(BookAction.SetTime(BookTime.BACK, it)) } } },
+            { SettingRow(Ic.Refresh, told.skipForward, null, wide = true) { Select(told.skipForward, s.forward) { app.send(BookAction.SetTime(BookTime.FORWARD, it)) } } },
+            { SettingRow(Ic.Recent, told.rewind, null, wide = true) { Select(told.rewind, s.rewind) { app.send(BookAction.SetTime(BookTime.REWIND, it)) } } },
+            { DialRow(told.firstSpeed, s.speed, ::speedText) { app.send(BookAction.SetFirstSpeed(it)) } },
         )
         Together(
             { SettingRow(Ic.Palette, say.appearance, say.appearanceAbout, onAppearance, end = more) },
@@ -531,8 +531,8 @@ fun FolderSheet(find: (Halo) -> List<Folder>, onClose: () -> Unit, onPick: (Stri
     val folders = asked(ask = find)
     ModalBottomSheet(onClose, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = paint.card, contentColor = paint.onBack) {
         LazyColumn(contentPadding = PaddingValues(bottom = 16.dp)) {
-            item { Words(say.chooseFolder, 22.sp, FontWeight.SemiBold, modifier = Modifier.padding(20.dp, 0.dp, 20.dp, 8.dp).semantics { heading() }) }
-            if (folders?.isEmpty() == true) item { Words(say.noFolders, 15.sp, color = paint.quiet, lines = 3, modifier = Modifier.padding(20.dp, 8.dp)) }
+            item { Words(told.chooseFolder, 22.sp, FontWeight.SemiBold, modifier = Modifier.padding(20.dp, 0.dp, 20.dp, 8.dp).semantics { heading() }) }
+            if (folders?.isEmpty() == true) item { Words(told.noFolders, 15.sp, color = paint.quiet, lines = 3, modifier = Modifier.padding(20.dp, 8.dp)) }
             items(folders.orEmpty()) { f -> SettingRow(Ic.Folder, f.name, null, { onClose(); onPick(f.path) }) }
         }
     }

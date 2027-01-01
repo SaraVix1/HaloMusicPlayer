@@ -667,6 +667,10 @@ A book is a folder: `reclassify` also sets `tracks.book_key` (the folder; folder
 
 ---
 
+## Android: records from Rust
+
+- **At most 254 fields in one UniFFI record.** Kotlin gets a constructor with a parameter for each, and Android's verifier rejects a class with more: it compiles, installs and crashes at the start (`VerifyError` in `FfiConverterTypeTexts`). `words.rs` therefore has two records, `Texts` (`say`) and `BookTexts` (`told`), and its macro stops the build above the limit.
+
 ## Android: changing music files
 
 - **Ask first, then write by path.** Halo doesn't own the songs, so a write fails with "Permission denied" until the user says yes to `MediaStore.createWriteRequest`. After that Rust writes to the plain path (tried on Android 12 and 37). One question covers all files of one save.
