@@ -91,6 +91,7 @@ interface Go {
     fun list(group: Group)
     fun settings()
     fun appearance()
+    fun updates()
     fun back()
     /** [row]: the song's row in a playlist. */
     fun menu(song: Long, row: Long? = null)
@@ -123,6 +124,7 @@ fun HomePage(go: Go, room: PaddingValues, playing: Boolean, song: Long?) {
     val scanning by app.scanning.collectAsStateWithLifecycle()
     val home = asked(changes, song) { it.home() } ?: return
     val material = look.material
+    val news = updates()
     LazyColumn(Modifier.fillMaxSize(), contentPadding = room) {
         item {
             BigTitle(home.greeting) {
@@ -140,6 +142,7 @@ fun HomePage(go: Go, room: PaddingValues, playing: Boolean, song: Long?) {
             }
         }
         scanning?.takeIf { home.empty == null }?.let { item { Words(it.text, 13.sp, color = paint.quiet, modifier = Modifier.padding(20.dp, 0.dp, 20.dp, 10.dp)) } }
+        news?.new?.let { item { NewsCard(it, news.problem, go::updates) } }
         if (home.offerBooks) item { BooksOffer() }
         home.question?.let { item { AddFolder(it) } }
         home.resume?.let { r -> item { if (look.material || space != Space.Phone) ResumeCard(r, playing) else ResumeHero(r, playing) } }
@@ -648,9 +651,9 @@ fun SettingsPage(go: Go, room: PaddingValues) {
         }
         if (books) Together(switch, { SettingRow(Ic.Right, say.openBooks, null, go::books) }) else Together(switch)
         Gap(12.dp)
-        Together(
-            { SettingRow(Ic.Stats, say.resetStats, say.resetStatsAbout, { resetting = true }) },
-        )
+        val news = updates()
+        val reset: @Composable () -> Unit = { SettingRow(Ic.Stats, say.resetStats, say.resetStatsAbout, { resetting = true }) }
+        if (news != null) Together({ SettingRow(Ic.Refresh, say.updates, news.said, go::updates, more) }, reset) else Together(reset)
         if (resetting) AskDialog(say.resetStatsQuestion, say.resetStatsWarning, say.resetStats, say.cancel, { resetting = false }) { app.send(Action.ResetStats) }
         Words(say.version, 13.sp, color = paint.quiet, modifier = Modifier.padding(20.dp, 20.dp))
     }

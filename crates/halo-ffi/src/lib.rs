@@ -21,6 +21,7 @@ mod screens;
 mod sleep;
 mod sound;
 mod tags;
+mod updates;
 mod widget;
 mod words;
 
@@ -54,6 +55,7 @@ use screens::{Group, HomeView, Kind, SearchView, SongList, SongMenu, Tab, TileLi
 use sleep::Sleeping;
 use sound::{Preset, SoundView};
 use tags::{CoverHits, Cut, TagForm, TagTarget};
+use updates::{UpdateAction, UpdatesView};
 use widget::{Press, WidgetsView};
 
 uniffi::setup_scaffolding!();
@@ -112,6 +114,8 @@ pub enum Action {
     PlaySong { id: i64 },
     /// Goes on with the music where it stopped, or pauses it.
     Resume,
+    /// About a newer version of Halo.
+    Update { act: UpdateAction },
     /// A button of a widget.
     Widget { press: Press },
     // Android's controls: what plays, music or a book.
@@ -364,6 +368,10 @@ pub trait Listener: Send + Sync {
     /// Show this page in the browser.
     fn browse(&self, link: String);
     fn problem(&self, text: String);
+    /// Something about a newer version changed.
+    fn updates(&self);
+    /// Hand this new version to Android, which asks the user.
+    fn install(&self, file: String);
     /// The widgets have to be drawn again. `ring`: only how far the song is.
     fn widgets(&self, ring: bool);
 }
@@ -390,6 +398,7 @@ impl Halo {
         let todo = work(&backend, Arc::clone(&listener))?;
         let app = backend.clone();
         let _ = std::thread::Builder::new().name("halo-tidy".into()).spawn(move || {
+            halo_backend::commands::updater::tidy(&app);
             if let Err(e) = halo_backend::commands::cover_optimizer::tidy(&app) {
                 eprintln!("tidy: {e}");
             }
@@ -423,6 +432,10 @@ impl Halo {
     /// For the widgets. `heart`: one of them has room for it.
     pub fn widgets(&self, phone: Phone, heart: bool) -> Result<WidgetsView, Problem> {
         Ok(widget::view(&phone, heart, &self.backend, &self.listener)?)
+    }
+
+    pub fn updates(&self) -> UpdatesView {
+        updates::view(&self.backend)
     }
 
     pub fn home(&self) -> Result<HomeView, Problem> {
@@ -667,6 +680,7 @@ fn act(app: &Backend, action: Action, listener: &Arc<dyn Listener>) -> Result<()
         }
         Action::PlaySong { id } => player::play_now(b(), id),
         Action::Resume => sessions::resume_music(app),
+        Action::Update { act } => updates::act(app, act, listener),
         Action::Widget { press } => widget::press(press, app, listener),
         Action::Play => phone::play(app),
         Action::Pause => phone::pause(app),

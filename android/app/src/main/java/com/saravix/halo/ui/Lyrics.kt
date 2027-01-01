@@ -221,7 +221,7 @@ private fun ColumnScope.EditLyrics(song: Long, onClose: () -> Unit) {
         textStyle = TextStyle(paint.onBack, 17.sp, fontFamily = face, lineHeight = 1.5.em), cursorBrush = SolidColor(paint.main),
         decorationBox = { field -> Box { if (text.isEmpty()) Words(say.editLyricsHint, 16.sp, color = paint.quiet, lines = 8); field() } },
     )
-    if (leaving) AskDialog(say.discardQuestion, null, say.discard, say.keepEditing, { leaving = false }, onClose)
+    if (leaving) AskDialog(say.discardQuestion, null, say.discard, say.keepEditing, { leaving = false }, onYes = onClose)
 }
 
 // ── Settings, Lyrics ─────────────────────────────────────────────────────────

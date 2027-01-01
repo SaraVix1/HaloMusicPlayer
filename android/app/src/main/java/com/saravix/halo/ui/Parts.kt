@@ -620,9 +620,9 @@ fun TextBtn(text: String, on: Boolean = true, color: Color = paint.main, onClick
 }
 
 @Composable
-fun AskDialog(question: String, about: String?, yes: String, no: String, onClose: () -> Unit, onYes: () -> Unit) {
+fun AskDialog(question: String, about: String?, yes: String, no: String, onClose: () -> Unit, calm: Boolean = false, onYes: () -> Unit) {
     AlertDialog(
-        onClose, { TextBtn(yes, color = paint.error) { onClose(); onYes() } }, dismissButton = { TextBtn(no, onClick = onClose) },
+        onClose, { TextBtn(yes, color = if (calm) paint.main else paint.error) { onClose(); onYes() } }, dismissButton = { TextBtn(no, onClick = onClose) },
         title = { Words(question, 20.sp, FontWeight.SemiBold, lines = 4) }, text = about?.let { { Words(it, 15.sp, color = paint.quiet, lines = 6) } }, containerColor = paint.card,
     )
 }

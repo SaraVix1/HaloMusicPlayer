@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Only in the APK from GitHub: Halo updates itself. Google Play doesn't allow it (-Pstore=play). -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+
+    <application>
+        <receiver
+            android:name="com.saravix.halo.UpdateAnswers"
+            android:exported="false" />
+    </application>
+</manifest>

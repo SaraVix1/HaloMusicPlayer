@@ -49,6 +49,9 @@ pub enum Package {
     AppImage,
     Deb,
     Rpm,
+    /// On a phone, for its kind of processor: how the file's name ends. Android
+    /// puts it in place (`Updates.kt`), not [`install`].
+    Apk(&'static str),
     /// Can't be replaced from inside (macOS, Arch, own builds…): only the
     /// download page is offered.
     Page,
@@ -63,6 +66,7 @@ impl Package {
             Package::AppImage => Some("_x86_64.AppImage"),
             Package::Deb => Some("_amd64.deb"),
             Package::Rpm => Some(".x86_64.rpm"),
+            Package::Apk(end) => Some(end),
             Package::Page => None,
         }
     }
@@ -94,8 +98,21 @@ fn appimage() -> Option<PathBuf> {
     exe()?.starts_with(dir).then(|| file.into())
 }
 
+/// The names `release.yml` gives the APKs. (x86_64: only for trying it on an emulator.)
+fn apk(processor: &str) -> Package {
+    match processor {
+        "aarch64" => Package::Apk("_arm64.apk"),
+        "arm" => Package::Apk("_arm32.apk"),
+        "x86_64" => Package::Apk("_x86_64.apk"),
+        _ => Package::Page,
+    }
+}
+
 /// Slow: asks the system's package manager.
 fn package() -> Package {
+    if cfg!(target_os = "android") {
+        return apk(std::env::consts::ARCH);
+    }
     if !cfg!(target_arch = "x86_64") {
         return Package::Page;
     }
@@ -155,6 +172,11 @@ impl Update {
     /// `false`: only the download page can be offered.
     pub fn can_install(&self) -> bool {
         self.package != Package::Page
+    }
+
+    /// The package's, in bytes.
+    pub fn size(&self) -> u64 {
+        self.size
     }
 
     /// Will the system ask for the administrator's password?
@@ -220,6 +242,12 @@ fn update(r: &serde_json::Value, this: &str, package: Package) -> Option<Update>
     Some(u)
 }
 
+/// What a phone with this processor finds in GitHub's answer (for halo-ffi's tests).
+#[doc(hidden)]
+pub fn phone_update(release: &str, processor: &str) -> Option<Update> {
+    update(&serde_json::from_str(release).ok()?, THIS, apk(processor))
+}
+
 /// A file name, not a path.
 fn plain_name(n: &str) -> bool {
     !n.is_empty() && !n.starts_with('.') && !n.contains(['/', '\\', ':'])
@@ -270,6 +298,53 @@ fn due(last: u64, now: u64) -> bool {
 /// Look because the user asked: a skipped version counts too.
 pub fn look_now() -> Result<Option<Update>, String> {
     look_at(LATEST, THIS, package())
+}
+
+/// A line of the release notes, without Markdown's marks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NoteLine {
+    Heading(String),
+    Item(String),
+    Text(String),
+}
+
+pub fn note_lines(md: &str) -> Vec<NoteLine> {
+    md.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(|l| {
+            if l.starts_with('#') {
+                NoteLine::Heading(plain(l.trim_start_matches('#')))
+            } else if let Some(item) = l.strip_prefix("- ").or_else(|| l.strip_prefix("* ")) {
+                NoteLine::Item(plain(item))
+            } else {
+                NoteLine::Text(plain(l))
+            }
+        })
+        .collect()
+}
+
+/// Without Markdown's bold, italic and code marks; links keep their text.
+fn plain(s: &str) -> String {
+    let s = s.replace("**", "").replace('`', "");
+    let mut out = String::new();
+    let mut rest = s.as_str();
+    while let Some((before, after)) = rest.split_once('[') {
+        out.push_str(before);
+        match after.split_once("](").and_then(|(label, r)| r.split_once(')').map(|(_, r)| (label, r))) {
+            Some((label, r)) if !label.contains(['[', ']']) => {
+                out.push_str(label);
+                rest = r;
+            }
+            _ => {
+                out.push('[');
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    // `*word*`
+    out.replace('*', "").trim().to_string()
 }
 
 // ── Downloading ───────────────────────────────────────────────────────────────
@@ -407,7 +482,7 @@ pub fn install(u: &Update, file: &Path) -> Result<After, String> {
             as_root(&["zypper", "--non-interactive", "install", "--allow-unsigned-rpm"], file)
         }
         Package::Rpm => system_installer(file),
-        Package::Page => Err("Download the new version from its page.".into()),
+        Package::Apk(_) | Package::Page => Err("Download the new version from its page.".into()),
     }
 }
 
@@ -593,7 +668,7 @@ mod tests {
             "body": "### New\n- Things\n\n<details><summary>Pull requests</summary>x</details>",
             // The names of a real release.
             "assets": (["halo-0.1.9-1.x86_64.rpm", "Halo.Music.Player_0.1.9_aarch64.dmg", "halo_0.1.9_amd64.deb",
-                "halo_0.1.9_x64-setup.exe", "halo_0.1.9_x64_en-US.msi", "halo_0.1.9_x86_64.AppImage"].map(asset))})
+                "halo_0.1.9_x64-setup.exe", "Halo.Music_0.1.9_arm32.apk", "Halo.Music_0.1.9_arm64.apk", "halo_0.1.9_x64_en-US.msi", "halo_0.1.9_x86_64.AppImage"].map(asset))})
     }
 
     #[test]
@@ -617,6 +692,9 @@ mod tests {
         assert_eq!(file(Package::Rpm), "halo-0.1.9-1.x86_64.rpm");
         assert_eq!(file(Package::AppImage), "halo_0.1.9_x86_64.AppImage");
         assert_eq!(file(Package::Setup), "halo_0.1.9_x64-setup.exe");
+        assert_eq!(file(apk("aarch64")), "Halo.Music_0.1.9_arm64.apk");
+        assert_eq!(file(apk("arm")), "Halo.Music_0.1.9_arm32.apk");
+        assert!(!update(&release("v0.1.11"), "0.1.10", apk("x86_64")).unwrap().can_install(), "not the AppImage");
         assert_eq!(file(Package::Msi), "halo_0.1.9_x64_en-US.msi");
     }
 
@@ -633,6 +711,15 @@ mod tests {
         let mut r = release("v0.1.11");
         r["html_url"] = "https://example.com/".into();
         assert_eq!(update(&r, "0.1.10", Package::Deb).unwrap().page, PAGE);
+    }
+
+    #[test]
+    fn notes_without_markdown() {
+        let lines = note_lines("### New\n\n- **Edit tags…** is `small` ([PR 9](https://x/9)), [new] and *fast*\nText");
+        assert_eq!(
+            lines,
+            [NoteLine::Heading("New".into()), NoteLine::Item("Edit tags… is small (PR 9), [new] and fast".into()), NoteLine::Text("Text".into())]
+        );
     }
 
     #[test]

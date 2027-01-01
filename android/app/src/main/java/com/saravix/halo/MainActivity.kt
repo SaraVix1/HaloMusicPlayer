@@ -89,6 +89,7 @@ import com.saravix.halo.ui.SoundPage
 import com.saravix.halo.ui.TagsPage
 import com.saravix.halo.ui.Themed
 import com.saravix.halo.ui.UpNextPage
+import com.saravix.halo.ui.UpdatesPage
 import com.saravix.halo.ui.Welcome
 import com.saravix.halo.ui.app
 import com.saravix.halo.ui.asked
@@ -117,6 +118,7 @@ import uniffi.halo_ffi.Halo
 import uniffi.halo_ffi.Handed
 import uniffi.halo_ffi.MainPage
 import uniffi.halo_ffi.TagTarget
+import uniffi.halo_ffi.UpdateAction
 
 /** Halo: the music. */
 class MainActivity : HaloActivity(books = false)
@@ -161,6 +163,7 @@ abstract class HaloActivity(private val books: Boolean) : ComponentActivity() {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         lifecycleScope.launch { repeatOnLifecycle(Lifecycle.State.RESUMED) { for (paths in (application as App).asks) askToWrite(paths) } }
+        if (!books) lifecycleScope.launch { repeatOnLifecycle(Lifecycle.State.RESUMED) { for (ask in (application as App).confirms) startActivity(ask) } }
         // Turned off in Halo: its card goes too.
         if (books) lifecycleScope.launch { (application as App).books.first { it == false }; finishAndRemoveTask() }
         if (savedInstanceState == null) take(intent)
@@ -266,11 +269,12 @@ private const val SOUND = "sound"
 private const val LASTFM = "lastfm"
 private const val COVERS = "covers"
 private const val LIBRARY = "library"
+private const val UPDATES = "updates"
 private const val RULES = "rules:"
 private const val TAGS = "tags:"
 private const val PHOTO = "photo:"
 /** What the settings lead to. */
-private val SET_UP = setOf(SETTINGS, APPEARANCE, LYRICS, SOUND, LASTFM, COVERS, LIBRARY)
+private val SET_UP = setOf(SETTINGS, APPEARANCE, LYRICS, SOUND, LASTFM, COVERS, LIBRARY, UPDATES)
 
 private fun Group.key() = when (this) {
     is Group.Album -> "album:$name"
@@ -327,6 +331,9 @@ private fun Pages(app: App) {
     var beside by rememberSaveable { mutableIntStateOf(0) }
     var sleep by rememberSaveable { mutableStateOf(false) }
     var details by rememberSaveable { mutableStateOf<Long?>(null) }
+    val halo by app.halo.collectAsStateWithLifecycle()
+    val life = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(halo) { if (BuildConfig.UPDATES) life.repeatOnLifecycle(Lifecycle.State.STARTED) { app.send(Action.Update(UpdateAction.Opened)) } }
     val kept = rememberSaveableStateHolder()
     val context = LocalContext.current
     val go = remember {
@@ -335,6 +342,7 @@ private fun Pages(app: App) {
             override fun list(group: Group) = to(group.key())
             override fun settings() = to(SETTINGS)
             override fun appearance() = to(APPEARANCE)
+            override fun updates() = to(UPDATES)
             override fun back() {
                 if (open.size == 1) return
                 // Opened again, it starts anew.
@@ -420,6 +428,7 @@ private fun Pages(app: App) {
                             }
                             SETTINGS -> SettingsPage(go, room)
                             APPEARANCE -> AppearancePage(go::back, room)
+                            UPDATES -> UpdatesPage(go::back, room)
                             LYRICS -> LyricSettingsPage(go, room)
                             SOUND -> SoundPage(go::back, room)
                             LASTFM -> LastfmPage(go, room)

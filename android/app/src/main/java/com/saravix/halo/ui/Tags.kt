@@ -140,7 +140,7 @@ fun TagsPage(target: TagTarget, onBack: () -> Unit, room: PaddingValues) {
         if (searching && form != null) CoverSearch(form, { searching = false }) { searching = false; picture = it }
         picture?.let { Crop(it, say.cropCover, { picture = null }) { made -> cover = made; picture = null } }
     }
-    if (leaving) AskDialog(say.discardQuestion, null, say.discard, say.keepEditing, { leaving = false }, onBack)
+    if (leaving) AskDialog(say.discardQuestion, null, say.discard, say.keepEditing, { leaving = false }, onYes = onBack)
 }
 
 @Composable

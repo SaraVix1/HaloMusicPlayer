@@ -2,9 +2,11 @@ package com.saravix.halo
 
 import android.app.Application
 import android.content.ComponentName
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import java.io.File
 import kotlin.concurrent.thread
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -70,6 +72,10 @@ class App : Application(), Listener {
     val saves = MutableStateFlow(0)
     /** Counts up when a composer's photo came or changed. */
     val photos = MutableStateFlow(0)
+    /** Counts up when something about a newer version changed. */
+    val news = MutableStateFlow(0)
+    /** Android's question whether to install it. */
+    val confirms = Channel<Intent>(Channel.CONFLATED)
     /** Songs another app handed over. */
     val handed = Channel<List<Uri>>(Channel.BUFFERED)
     /** Show what plays; true: in Halo Books. */
@@ -137,5 +143,7 @@ class App : Application(), Listener {
     override fun done(text: String) { tell(text) }
     override fun open(list: Group, rules: Boolean) { opens.trySend(list to rules) }
     override fun problem(text: String) { tell(text) }
+    override fun updates() { news.update { it + 1 } }
+    override fun install(file: String) { scope.launch(Dispatchers.IO) { Updates.install(this@App, File(file)) } }
     override fun widgets(ring: Boolean) { scope.launch { Widgets.draw(this@App, ring) } }
 }

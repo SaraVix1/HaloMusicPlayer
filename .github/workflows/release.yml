@@ -43,6 +43,10 @@ on:
         description: 'macOS — universal .dmg (Intel + Apple Silicon)'
         type: boolean
         default: true
+      android_apk:
+        description: 'Android — two .apk (64-bit and older 32-bit phones)'
+        type: boolean
+        default: true
 
 permissions:
   contents: write
@@ -56,6 +60,8 @@ jobs:
       tag: ${{ steps.create-release.outputs.result && fromJSON(steps.create-release.outputs.result).tag }}
       matrix: ${{ steps.plan.outputs.result && toJSON(fromJSON(steps.plan.outputs.result).matrix) }}
       deb: ${{ steps.plan.outputs.result && fromJSON(steps.plan.outputs.result).deb }}
+      desktop: ${{ steps.plan.outputs.result && fromJSON(steps.plan.outputs.result).desktop }}
+      android: ${{ steps.plan.outputs.result && fromJSON(steps.plan.outputs.result).android }}
     steps:
       - uses: actions/checkout@v5
       # Turn the package checkboxes into the build matrix: one entry per OS
@@ -67,12 +73,16 @@ jobs:
       - name: Plan packages
         id: plan
         uses: actions/github-script@v8
+        env:
+          # APKs only once the signing key exists (scripts/android-key.sh):
+          # Android installs nothing unsigned.
+          ANDROID_KEY: ${{ secrets.HALO_ANDROID_KEY != '' && 'true' || 'false' }}
         with:
           script: |
             const defaults = {
               windows_nsis: true, windows_msi: true,
               linux_deb: true, linux_appimage: true, linux_rpm: true, linux_pacman: false,
-              macos_dmg: true,
+              macos_dmg: true, android_apk: true,
             }
             const inputs = context.payload.inputs || {}
             // workflow_dispatch inputs arrive as booleans or 'true'/'false'.
@@ -107,13 +117,18 @@ jobs:
             ], 'debian:bookworm')
             // The .dmg is built from the .app bundle.
             add('macOS', 'macos-latest', [['macos_dmg', ['app', 'dmg'], 'Universal DMG']])
-            if (!include.length) {
-              core.setFailed('No packages selected — tick at least one package.')
+            // Android has a job of its own ("android").
+            const android = on('android_apk') && process.env.ANDROID_KEY === 'true'
+            if (on('android_apk') && !android) {
+              core.warning('No APKs: the signing key is missing. Run scripts/android-key.sh once.')
+            }
+            if (!include.length && !android) {
+              core.setFailed('Nothing to build — tick at least one package (APKs need the signing key, scripts/android-key.sh).')
               return
             }
-            core.info(`Building: ${include.map((e) => e.name).join(', ')}`)
+            core.info(`Building: ${[...include.map((e) => e.name), ...(android ? ['Android'] : [])].join(', ')}`)
             // `deb` gates the Debian install test.
-            return { matrix: { include }, deb: on('linux_deb') }
+            return { matrix: { include }, desktop: include.length > 0, android, deb: on('linux_deb') }
       # What gets released:
       # - a v* tag push releases that tag;
       # - a push to main (or a manual run from it) releases the current
@@ -264,6 +279,7 @@ jobs:
   build:
     name: ${{ matrix.name }}
     needs: create-release
+    if: needs.create-release.outputs.desktop == 'true'
     strategy:
       fail-fast: false
       # Chosen in the "Plan packages" step: entries of
@@ -452,6 +468,61 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
+  # Halo Music for Android: an APK for each kind of phone, signed with the key
+  # from scripts/android-key.sh. Halo's updater finds them by the end of their
+  # names (commands/updater.rs).
+  android:
+    name: Android · APK
+    needs: create-release
+    if: needs.create-release.outputs.android == 'true'
+    runs-on: ubuntu-latest
+    env:
+      HALO_LASTFM_API_KEY: ${{ secrets.HALO_LASTFM_API_KEY }}
+      HALO_LASTFM_API_SECRET: ${{ secrets.HALO_LASTFM_API_SECRET }}
+      HALO_LYRICS_CONTACT: ${{ secrets.HALO_LYRICS_CONTACT }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: ./.github/actions/android-setup
+
+      - name: Build and sign the APKs
+        env:
+          KEY: ${{ secrets.HALO_ANDROID_KEY }}
+          HALO_ANDROID_KEY_PASSWORD: ${{ secrets.HALO_ANDROID_KEY_PASSWORD }}
+        run: |
+          set -eo pipefail
+          export HALO_ANDROID_KEY_FILE="$RUNNER_TEMP/halo.p12"
+          trap 'rm -f "$HALO_ANDROID_KEY_FILE"' EXIT
+          (umask 077; base64 -d <<< "$KEY" > "$HALO_ANDROID_KEY_FILE")
+          version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)
+          mkdir -p dist
+          for kind in arm64-v8a:arm64 armeabi-v7a:arm32; do
+            sh android/gradlew -p android :app:assembleRelease --console=plain -Pabis="${kind%:*}"
+            cp android/app/build/outputs/apk/release/app-release.apk "dist/Halo.Music_${version}_${kind#*:}.apk"
+          done
+          ls -la dist
+
+      # An APK signed with another key could not update anyone's Halo.
+      - name: Check the signatures
+        env:
+          CERT: ${{ vars.HALO_ANDROID_CERT }}
+        run: |
+          set -eo pipefail
+          tools=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          for apk in dist/*.apk; do
+            "$tools/apksigner" verify --print-certs "$apk" | tee signed.txt
+            if ! grep -qi "certificate SHA-256 digest: ${CERT:?missing, run scripts/android-key.sh}$" signed.txt; then
+              echo "$apk is not signed with Halo's key" >&2
+              exit 1
+            fi
+          done
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: packages-android
+          path: dist/*
+          if-no-files-found: error
+
   # Install the .deb on a clean Debian 12 and 13 and launch it under Xvfb:
   # every dependency must resolve, every library load, and the app must
   # start without crashing.
@@ -511,11 +582,13 @@ jobs:
 
   publish-release:
     name: Publish release
-    needs: [create-release, build, test-debian]
-    # test-debian is skipped when no .deb was built; anything else failing
-    # (or cancelled) leaves the draft unpublished.
+    needs: [create-release, build, android, test-debian]
+    # Skipped = not asked for (test-debian: no .deb was built); anything
+    # failing (or cancelled) leaves the draft unpublished.
     if: >-
-      !cancelled() && needs.build.result == 'success' &&
+      !cancelled() && needs.create-release.result == 'success' &&
+      (needs.build.result == 'success' || needs.build.result == 'skipped') &&
+      (needs.android.result == 'success' || needs.android.result == 'skipped') &&
       (needs.test-debian.result == 'success' || needs.test-debian.result == 'skipped')
     runs-on: ubuntu-latest
     env:
@@ -552,9 +625,12 @@ jobs:
   remove-previews:
     name: Remove previews of this release
     needs: [create-release, publish-release]
+    # (Spelled out: without !cancelled() a skipped job further up, such as
+    # Android without its key, would skip this one too.)
     if: >-
-      github.ref == 'refs/heads/main' ||
-      (startsWith(github.ref, 'refs/tags/v') && !contains(github.ref, '-'))
+      !cancelled() && needs.publish-release.result == 'success' &&
+      (github.ref == 'refs/heads/main' ||
+      (startsWith(github.ref, 'refs/tags/v') && !contains(github.ref, '-')))
     runs-on: ubuntu-latest
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -606,9 +682,12 @@ jobs:
   bump-dev:
     name: Bump dev
     needs: [create-release, publish-release]
+    # (Spelled out: without !cancelled() a skipped job further up, such as
+    # Android without its key, would skip this one too.)
     if: >-
-      github.ref == 'refs/heads/main' ||
-      (startsWith(github.ref, 'refs/tags/v') && !contains(github.ref, '-'))
+      !cancelled() && needs.publish-release.result == 'success' &&
+      (github.ref == 'refs/heads/main' ||
+      (startsWith(github.ref, 'refs/tags/v') && !contains(github.ref, '-')))
     uses: ./.github/workflows/bump-version.yml
     with:
       released: ${{ needs.create-release.outputs.tag }}
