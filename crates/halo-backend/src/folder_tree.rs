@@ -2,8 +2,40 @@
 //! for the Folders tab (desktop + phone).
 
 use std::collections::BTreeMap;
+use std::sync::Mutex;
+
+use rusqlite::Connection;
 
 use crate::commands::library::{norm_path, FolderTrack};
+use crate::commands::ui;
+
+/// What the Folders tab starts with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum View {
+    /// The music folders; the rest is inside them.
+    Tree,
+    /// Every folder that has songs of its own, in one list ([`flat`]).
+    Flat,
+}
+
+const VIEW: &str = "library.folder_view";
+
+impl View {
+    pub fn saved(db: &Mutex<Connection>) -> View {
+        match ui::get_pref(VIEW.into(), db) {
+            Ok(Some(v)) if v == "flat" => View::Flat,
+            _ => View::Tree,
+        }
+    }
+
+    pub fn save(self, db: &Mutex<Connection>) -> Result<(), String> {
+        let v = match self {
+            View::Tree => "tree",
+            View::Flat => "flat",
+        };
+        ui::set_pref(VIEW.into(), v.into(), db)
+    }
+}
 
 /// One folder: totals include every subfolder.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -82,6 +114,32 @@ pub fn tree(rows: &[FolderTrack]) -> Vec<FolderNode> {
     order.into_iter().filter_map(|id| roots.remove(&id)).map(finish).collect()
 }
 
+/// A folder with songs of its own.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FlatFolder {
+    pub path: String,
+    pub name: String,
+    /// The folder it is in: several are called "CD 1". Empty for a music folder.
+    pub parent: String,
+    /// Directly in it.
+    pub songs: usize,
+    pub art: Option<String>,
+}
+
+/// Every folder with songs of its own, by name.
+pub fn flat(roots: &[FolderNode]) -> Vec<FlatFolder> {
+    fn walk(n: &FolderNode, parent: &str, found: &mut Vec<FlatFolder>) {
+        if n.direct > 0 {
+            found.push(FlatFolder { path: n.path.clone(), name: n.name.clone(), parent: parent.into(), songs: n.direct, art: n.art.clone() });
+        }
+        n.children.iter().for_each(|c| walk(c, &n.name, found));
+    }
+    let mut found = vec![];
+    roots.iter().for_each(|r| walk(r, "", &mut found));
+    found.sort_by_cached_key(|e| (e.name.to_lowercase(), e.path.to_lowercase()));
+    found
+}
+
 /// The folder at `path` and the chain of folders above it (root first).
 pub fn find<'a>(roots: &'a [FolderNode], path: &str) -> Option<Vec<&'a FolderNode>> {
     let want = norm_path(path);
@@ -146,6 +204,13 @@ mod tests {
         assert_eq!(raja.children[0].path, "/m/Raja/1980s");
         // Root: its own song has no cover, so the first child's ("arr").
         assert_eq!(m.art.as_deref(), Some("/art/z.jpg"));
+    }
+
+    #[test]
+    fn flat_lists_the_folders_with_songs() {
+        let all = flat(&sample());
+        let read: Vec<_> = all.iter().map(|e| (e.name.as_str(), e.parent.as_str(), e.songs)).collect();
+        assert_eq!(read, [("1980s", "Raja", 1), ("arr", "m", 1), ("m", "", 1), ("Raja", "m", 1)]);
     }
 
     #[test]
