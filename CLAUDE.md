@@ -65,6 +65,7 @@ crates/
 │       ├── mem.rs              # glibc arena cap + malloc_trim (Linux)
 │       ├── profile.rs          # HALO_PROFILE=1 startup marks / counters (scripts/perf-measure.py)
 │       ├── library_sort.rs     # the Library tabs' sort orders and their saved choice (desktop + phone)
+│       ├── folder_tree.rs      # the library as folders (desktop + phone)
 │       ├── looks.rs            # cover colour (desktop accent too); the phone's look, light / dark, colours
 │       ├── smart_rules.rs      # smart playlists: fields, operators, sort orders, the rule draft (desktop + phone)
 │       ├── busy.rs             # "writing to the library" guard (scans, tag saves) background jobs wait on
@@ -76,7 +77,7 @@ crates/
 │       │                       # media_controls.rs (souvlaki: SMTC / MPRIS / macOS)
 │       ├── db/                 # connection (WAL, FKs) + versioned migrations
 │       ├── scanner/            # walker, lofty metadata, art cache, waveform peaks, import_paths,
-│       │                       # reconcile (missing songs on rescan), lost_covers (covers gone from the disk: read again at start), temporary (played-from-outside songs),
+│       │                       # reconcile (missing songs on rescan), lost_covers (covers gone from the disk: read again at start), temporary (played-from-outside songs), copies (the phone's copies of songs other apps open, HAZARDS),
 │       │                       # suggestions ("add this folder?") — HAZARDS
 │       └── commands/           # Plain functions the UI calls (formerly Tauri commands):
 │                               # library, player, sessions (music and the book each keep their place, HAZARDS),
@@ -160,7 +161,7 @@ crates/
 
 ### Android
 
-`android/` (Kotlin, Compose, Media3) is **UI only**: it draws, and passes on what Android and the user do. Every rule, default and text, however small, goes in Rust: `crates/halo-ffi` (`screens.rs`, `books.rs`, `playlists.rs`, `lyrics.rs`, `sound.rs`, `sleep.rs`, `lastfm.rs`, `details.rs`, `tags.rs`, `covers.rs`: what each screen shows; `files.rs`: asks Android before music files change, HAZARDS; `words.rs`: the fixed texts, `scripts/check-kotlin-texts.py` checks that Kotlin has none), `halo-backend/src/looks.rs` (which look, its colours), `halo-backend/src/phone.rs` (calls, other players, unplugging), `audio/output.rs` (the phone's output). Halo Books is a second activity and icon in the same app, there only while audiobooks are on (HAZARDS). Gradle builds the Rust library and the Kotlin bindings itself. Stages are in docs/ACTIVE_WORK.md, traps in HAZARDS.
+`android/` (Kotlin, Compose, Media3) is **UI only**: it draws, and passes on what Android and the user do. Every rule, default and text, however small, goes in Rust: `crates/halo-ffi` (`screens.rs`, `books.rs`, `playlists.rs`, `lyrics.rs`, `sound.rs`, `sleep.rs`, `lastfm.rs`, `details.rs`, `tags.rs`, `covers.rs`, `composers.rs`, `library.rs`: what each screen shows; `opened.rs`: songs other apps open, HAZARDS; `files.rs`: asks Android before music files change, HAZARDS; `words.rs`: the fixed texts, `scripts/check-kotlin-texts.py` checks that Kotlin has none), `halo-backend/src/looks.rs` (which look, its colours), `halo-backend/src/phone.rs` (calls, other players, unplugging), `audio/output.rs` (the phone's output). Halo Books is a second activity and icon in the same app, there only while audiobooks are on (HAZARDS). Gradle builds the Rust library and the Kotlin bindings itself. Stages are in docs/ACTIVE_WORK.md, traps in HAZARDS.
 
 ```bash
 cd android && ./gradlew :app:assembleDebug -Pabis=x86_64   # emulator; needs the SDK, the NDK in app/build.gradle.kts, cargo-ndk

@@ -10,7 +10,7 @@ use std::sync::Mutex;
 use crate::audio::output::{self, Route};
 use crate::audio::PlaybackStatus;
 use crate::backend::{Backend, BackendEvent};
-use crate::commands::{audiobooks, eq, player};
+use crate::commands::{audiobooks, eq, folders, player};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum PhoneEvent {
@@ -82,8 +82,27 @@ pub fn pause(app: &Backend) -> Result<(), String> {
     set_playing(app, false)
 }
 
+/// The usual folders were added (once: removed, they stay away).
+const MUSIC_ADDED: &str = "library.phone_folders";
+
+/// The first time: looks for music where it usually is.
+pub fn add_usual_folders(app: &Backend) -> Result<(), String> {
+    let Some(storage) = storage() else { return Ok(()) };
+    if saved(app, MUSIC_ADDED)? {
+        return Ok(());
+    }
+    let mut found = !folders::get_folders(app.db())?.is_empty();
+    if !found {
+        for path in usual_folders(&storage) {
+            folders::add_folder(path, app.clone(), app.db())?;
+            found = true;
+        }
+    }
+    if found { save(app, MUSIC_ADDED) } else { Ok(()) }
+}
+
 /// Where a phone's music usually is: offered on the first start.
-pub fn usual_folders(storage: &Path) -> Vec<String> {
+fn usual_folders(storage: &Path) -> Vec<String> {
     ["Music", "Download"]
         .iter()
         .map(|f| storage.join(f))
@@ -96,10 +115,35 @@ pub fn usual_folders(storage: &Path) -> Vec<String> {
 
 /// The shared storage, once the app may read it.
 static STORAGE: Mutex<Option<PathBuf>> = Mutex::new(None);
+/// SD cards and the like.
+static CARDS: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 
-pub fn set_storage(path: &Path) {
-    if let Ok(mut s) = STORAGE.lock() {
+pub fn set_storage(path: &Path, cards: Vec<PathBuf>) {
+    if let (Ok(mut s), Ok(mut c)) = (STORAGE.lock(), CARDS.lock()) {
         *s = Some(path.to_path_buf());
+        *c = cards;
+    }
+}
+
+/// The phone's own storage, then its cards.
+pub fn storages() -> Vec<PathBuf> {
+    storage().into_iter().chain(CARDS.lock().map(|c| c.clone()).unwrap_or_default()).collect()
+}
+
+/// A folder as people know it: "Music/Tamil", "SD card/Music".
+pub fn folder_name(path: &str) -> String {
+    name_in(path, storage().as_deref(), &CARDS.lock().map(|c| c.clone()).unwrap_or_default())
+}
+
+fn name_in(path: &str, storage: Option<&Path>, cards: &[PathBuf]) -> String {
+    let inside = |root: &Path| Path::new(path).strip_prefix(root).ok().map(|p| p.to_string_lossy().into_owned());
+    if let Some(name) = storage.and_then(inside).filter(|p| !p.is_empty()) {
+        return name;
+    }
+    match cards.iter().find_map(|c| inside(c)) {
+        Some(name) if name.is_empty() => "SD card".into(),
+        Some(name) => format!("SD card/{name}"),
+        None => path.into(),
     }
 }
 
@@ -192,6 +236,16 @@ pub fn audio_folders(storage: &Path, deep: usize) -> Vec<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn folders_have_short_names() {
+        let (phone, cards) = (Path::new("/storage/emulated/0"), [PathBuf::from("/storage/1A2B-3C4D")]);
+        let name = |p| name_in(p, Some(phone), &cards);
+        assert_eq!(name("/storage/emulated/0/Music/Tamil"), "Music/Tamil");
+        assert_eq!(name("/storage/1A2B-3C4D/Music"), "SD card/Music");
+        assert_eq!(name("/storage/1A2B-3C4D"), "SD card");
+        assert_eq!(name("/storage/FFFF/x"), "/storage/FFFF/x");
+    }
 
     #[test]
     fn folders_with_songs_can_hold_books() {

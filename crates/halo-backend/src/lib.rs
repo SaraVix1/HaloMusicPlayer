@@ -9,6 +9,7 @@ pub mod backend;
 pub mod busy;
 pub mod commands;
 pub mod db;
+pub mod folder_tree;
 pub mod library_sort;
 pub mod looks;
 pub mod mem;

@@ -1,3 +1,4 @@
+pub mod copies;
 pub mod art;
 pub mod lost_covers;
 pub mod metadata;

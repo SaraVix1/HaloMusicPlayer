@@ -2,7 +2,6 @@
 //! the desktop's (`commands::{audiobooks, book_page, sessions}`).
 
 use std::collections::HashMap;
-use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use halo_backend::audio::stretch::{MAX_SPEED, MIN_SPEED};
@@ -13,6 +12,7 @@ use halo_backend::commands::player::{self, FullPlayerState};
 use halo_backend::commands::sessions;
 use halo_backend::{phone, Backend};
 
+use crate::library::{self, folder, Folder};
 use crate::playlists::Choice;
 use crate::screens::span;
 use crate::sound::Dial;
@@ -115,18 +115,9 @@ pub struct BookKeys {
     pub forward: String,
 }
 
-#[derive(Debug, PartialEq, uniffi::Record)]
-pub struct BookFolder {
-    pub path: String,
-    /// In the phone's storage: "Audiobooks/Dune"
-    pub name: String,
-    /// "Remove Audiobooks/Dune"
-    pub remove: String,
-}
-
 #[derive(Debug, uniffi::Record)]
 pub struct BookSettings {
-    pub folders: Vec<BookFolder>,
+    pub folders: Vec<Folder>,
     pub back: Choice,
     pub forward: Choice,
     pub rewind: Choice,
@@ -388,12 +379,6 @@ pub fn view(key: &str, app: &Backend) -> Result<BookView, String> {
     })
 }
 
-fn folder(path: &str) -> BookFolder {
-    let storage = phone::storage().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-    let name = path.strip_prefix(&storage).map(|p| p.trim_start_matches('/')).filter(|p| !p.is_empty()).unwrap_or(path);
-    BookFolder { path: path.into(), name: name.into(), remove: format!("Remove {name}") }
-}
-
 pub fn settings(app: &Backend) -> Result<BookSettings, String> {
     let s = audiobooks::get_settings(app.db())?;
     Ok(BookSettings {
@@ -416,11 +401,8 @@ pub fn speed_range(at: f32) -> Dial {
 }
 
 /// Folders to choose from: those with songs that aren't chosen yet.
-pub fn other_folders(app: &Backend) -> Result<Vec<BookFolder>, String> {
-    let chosen = audiobooks::get_settings(app.db())?.folders;
-    let Some(storage) = phone::storage() else { return Ok(Vec::new()) };
-    let inside = |f: &Path| chosen.iter().any(|c| f.starts_with(c));
-    Ok(phone::audio_folders(&storage, 3).iter().filter(|f| !inside(f)).map(|f| folder(&f.to_string_lossy())).collect())
+pub fn other_folders(app: &Backend) -> Result<Vec<Folder>, String> {
+    Ok(library::not_in(&audiobooks::get_settings(app.db())?.folders))
 }
 
 // ── What the buttons do ──────────────────────────────────────────────────────

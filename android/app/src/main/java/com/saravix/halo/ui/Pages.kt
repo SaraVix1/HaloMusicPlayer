@@ -52,6 +52,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -70,6 +71,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.map
 import uniffi.halo_ffi.Action
 import uniffi.halo_ffi.BookAction
+import uniffi.halo_ffi.FolderAnswer
+import uniffi.halo_ffi.FolderQuestion
 import uniffi.halo_ffi.Found
 import uniffi.halo_ffi.Group
 import uniffi.halo_ffi.Hit
@@ -100,6 +103,10 @@ interface Go {
     fun books()
     fun details(song: Long)
     fun covers()
+    /** Settings, Library. */
+    fun library()
+    /** To choose another photo. */
+    fun photo(composer: String)
     fun tags(song: Long)
     fun albumTags(name: String)
     fun lyrics(song: Long)
@@ -119,18 +126,24 @@ fun HomePage(go: Go, room: PaddingValues, playing: Boolean, song: Long?) {
     LazyColumn(Modifier.fillMaxSize(), contentPadding = room) {
         item {
             BigTitle(home.greeting) {
-                if (!look.material && !home.empty) IconBtn(Ic.Shuffle, say.shuffleAllSongs) { app.send(Action.ShuffleList(Group.All)) }
+                if (!look.material && home.empty == null) IconBtn(Ic.Shuffle, say.shuffleAllSongs) { app.send(Action.ShuffleList(Group.All)) }
                 IconBtn(Ic.Settings, say.settings, onClick = go::settings)
             }
         }
-        if (home.empty) {
-            item { Nothing(say.noMusic, scanning?.count ?: say.noMusicAbout) }
-            if (scanning == null) item { Box(Modifier.fillMaxWidth().padding(16.dp), Alignment.Center) { Pill(say.lookAgain, Ic.Refresh, strong = true) { app.send(Action.Scan) } } }
+        home.empty?.let { none ->
+            item { Nothing(none.title, scanning?.count ?: none.about) }
+            if (scanning == null) item {
+                Box(Modifier.fillMaxWidth().padding(16.dp), Alignment.Center) {
+                    if (home.noFolders) Pill(say.addFolder, Ic.Plus, strong = true, onClick = go::library)
+                    else Pill(say.lookAgain, Ic.Refresh, strong = true) { app.send(Action.Scan) }
+                }
+            }
         }
-        scanning?.takeIf { !home.empty }?.let { item { Words(it.text, 13.sp, color = paint.quiet, modifier = Modifier.padding(20.dp, 0.dp, 20.dp, 10.dp)) } }
+        scanning?.takeIf { home.empty == null }?.let { item { Words(it.text, 13.sp, color = paint.quiet, modifier = Modifier.padding(20.dp, 0.dp, 20.dp, 10.dp)) } }
         if (home.offerBooks) item { BooksOffer() }
+        home.question?.let { item { AddFolder(it) } }
         home.resume?.let { r -> item { if (look.material) ResumeCard(r, playing) else ResumeHero(r, playing) } }
-        if (material && !home.empty) item {
+        if (material && home.empty == null) item {
             Row(Modifier.padding(16.dp, 12.dp, 16.dp, 0.dp), Arrangement.spacedBy(8.dp)) {
                 Pill(say.shuffleAll, Ic.Shuffle, Modifier.weight(1f), strong = true) { app.send(Action.ShuffleList(Group.All)) }
                 Pill(say.mostPlayed, Ic.Star, Modifier.weight(1f)) { go.list(Group.MostPlayed) }
@@ -164,6 +177,27 @@ private fun BooksOffer() {
             Pill(say.notNow, null, Modifier.weight(1f)) { app.send(Action.Book(BookAction.Decline)) }
             Pill(say.turnOn, null, Modifier.weight(1f), strong = true) { app.send(Action.Book(BookAction.Turn(true))) }
         }
+    }
+}
+
+/** Songs were played from a folder Halo doesn't know. */
+@Composable
+private fun AddFolder(q: FolderQuestion) {
+    val app = app
+    fun answer(a: FolderAnswer) = app.send(Action.AnswerFolder(q.path, a))
+    Column(Modifier.padding(16.dp, 0.dp, 16.dp, 12.dp).fillMaxWidth().clip(cardShape).background(paint.card).padding(16.dp), Arrangement.spacedBy(12.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+            Pic(Ic.Folder, 24.dp, paint.main)
+            Column(Modifier.weight(1f), Arrangement.spacedBy(4.dp)) {
+                Words(q.title, 16.sp, FontWeight.SemiBold, lines = 4)
+                Words(q.about, 14.sp, color = paint.quiet, lines = 6)
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Pill(say.notNow, null, Modifier.weight(1f)) { answer(FolderAnswer.NOT_NOW) }
+            Pill(say.add, null, Modifier.weight(1f), strong = true) { answer(FolderAnswer.ADD) }
+        }
+        Box(Modifier.fillMaxWidth(), Alignment.Center) { TextBtn(say.neverAsk, color = paint.quiet) { answer(FolderAnswer.NEVER) } }
     }
 }
 
@@ -203,11 +237,18 @@ private fun ResumeCard(r: Resume, playing: Boolean) {
     }
 }
 
+/** Shown with a round picture. */
+val Group.isPerson get() = this is Group.Artist || this is Group.AlbumArtist || this is Group.Composer
+
 @Composable
 fun AlbumTile(t: Tile, modifier: Modifier, onClick: () -> Unit) {
-    val round = t.list is Group.Artist
+    val round = t.list.isPerson
+    val shape = if (round) CircleShape else RoundedCornerShape(if (look.material) 24.dp else 12.dp)
+    val list = t.list
     Column(modifier.clip(RoundedCornerShape(if (look.material) 24.dp else 12.dp)).clickable(onClick = onClick)) {
-        Cover(t.cover, 180.dp, if (round) CircleShape else RoundedCornerShape(if (look.material) 24.dp else 12.dp), Modifier.fillMaxWidth().aspectRatio(1f), if (round) Ic.Artist else Ic.Album)
+        val fill = Modifier.fillMaxWidth().aspectRatio(1f)
+        if (list is Group.Composer) Photo(list.name, t.cover, 180.dp, fill)
+        else Cover(t.cover, 180.dp, shape, fill, if (round) Ic.Artist else if (list is Group.Folder) Ic.Folder else Ic.Album)
         Column(Modifier.fillMaxWidth().padding(4.dp, 8.dp, 4.dp, 6.dp), horizontalAlignment = if (round) Alignment.CenterHorizontally else Alignment.Start) {
             Words(t.title, 15.sp, FontWeight.Medium)
             Words(t.about, 13.sp, color = paint.quiet)
@@ -241,7 +282,7 @@ fun LibraryPage(go: Go, room: PaddingValues, song: Long?) {
             val below = PaddingValues(bottom = room.calculateBottomPadding() + if (look.material) 72.dp else 0.dp)
             when (tab) {
                 Tab.SONGS -> Songs(go, below, song)
-                Tab.GENRES -> Genres(go, below)
+                Tab.GENRES, Tab.YEARS -> key(tab) { Rows(tab, go, below) }
                 // (Keyed: albums must not show under Artists while those load.)
                 else -> key(tab) { Tiles(tab, go, below) }
             }
@@ -265,7 +306,7 @@ private fun Songs(go: Go, room: PaddingValues, song: Long?) {
     val app = app
     val changes by app.changes.collectAsStateWithLifecycle()
     val list = asked(changes) { it.songs(Group.All) } ?: return
-    if (list.songs.isEmpty()) return Nothing(say.noSongs, say.noSongsAbout)
+    if (list.songs.isEmpty()) return Nothing(list.empty.title, list.empty.about)
     SortLine(list.about, list.sort, Tab.SONGS)
     LazyColumn(Modifier.fillMaxSize(), contentPadding = room) {
         items(list.songs, key = { it.id }) { s ->
@@ -278,6 +319,7 @@ private fun Songs(go: Go, room: PaddingValues, song: Long?) {
 private fun Tiles(tab: Tab, go: Go, room: PaddingValues) {
     val changes by app.changes.collectAsStateWithLifecycle()
     val all = asked(changes) { it.tiles(tab) } ?: return
+    if (all.tiles.isEmpty()) return Nothing(all.empty.title, all.empty.about)
     SortLine(all.about, all.sort, tab)
     LazyVerticalGrid(
         GridCells.Adaptive(150.dp), Modifier.fillMaxSize(),
@@ -287,10 +329,11 @@ private fun Tiles(tab: Tab, go: Go, room: PaddingValues) {
 }
 
 @Composable
-private fun Genres(go: Go, room: PaddingValues) {
+private fun Rows(tab: Tab, go: Go, room: PaddingValues) {
     val changes by app.changes.collectAsStateWithLifecycle()
-    val all = asked(changes) { it.tiles(Tab.GENRES) } ?: return
-    SortLine(all.about, all.sort, Tab.GENRES)
+    val all = asked(changes) { it.tiles(tab) } ?: return
+    if (all.tiles.isEmpty()) return Nothing(all.empty.title, all.empty.about)
+    SortLine(all.about, all.sort, tab)
     LazyColumn(Modifier.fillMaxSize(), contentPadding = room) {
         items(all.tiles) { t ->
             Row(
@@ -298,7 +341,7 @@ private fun Genres(go: Go, room: PaddingValues) {
                     .heightIn(min = 64.dp).padding(horizontal = 12.dp),
                 Arrangement.spacedBy(14.dp), Alignment.CenterVertically,
             ) {
-                Box(Modifier.size(48.dp).clip(coverShape).background(paint.soft), Alignment.Center) { Pic(Ic.Note, 22.dp, paint.onSoft) }
+                Box(Modifier.size(48.dp).clip(coverShape).background(paint.soft), Alignment.Center) { Pic(if (tab == Tab.YEARS) Ic.Calendar else Ic.Note, 22.dp, paint.onSoft) }
                 Column(Modifier.weight(1f)) {
                     Words(t.title, 16.sp, FontWeight.Medium)
                     Words(t.about, 13.sp, color = paint.quiet)
@@ -345,12 +388,13 @@ fun ListPage(group: Group, go: Go, room: PaddingValues, song: Long?) {
     val changes by app.changes.collectAsStateWithLifecycle()
     val list = asked(changes, group) { it.songs(group) } ?: return
     val playlist = list.playlist
-    val rich = group is Group.Album || group is Group.Artist || group is Group.Genre || playlist != null
+    val rich = group is Group.Album || group.isPerson || group is Group.Genre || group is Group.Year || playlist != null
     val moving = moving(list.songs) { it.key }
     fun move(from: Int, to: Int) = app.send(Action.MoveInPlaylist(moving.rows[to].key, to.toUInt()))
     val hero = group is Group.Album && !look.material && list.cover != null && !lowScreen
+    val columns = ((LocalConfiguration.current.screenWidthDp - 18) / 164).coerceAtLeast(2)
     val buttons: @Composable () -> Unit = {
-        if (list.songs.isNotEmpty()) Row(Modifier.fillMaxWidth().padding(if (look.material) 16.dp else 20.dp, 16.dp, if (look.material) 16.dp else 20.dp, 10.dp), Arrangement.spacedBy(8.dp)) {
+        if (list.songs.isNotEmpty() || list.folders.isNotEmpty()) Row(Modifier.fillMaxWidth().padding(if (look.material) 16.dp else 20.dp, 16.dp, if (look.material) 16.dp else 20.dp, 10.dp), Arrangement.spacedBy(8.dp)) {
             Pill(say.play, Ic.Play, Modifier.weight(1f), strong = true) { app.send(Action.PlayList(group, null)) }
             Pill(say.shuffle, Ic.Shuffle, Modifier.weight(1f)) { app.send(Action.ShuffleList(group)) }
         }
@@ -367,20 +411,23 @@ fun ListPage(group: Group, go: Go, room: PaddingValues, song: Long?) {
                         ) {
                             Words(list.title, 28.sp, FontWeight.SemiBold, lines = 3, modifier = Modifier.semantics { heading() })
                             Words(list.about, 14.sp, color = paint.quiet, lines = 2, modifier = Modifier.padding(top = 4.dp))
+                            list.composers?.let { Composers(it, go) }
                         }
                     }
                 } else Column(Modifier.statusBarsPadding()) {
                     if (rich) {
                         Gap(64.dp)
                         Row(Modifier.padding(horizontal = 16.dp), Arrangement.spacedBy(16.dp), Alignment.Bottom) {
-                            val round = group is Group.Artist
+                            val round = group.isPerson
                             if (playlist != null) Mosaic(playlist.covers, playlist.mark, 148.dp, cardShape)
+                            else if (group is Group.Composer) Photo(group.name, list.cover, 148.dp)
                             else Cover(list.cover, 148.dp, if (round) CircleShape else cardShape, empty = if (round) Ic.Artist else Ic.Album)
                             Column(Modifier.padding(bottom = 4.dp)) {
                                 Words(list.title, 26.sp, FontWeight.SemiBold, lines = 4, modifier = Modifier.semantics { heading() })
                                 Words(list.about, 14.sp, color = paint.quiet, lines = 3, modifier = Modifier.padding(top = 6.dp))
                             }
                         }
+                        list.composers?.let { Composers(it, go, Modifier.padding(16.dp, 8.dp, 16.dp, 0.dp)) }
                     } else {
                         BackBar(list.title, go::back)
                         Words(list.about, 14.sp, color = paint.quiet, modifier = Modifier.padding(horizontal = 20.dp))
@@ -388,7 +435,14 @@ fun ListPage(group: Group, go: Go, room: PaddingValues, song: Long?) {
                 }
             }
             item { buttons() }
-            if (list.songs.isEmpty()) item { Nothing(list.empty.title, list.empty.about) }
+            items(list.folders.chunked(columns)) { line ->
+                Row(Modifier.padding(16.dp, 0.dp, 16.dp, 8.dp), Arrangement.spacedBy(14.dp)) {
+                    for (t in line) AlbumTile(t, Modifier.weight(1f)) { go.list(t.list) }
+                    repeat(columns - line.size) { Box(Modifier.weight(1f)) }
+                }
+            }
+            if (list.folders.isNotEmpty() && list.songs.isNotEmpty()) item { Heading(say.songsInFolder) }
+            if (list.songs.isEmpty() && list.folders.isEmpty()) item { Nothing(list.empty.title, list.empty.about) }
             val sortable = playlist?.sortable == true
             itemsIndexed(moving.rows, key = { _, s -> s.key }) { i, s ->
                 ListSong(
@@ -401,10 +455,11 @@ fun ListPage(group: Group, go: Go, room: PaddingValues, song: Long?) {
             Ic.Back, say.back, Modifier.statusBarsPadding().padding(if (hero) 12.dp else 4.dp, 8.dp),
             back = if (hero) Color(0xbf0a0a0a) else Color.Transparent, color = if (hero) Color.White else paint.onBack, onClick = go::back,
         )
-        if (group is Group.Album) Box(Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(if (hero) 12.dp else 4.dp, 8.dp)) {
+        if (group is Group.Album || group is Group.Composer) Box(Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(if (hero) 12.dp else 4.dp, 8.dp)) {
             var open by remember { mutableStateOf(false) }
             IconBtn(Ic.More, say.more, back = if (hero) Color(0xbf0a0a0a) else Color.Transparent, color = if (hero) Color.White else paint.onBack) { open = true }
-            Menu(open, { open = false }, listOf(say.editTags)) { go.albumTags(group.name) }
+            if (group is Group.Composer) Menu(open, { open = false }, listOf(say.changePhoto)) { go.photo(group.name) }
+            if (group is Group.Album) Menu(open, { open = false }, listOf(say.editTags)) { go.albumTags(group.name) }
         }
         if (playlist != null) Tasks(list.title, group, playlist, go, Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(4.dp, 8.dp))
     }
@@ -512,7 +567,7 @@ private fun Results(text: String, only: Kind?, room: PaddingValues, song: Long?,
         if (found.more.isNotEmpty()) item { Label(found.moreTitle) }
         items(found.more) { hit ->
             val id = (hit.found as? Found.Song)?.id
-            val artist = (hit.found as? Found.Songs)?.list is Group.Artist
+            val artist = (hit.found as? Found.Songs)?.list?.isPerson == true
             SongRow(hit.title, hit.about, hit.cover, active = id != null && id == song, round = artist, onHold = id?.let { { onMenu(it) } }, onClick = { onUse(hit) }) {
                 if (id != null) IconBtn(Ic.More, hit.more, pic = 20.dp, color = paint.quiet) { onMenu(id) }
                 else Box(Modifier.size(48.dp), Alignment.Center) { Pic(Ic.Right, 20.dp, paint.quiet) }
@@ -556,7 +611,6 @@ private fun TopHit(hit: Hit, onUse: () -> Unit) {
 @Composable
 fun SettingsPage(go: Go, room: PaddingValues) {
     val app = app
-    val scanning by app.scanning.collectAsStateWithLifecycle()
     val hearts by app.hearts.collectAsStateWithLifecycle()
     val lastfm = asked(hearts) { it.lastfm() }
     var resetting by rememberSaveable { mutableStateOf(false) }
@@ -566,6 +620,7 @@ fun SettingsPage(go: Go, room: PaddingValues) {
         Gap(8.dp)
         val rows = listOfNotNull<@Composable () -> Unit>(
             { SettingRow(Ic.Palette, say.appearance, say.appearanceAbout, go::appearance, more) },
+            { SettingRow(Ic.Library, say.library, say.libraryAbout, go::library, more) },
             { SettingRow(Ic.Sound, say.sound, say.soundAbout, go::sound, more) },
             { SettingRow(Ic.Lyrics, say.lyrics, say.lyricsAbout, go::lyricSettings, more) },
             { SettingRow(Ic.Image, say.covers, say.coversAbout, go::covers, more) },
@@ -580,7 +635,6 @@ fun SettingsPage(go: Go, room: PaddingValues) {
         if (books) Together(switch, { SettingRow(Ic.Right, say.openBooks, null, go::books) }) else Together(switch)
         Gap(12.dp)
         Together(
-            { SettingRow(Ic.Refresh, say.newSongs, scanning?.count ?: say.newSongsAbout, { app.send(Action.Scan) }) },
             { SettingRow(Ic.Stats, say.resetStats, say.resetStatsAbout, { resetting = true }) },
         )
         if (resetting) AskDialog(say.resetStatsQuestion, say.resetStatsWarning, say.resetStats, say.cancel, { resetting = false }) { app.send(Action.ResetStats) }

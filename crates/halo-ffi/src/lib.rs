@@ -8,11 +8,14 @@
 #[cfg(target_os = "android")]
 mod android;
 mod books;
+mod composers;
 mod covers;
 mod details;
 mod files;
 mod lastfm;
+mod library;
 mod lyrics;
+mod opened;
 mod playlists;
 mod screens;
 mod sleep;
@@ -29,7 +32,7 @@ use std::time::{Duration, Instant};
 use halo_backend::audio::output::{self, Route};
 use halo_backend::audio::PlaybackStatus;
 use halo_backend::commands::player::FullPlayerState;
-use halo_backend::commands::{audiobooks, eq, folders, library, lyrics as words_of, player, playlists as lists, scan, search, sessions, sleep_timer, stats};
+use halo_backend::commands::{audiobooks, composer_images, eq, folders, library as songs_of, lyrics as words_of, player, playlists as lists, scan, search, sessions, sleep_timer, stats};
 use halo_backend::looks::{self, Colors, Mode, Pick, Switch};
 use halo_backend::phone::{self, PhoneEvent};
 use halo_backend::{AppPaths, Backend, BackendEvent};
@@ -37,11 +40,13 @@ use halo_core::queue::RepeatMode;
 
 use sessions::QueueEdit;
 
-use books::{BookAction, BookFolder, BookKeys, BookNow, BookSettings, BookTile, BookView, JumpView};
+use books::{BookAction, BookKeys, BookNow, BookSettings, BookTile, BookView, JumpView};
 use covers::CoversView;
 use details::Details;
 use files::Written;
 use lastfm::LastfmView;
+use library::{Folder, FolderAnswer, LibrarySettings};
+use opened::Handed;
 use lyrics::{LyricsHits, LyricsQuery, LyricsView, SourceView};
 use playlists::{PlaylistsView, RuleDraft, RulesStart, Shown};
 use screens::{Group, HomeView, Kind, SearchView, SongList, SongMenu, Tab, TileList, UpNext};
@@ -183,11 +188,22 @@ pub enum Action {
     /// The answer to [`Listener::may_write`].
     MayWrite { yes: bool },
     AddFolder { path: String },
-    RemoveFolder { id: i64 },
+    RemoveFolder { path: String },
+    /// To Home's question.
+    AnswerFolder { path: String, answer: FolderAnswer },
+    /// Looks for new songs.
     Scan,
-    /// The user let Halo read the music. `storage`: the shared storage. Looks
-    /// for new songs; the first time, in the usual folders.
-    MusicAllowed { storage: String },
+    /// Reads the tags of all songs again.
+    ReadAgain,
+    /// Forgets missing songs.
+    CleanUp,
+    TurnPhotos { on: bool },
+    /// Between several names in one tag: ",;&".
+    SetSeparators { text: String },
+    /// Halo was opened, and the user lets it read the music. `storage`: the shared
+    /// storage; `cards`: SD cards. Looks for new songs; the first time, in the
+    /// usual folders.
+    MusicAllowed { storage: String, cards: Vec<String> },
     SoundTaken,
     SoundBorrowed,
     SoundReturned,
@@ -291,12 +307,6 @@ pub struct PlayerView {
     pub book: Option<BookKeys>,
 }
 
-#[derive(uniffi::Record)]
-pub struct FolderView {
-    pub id: i64,
-    pub path: String,
-}
-
 #[derive(Debug, PartialEq, uniffi::Record)]
 pub struct Scanning {
     /// "5 of 20 songs"
@@ -322,6 +332,10 @@ pub trait Listener: Send + Sync {
     /// How to play another file of a book.
     fn ask(&self, question: JumpView);
     fn library(&self);
+    /// A composer's photo came or changed.
+    fn photo(&self);
+    /// A song another app handed over plays: show it. `book`: it is a book's.
+    fn show_player(&self, book: bool);
     /// Another look, or other colours.
     fn look(&self);
     /// `None`: done.
@@ -352,6 +366,7 @@ pub trait Listener: Send + Sync {
 pub struct Halo {
     backend: Backend,
     todo: Mutex<Sender<Action>>,
+    listener: Arc<dyn Listener>,
 }
 
 #[uniffi::export]
@@ -366,7 +381,7 @@ impl Halo {
         })?;
         listen(&backend, Arc::clone(&listener))?;
         listener.books(audiobooks::get_settings(backend.db())?.enabled);
-        let todo = work(&backend, listener)?;
+        let todo = work(&backend, Arc::clone(&listener))?;
         let app = backend.clone();
         let _ = std::thread::Builder::new().name("halo-tidy".into()).spawn(move || {
             if let Err(e) = halo_backend::commands::cover_optimizer::tidy(&app) {
@@ -374,7 +389,7 @@ impl Halo {
             }
         });
         backend.handle_launch_files(Vec::new());
-        Ok(Arc::new(Self { backend, todo: Mutex::new(todo) }))
+        Ok(Arc::new(Self { backend, todo: Mutex::new(todo), listener }))
     }
 
     pub fn send(&self, action: Action) {
@@ -422,7 +437,7 @@ impl Halo {
     }
 
     /// Slow: looks through the phone's folders.
-    pub fn other_book_folders(&self) -> Result<Vec<BookFolder>, Problem> {
+    pub fn other_book_folders(&self) -> Result<Vec<Folder>, Problem> {
         Ok(books::other_folders(&self.backend)?)
     }
 
@@ -553,9 +568,48 @@ impl Halo {
         Ok(screens::wave(&player::get_waveform(self.backend.db(), song)?, bars))
     }
 
-    pub fn folders(&self) -> Result<Vec<FolderView>, Problem> {
-        let all = folders::get_folders(self.backend.db())?;
-        Ok(all.into_iter().map(|f| FolderView { id: f.id, path: f.path }).collect())
+    pub fn library_settings(&self) -> Result<LibrarySettings, Problem> {
+        Ok(library::settings(&self.backend)?)
+    }
+
+    /// Slow: looks through the phone's folders.
+    pub fn other_music_folders(&self) -> Result<Vec<Folder>, Problem> {
+        Ok(library::other_folders(&self.backend)?)
+    }
+
+    /// The photo of a composer on the screen; empty: none. One Halo doesn't have
+    /// is looked for; [`Listener::photo`] tells when it came.
+    pub fn composer_photo(&self, name: String) -> Result<String, Problem> {
+        Ok(composers::photo(&name, &self.backend)?)
+    }
+
+    /// Slow.
+    pub fn find_photos(&self, name: String) -> CoverHits {
+        composers::search(&name, &self.backend)
+    }
+
+    /// `link`: of a hit. Slow.
+    pub fn pick_photo(&self, name: String, link: String) -> Result<(), Problem> {
+        Ok(composers::pick(&name, &link, &self.backend)?)
+    }
+
+    /// `file`: from [`Halo::cut_cover`].
+    pub fn use_photo(&self, name: String, file: String) -> Result<(), Problem> {
+        Ok(composers::use_picture(&name, &file, &self.backend)?)
+    }
+
+    pub fn no_photo(&self, name: String) -> Result<(), Problem> {
+        Ok(composer_images::remove(&self.backend, &name)?)
+    }
+
+    /// Where to copy a song to that isn't a file Halo may read.
+    pub fn copy_place(&self) -> Result<String, Problem> {
+        Ok(opened::copy_place()?)
+    }
+
+    /// Plays what another app handed over. Slow.
+    pub fn open(&self, files: Vec<Handed>) -> Result<(), Problem> {
+        Ok(opened::play(files, &self.backend, &self.listener)?)
     }
 }
 
@@ -590,7 +644,7 @@ fn work(backend: &Backend, listener: Arc<dyn Listener>) -> Result<Sender<Action>
 fn act(app: &Backend, action: Action, listener: &Arc<dyn Listener>) -> Result<(), String> {
     let b = || app.clone();
     match action {
-        Action::Book { act } => books::act(app, act, listener, || scan_aside(app, listener)),
+        Action::Book { act } => books::act(app, act, listener, || scan_aside(app, listener, false)),
         Action::PlayList { list, from } => {
             let (ids, start) = screens::to_play(&list, from, false, app)?;
             player::set_queue_and_play(b(), ids, start)
@@ -706,7 +760,7 @@ fn act(app: &Backend, action: Action, listener: &Arc<dyn Listener>) -> Result<()
             Ok(())
         }
         Action::Stars { song, stars } => {
-            let same = library::get_track(song, app.db())?.rating == i64::from(stars);
+            let same = songs_of::get_track(song, app.db())?.rating == i64::from(stars);
             stats::set_rating(b(), song, if same { 0 } else { stars.into() })?;
             refresh(app);
             listener.library();
@@ -740,19 +794,34 @@ fn act(app: &Backend, action: Action, listener: &Arc<dyn Listener>) -> Result<()
         Action::MayWrite { yes } => files::answered(yes, app, listener),
         Action::AddFolder { path } => {
             folders::add_folder(path, b(), app.db())?;
-            scan_aside(app, listener)
+            listener.library();
+            scan_aside(app, listener, false)
         }
-        Action::RemoveFolder { id } => folders::remove_folder(id, b(), app.db()),
-        Action::Scan => scan_aside(app, listener),
-        Action::MusicAllowed { storage } => {
-            phone::set_storage(Path::new(&storage));
-            if folders::get_folders(app.db())?.is_empty() {
-                for path in phone::usual_folders(Path::new(&storage)) {
-                    folders::add_folder(path, b(), app.db())?;
-                }
-            }
+        Action::RemoveFolder { path } => {
+            library::remove(&path, app)?;
+            // (Songs that are in another of the folders too come back.)
+            scan_aside(app, listener, false)
+        }
+        Action::AnswerFolder { path, answer } => {
+            library::answer(path, answer, app)?;
+            listener.library();
+            if matches!(answer, FolderAnswer::Add) { scan_aside(app, listener, false) } else { Ok(()) }
+        }
+        Action::Scan => scan_aside(app, listener, false),
+        Action::ReadAgain => scan_aside(app, listener, true),
+        Action::CleanUp => library::clean_up(app).map(|t| listener.done(t)),
+        Action::TurnPhotos { on } => library::turn_photos(on, app).map(|()| listener.library()),
+        Action::SetSeparators { text } => {
+            let changed = library::set_separators(&text, app)?;
+            listener.library();
+            if changed { scan_aside(app, listener, true) } else { Ok(()) }
+        }
+        Action::MusicAllowed { storage, cards } => {
+            phone::set_storage(Path::new(&storage), cards.into_iter().map(PathBuf::from).collect());
+            phone::add_usual_folders(app)?;
             phone::add_books_folder(app)?;
-            scan_aside(app, listener)
+            library::opened(app)?;
+            scan_aside(app, listener, false)
         }
         Action::SoundTaken => phone::handle(app, PhoneEvent::SoundTaken),
         Action::SoundBorrowed => phone::handle(app, PhoneEvent::SoundBorrowed),
@@ -762,8 +831,12 @@ fn act(app: &Backend, action: Action, listener: &Arc<dyn Listener>) -> Result<()
     }
 }
 
-/// On a thread of its own: the player's buttons keep working meanwhile.
-fn scan_aside(app: &Backend, listener: &Arc<dyn Listener>) -> Result<(), String> {
+/// All tags are being read again, not only those of new songs.
+static READING_ALL: AtomicBool = AtomicBool::new(false);
+
+/// On a thread of its own: the player's buttons keep working meanwhile. `all`:
+/// reads the songs Halo knows again too.
+fn scan_aside(app: &Backend, listener: &Arc<dyn Listener>, all: bool) -> Result<(), String> {
     let (app, listener) = (app.clone(), Arc::clone(listener));
     std::thread::Builder::new()
         .name("halo-scan".into())
@@ -771,11 +844,12 @@ fn scan_aside(app: &Backend, listener: &Arc<dyn Listener>) -> Result<(), String>
             // (Both apps look when they open: one after the other.)
             static ONE: Mutex<()> = Mutex::new(());
             let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+            READING_ALL.store(all, Ordering::Relaxed);
             let books = || match audiobooks::get_settings(app.db())? {
                 s if s.enabled && !s.folders.is_empty() => audiobooks::rescan(app.clone()).map(|_| ()),
                 _ => Ok(()),
             };
-            if let Err(e) = scan::scan_library(app.clone(), false).and_then(|_| books()) {
+            if let Err(e) = scan::scan_library(app.clone(), all).and_then(|_| books()) {
                 listener.problem(e);
                 listener.scanning(None);
             }
@@ -918,12 +992,14 @@ fn listen(backend: &Backend, listener: Arc<dyn Listener>) -> Result<(), String> 
                         listener.books(audiobooks::get_settings(app.db()).is_ok_and(|s| s.enabled));
                         refresh(&app);
                     }
+                    BackendEvent::ComposerImage { .. } => listener.photo(),
                     BackendEvent::EqStateChanged(_) => listener.sound(),
                     BackendEvent::SleepTimer(_) => listener.sleep(),
                     BackendEvent::ScanProgress(p) => {
                         listener.scanning((!p.done).then(|| {
                             let count = format!("{} of {} songs", p.current, p.total);
-                            Scanning { text: format!("Looking for new songs: {count}"), count }
+                            let what = if READING_ALL.load(Ordering::Relaxed) { "Reading all tags again" } else { "Looking for new songs" };
+                            Scanning { text: format!("{what}: {count}"), count }
                         }));
                     }
                     _ => {}

@@ -19,7 +19,7 @@ Every desktop feature on the phone, Android 12 and newer. Two looks, switchable 
    3. **Halo Books** (branch `feat/android-books`): audiobooks as an app of their own. Settings → Audiobooks (off at first on a phone) shows a second icon; one install, library and player underneath. Book list, book page with speed, chapters, bookmarks, the jump question, its own settings; each app's bar shows its own. The rules are the desktop's (`commands/book_page.rs`), the views in `halo-ffi/src/books.rs`. Tried on Android 12 and 37 emulators; left: a real phone and a real voice at other speeds.
 5. In two parts:
    1. **Tag editor, covers** (branch `feat/android-tags`): Edit tags for a song, an album, a book; cover from the phone, online, a web address or the song, with crop; undo; Settings → Covers (shrink, restore). Android asks before each change (HAZARDS). The editor's rules are shared with the desktop (`commands/tag_form.rs`). Tried on Android 12 and 37 emulators; left: a real phone, files on an SD card.
-   2. Composer photos, folders, "Open with".
+   2. **Composers, folders, "Open with"** (branch `feat/android-folders`): Library tabs Composers, Album artists, Years, Folders; composer photos and credits; Settings → Library (folders, missing songs, tags again, separators); songs from other apps play without being added (HAZARDS), Home asks about their folder. Left out: watching folders (battery), the extension list. Tried on Android 12 and 37 emulators; left: WhatsApp, a phone's own Files app, an SD card.
 6. Widget, tablets, updater, accessibility, signed APKs on GitHub.
 Later: Android Auto, moving the library over from the desktop.
 

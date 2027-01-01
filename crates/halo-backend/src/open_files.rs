@@ -156,13 +156,16 @@ pub fn expand(paths: &[PathBuf]) -> Dropped {
 }
 
 /// "Play now": play the files (temporarily if they are outside the library) and replace the queue.
-pub fn play_dropped(app: &Backend, songs: &[PathBuf]) -> Result<(), String> {
+/// Returns how many of them are songs.
+pub fn play_dropped(app: &Backend, songs: &[PathBuf]) -> Result<usize, String> {
     let ids = crate::scanner::import_paths(app, songs, crate::scanner::ImportMode::Temporary);
     app.emit(BackendEvent::LibraryChanged);
     if ids.is_empty() {
         return Err("None of the dropped files could be read.".into());
     }
-    crate::commands::player::set_queue_and_play(app.clone(), ids, 0)
+    let n = ids.len();
+    crate::commands::player::set_queue_and_play(app.clone(), ids, 0)?;
+    Ok(n)
 }
 
 /// "Add to queue": queue the files (temporarily if they are outside the library).

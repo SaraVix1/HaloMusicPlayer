@@ -3,6 +3,7 @@ package com.saravix.halo
 import android.app.Application
 import android.content.ComponentName
 import android.content.pm.PackageManager
+import android.net.Uri
 import kotlin.concurrent.thread
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -61,6 +62,12 @@ class App : Application(), Listener {
     val writing = MutableStateFlow<String?>(null)
     /** Counts up when all that was typed in the tag editor is saved. */
     val saves = MutableStateFlow(0)
+    /** Counts up when a composer's photo came or changed. */
+    val photos = MutableStateFlow(0)
+    /** Songs another app handed over. */
+    val handed = Channel<List<Uri>>(Channel.BUFFERED)
+    /** Show what plays; true: in Halo Books. */
+    val shows = Channel<Boolean>(Channel.BUFFERED)
     /** Albums that have another name now. */
     val moves = Channel<Moved>(Channel.BUFFERED)
 
@@ -100,6 +107,8 @@ class App : Application(), Listener {
     }
     override fun ask(question: JumpView) { this.question.value = question }
     override fun library() { changes.update { it + 1 } }
+    override fun photo() { photos.update { it + 1 } }
+    override fun showPlayer(book: Boolean) { shows.trySend(book) }
     override fun scanning(now: Scanning?) { scanning.value = now }
     override fun look() { looks.update { it + 1 } }
     override fun queue() { queue.update { it + 1 } }

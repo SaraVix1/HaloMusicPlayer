@@ -42,7 +42,7 @@ pub fn promote(conn: &Connection, track_id: i64) -> Result<bool, String> {
 /// Delete temporary songs nobody needs: not in the queue, not in a playlist, and
 /// not the one playing now. Returns how many were deleted.
 pub fn purge_temp(conn: &Connection, playing: Option<i64>) -> Result<usize, String> {
-    conn.execute(
+    let gone = conn.execute(
         "DELETE FROM tracks
          WHERE kind = 'temp'
            AND id IS NOT ?1
@@ -51,7 +51,11 @@ pub fn purge_temp(conn: &Connection, playing: Option<i64>) -> Result<usize, Stri
            AND id NOT IN (SELECT track_id FROM playlist_tracks)",
         params![playing],
     )
-    .map_err(err)
+    .map_err(err)?;
+    if let Some(dir) = super::copies::place() {
+        super::copies::sweep(conn, dir)?;
+    }
+    Ok(gone)
 }
 
 /// One-off, when upgrading: songs that an older Halo added by opening / dropping

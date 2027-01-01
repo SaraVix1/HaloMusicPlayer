@@ -198,7 +198,10 @@ pub fn empty(list: &Group) -> Empty {
     let (title, about) = match list {
         Group::Playlist { .. } => ("No songs in here yet", "Add songs from their menu, with Playlist."),
         Group::Smart { .. } => ("No song matches right now", "Songs show up here by themselves once they match the rules."),
-        _ => ("Nothing here yet", "Songs show up here once you play them."),
+        Group::All => ("No songs yet", "Choose the folders your music is in with Settings, Library."),
+        Group::RecentlyPlayed | Group::MostPlayed => ("Nothing here yet", "Songs show up here once you play them."),
+        Group::Folder { .. } => ("No songs in here", "This folder isn’t in your library any more."),
+        _ => ("No songs in here", "None has this in its tags any more."),
     };
     Empty { title: title.into(), about: about.into() }
 }

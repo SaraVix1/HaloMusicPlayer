@@ -654,6 +654,16 @@ A book is a folder: `reclassify` also sets `tracks.book_key` (the folder; folder
 
 ---
 
+## Android: songs other apps open
+
+- **No path, only a `content:` address,** and the right to read it ends with the activity. `MainActivity.handed` looks in Android's song index for the same name *and* size (then Halo plays the file itself); otherwise it copies the song to `files/opened/<hash>/` (`scanner/copies.rs`; same content, one copy).
+- **Copies go when nothing needs them.** Each belongs to a `temp` track: `purge_temp` drops the row once it is in no queue and no playlist, then `copies::sweep` deletes files without a row. It leaves files younger than 10 minutes, as one may still be arriving. A copy is in no folder of the user's: no "add this folder?" for it, no tag editing (`SongMenu.editable`).
+- **Android repeats the intent.** Opening Halo from the list of recent apps, or a recreated activity, brings the old "open this song" again: `take(intent)` skips `FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY` and a saved state.
+- **Between two songs there can be no song for an instant,** so the player page waits 0.7 s before it closes itself.
+- **Music and Download are added once** (`phone::add_usual_folders`, pref `library.phone_folders`), or a folder the user removed would be back at the next start.
+
+---
+
 ## Branches: only `dev` → `main`, by fast-forward; releasing and the version bump need a deploy key
 
 **Symptom.** GitHub shows "main had recent pushes … Compare & pull request" on the repo page after a release, offering `main` → `dev`. Or, after a stable release, `dev` stays on the released version and the next release stops with "already released".

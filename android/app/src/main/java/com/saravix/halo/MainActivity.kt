@@ -2,13 +2,16 @@ package com.saravix.halo
 
 import android.Manifest
 import android.content.ActivityNotFoundException
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
-import android.provider.MediaStore
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.os.storage.StorageManager
+import android.provider.MediaStore
+import android.provider.OpenableColumns
 import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -51,6 +54,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
+import androidx.core.content.IntentCompat
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -66,9 +70,11 @@ import com.saravix.halo.ui.Go
 import com.saravix.halo.ui.HomePage
 import com.saravix.halo.ui.LastfmPage
 import com.saravix.halo.ui.LibraryPage
+import com.saravix.halo.ui.LibrarySettingsPage
 import com.saravix.halo.ui.ListPage
 import com.saravix.halo.ui.LyricSettingsPage
 import com.saravix.halo.ui.LyricsPage
+import com.saravix.halo.ui.PhotoPage
 import com.saravix.halo.ui.PlayerPage
 import com.saravix.halo.ui.PlaylistSheet
 import com.saravix.halo.ui.PlaylistsPage
@@ -86,6 +92,9 @@ import com.saravix.halo.ui.app
 import com.saravix.halo.ui.asked
 import com.saravix.halo.ui.paint
 import com.saravix.halo.ui.say
+import java.io.File
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -94,6 +103,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import uniffi.halo_ffi.Action
 import uniffi.halo_ffi.Group
+import uniffi.halo_ffi.Halo
+import uniffi.halo_ffi.Handed
 import uniffi.halo_ffi.MainPage
 import uniffi.halo_ffi.Phone
 import uniffi.halo_ffi.TagTarget
@@ -143,7 +154,26 @@ abstract class HaloActivity(private val books: Boolean) : ComponentActivity() {
         lifecycleScope.launch { repeatOnLifecycle(Lifecycle.State.RESUMED) { for (paths in (application as App).asks) askToWrite(paths) } }
         // Turned off in Halo: its card goes too.
         if (books) lifecycleScope.launch { (application as App).books.first { it == false }; finishAndRemoveTask() }
+        if (savedInstanceState == null) take(intent)
         setContent { Root(application as App, books, allowed) { ask.launch(permission) } }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        take(intent)
+    }
+
+    /** "Open with" and "Share". */
+    private fun take(intent: Intent) {
+        // (From the list of recent apps, Android gives the old one again.)
+        if (books || intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
+        val files = when (intent.action) {
+            Intent.ACTION_VIEW -> listOfNotNull(intent.data)
+            Intent.ACTION_SEND -> listOfNotNull(IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java))
+            Intent.ACTION_SEND_MULTIPLE -> IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java).orEmpty()
+            else -> emptyList()
+        }
+        if (files.isNotEmpty()) (application as App).handed.trySend(files)
     }
 
     override fun onStart() {
@@ -176,11 +206,49 @@ private fun Root(app: App, books: Boolean, allowed: Boolean, ask: () -> Unit) {
     SideEffect { (context as HaloActivity).barsOn(look.dark) }
 
     val halo by app.halo.collectAsStateWithLifecycle()
+    val getting = say.gettingSong
     LaunchedEffect(halo, allowed) {
-        if (allowed) halo?.send(Action.MusicAllowed(Environment.getExternalStorageDirectory().path))
+        val h = halo ?: return@LaunchedEffect
+        if (!allowed) return@LaunchedEffect
+        val cards = context.getSystemService(StorageManager::class.java).storageVolumes.filter { !it.isPrimary }.mapNotNull { it.directory?.path }
+        h.send(Action.MusicAllowed(Environment.getExternalStorageDirectory().path, cards))
+        if (!books) for (files in app.handed) {
+            val slow = launch { delay(1000); app.tell(getting) }
+            // (Turning the phone must not stop it halfway.)
+            withContext(NonCancellable + Dispatchers.IO) {
+                runCatching { h.open(files.map { app.handed(it, h) }) }.onFailure { app.tell(it.message.orEmpty()) }
+            }
+            slow.cancel()
+        }
     }
     Themed(look) { if (!allowed) Welcome(ask) else if (books) Books(app) else Pages(app) }
 }
+
+/** A song another app gives: its own file, if Android's index of songs has it, else a copy. */
+private fun Context.handed(uri: Uri, halo: Halo): Handed {
+    var name = uri.lastPathSegment.orEmpty().substringAfterLast('/')
+    var size: Long? = null
+    runCatching {
+        contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use {
+            if (it.moveToFirst()) {
+                it.getString(0)?.let { n -> name = n }
+                if (!it.isNull(1)) size = it.getLong(1)
+            }
+        }
+    }
+    val path = if (uri.scheme == "file") uri.path else size?.let { indexed(name, it) }
+    val kind = contentResolver.getType(uri).orEmpty()
+    if (path != null && File(path).canRead()) return Handed(path, null, name, kind)
+    val copy = runCatching {
+        halo.copyPlace().also { to -> contentResolver.openInputStream(uri)!!.use { from -> File(to).outputStream().use { from.copyTo(it) } } }
+    }.getOrNull()
+    return Handed(null, copy, name, kind)
+}
+
+private fun Context.indexed(name: String, size: Long): String? = contentResolver.query(
+    MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, arrayOf(MediaStore.MediaColumns.DATA),
+    listOf(MediaStore.MediaColumns.DISPLAY_NAME, MediaStore.MediaColumns.SIZE).joinToString(" and ") { "$it=?" }, arrayOf(name, "$size"), null,
+)?.use { if (it.moveToFirst()) it.getString(0) else null }
 
 /** The main pages, one on the other: each is a word, and what it shows. */
 private const val MAIN = "main"
@@ -190,13 +258,19 @@ private const val LYRICS = "lyrics"
 private const val SOUND = "sound"
 private const val LASTFM = "lastfm"
 private const val COVERS = "covers"
+private const val LIBRARY = "library"
 private const val RULES = "rules:"
 private const val TAGS = "tags:"
+private const val PHOTO = "photo:"
 
 private fun Group.key() = when (this) {
     is Group.Album -> "album:$name"
     is Group.Artist -> "artist:$name"
     is Group.Genre -> "genre:$name"
+    is Group.Composer -> "composer:$name"
+    is Group.AlbumArtist -> "albumartist:$name"
+    is Group.Year -> "year:$year"
+    is Group.Folder -> "folder:$path"
     Group.All -> "all:"
     Group.RecentlyPlayed -> "played:"
     Group.MostPlayed -> "most:"
@@ -211,6 +285,10 @@ private fun group(key: String): Group {
         "album" -> Group.Album(name)
         "artist" -> Group.Artist(name)
         "genre" -> Group.Genre(name)
+        "composer" -> Group.Composer(name)
+        "albumartist" -> Group.AlbumArtist(name)
+        "year" -> Group.Year(name.toLong())
+        "folder" -> Group.Folder(name)
         "played" -> Group.RecentlyPlayed
         "most" -> Group.MostPlayed
         "added" -> Group.RecentlyAdded
@@ -257,6 +335,8 @@ private fun Pages(app: App) {
             override fun sleep() { sleep = true }
             override fun lastfm() = to(LASTFM)
             override fun covers() = to(COVERS)
+            override fun library() = to(LIBRARY)
+            override fun photo(composer: String) = to("$PHOTO$composer")
             override fun tags(song: Long) = to("${TAGS}song:$song")
             override fun albumTags(name: String) = to("${TAGS}album:$name")
             override fun books() = context.startActivity(Intent(context, BooksActivity::class.java))
@@ -270,6 +350,15 @@ private fun Pages(app: App) {
         for ((list, rules) in app.opens) {
             go.list(list)
             if (rules && list is Group.Smart) go.rules(list.id)
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        for (book in app.shows) if (book) go.books() else {
+            menu = null
+            upNext = false
+            lyrics = false
+            player = true
         }
     }
 
@@ -291,7 +380,7 @@ private fun Pages(app: App) {
     var dock by remember { mutableIntStateOf(0) }
     val bars = WindowInsets.systemBars.asPaddingValues()
     // (In an editor, leaving asks first: nothing else leads away.)
-    val editor = open.last().run { startsWith(RULES) || startsWith(TAGS) }
+    val editor = open.last().run { startsWith(RULES) || startsWith(TAGS) || startsWith(PHOTO) }
     val room = PaddingValues(top = bars.calculateTopPadding(), bottom = (if (editor) bars.calculateBottomPadding() else with(density) { dock.toDp() }) + 12.dp)
 
     Box(Modifier.fillMaxSize().background(paint.back)) {
@@ -310,9 +399,11 @@ private fun Pages(app: App) {
                 SOUND -> SoundPage(go::back, room)
                 LASTFM -> LastfmPage(go, room)
                 COVERS -> CoversPage(go, room)
+                LIBRARY -> LibrarySettingsPage(go, room)
                 else -> when {
                     page.startsWith(RULES) -> RulesPage(page.removePrefix(RULES).toLong(), go, room)
                     page.startsWith(TAGS) -> TagsPage(edited(page.removePrefix(TAGS)), go::back, room)
+                    page.startsWith(PHOTO) -> PhotoPage(page.removePrefix(PHOTO), go::back, room)
                     else -> ListPage(group(page), go, room, song)
                 }
             }

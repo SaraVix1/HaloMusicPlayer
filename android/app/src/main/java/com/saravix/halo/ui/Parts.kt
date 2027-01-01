@@ -32,6 +32,7 @@ import androidx.compose.foundation.lazy.LazyItemScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -608,20 +609,29 @@ fun AskDialog(question: String, about: String?, yes: String, no: String, onClose
 }
 
 @Composable
-fun NameDialog(title: String, yes: String, start: String, onClose: () -> Unit, label: String = say.playlistName, onName: (String) -> Unit) {
+fun NameDialog(
+    title: String, yes: String, start: String, onClose: () -> Unit, label: String = say.playlistName, about: String? = null, mayBeEmpty: Boolean = false,
+    onName: (String) -> Unit,
+) {
     var name by rememberSaveable { mutableStateOf(start) }
     val focus = remember { FocusRequester() }
     fun done() {
         val typed = name
-        if (typed.isBlank()) return
+        if (typed.isBlank() && !mayBeEmpty) return
         // The page may go this instant, and would come back with the old name typed.
         name = start
         onClose()
         onName(typed)
     }
     AlertDialog(
-        onClose, { TextBtn(yes, name.isNotBlank()) { done() } }, dismissButton = { TextBtn(say.cancel, onClick = onClose) },
-        title = { Words(title, 20.sp, FontWeight.SemiBold, lines = 2) }, text = { Field(label, name, focus = focus, onDone = ::done) { name = it } }, containerColor = paint.card,
+        onClose, { TextBtn(yes, mayBeEmpty || name.isNotBlank()) { done() } }, dismissButton = { TextBtn(say.cancel, onClick = onClose) },
+        title = { Words(title, 20.sp, FontWeight.SemiBold, lines = 2) }, containerColor = paint.card,
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), Arrangement.spacedBy(14.dp)) {
+                if (about != null) Words(about, 15.sp, color = paint.quiet, lines = 8)
+                Field(label, name, focus = focus, onDone = ::done) { name = it }
+            }
+        },
     )
     LaunchedEffect(Unit) { focus.requestFocus() }
 }
