@@ -2,6 +2,7 @@
 //! load one from a URL, search MusicBrainz / Cover Art Archive, and crop +
 //! resize + compress (`process_art`). Writing tags lives in `halo_tags` (via `tag_editor`).
 
+use super::musicbrainz::{mb_rate_limit, user_agent};
 use lofty::file::TaggedFileExt;
 use lofty::picture::{MimeType, Picture, PictureType};
 use lofty::probe::Probe;
@@ -58,11 +59,7 @@ pub fn extract_track_art(
         .or_else(|| tag.pictures().first())
         .ok_or_else(|| "No embedded art found".to_string())?;
 
-    let cache_dir = app
-        .path()
-        .app_cache_dir()
-        .map_err(|e| e.to_string())?
-        .join("album-art");
+    let cache_dir = app.path().art_dir();
     std::fs::create_dir_all(&cache_dir).map_err(|e| e.to_string())?;
 
     crate::scanner::art::cache_picture(picture, &cache_dir)
@@ -102,26 +99,45 @@ pub fn fetch_art_from_url(url: String, app: Backend) -> Result<String, String> {
 
     let picture = Picture::new_unchecked(PictureType::CoverFront, Some(mime), None, bytes);
 
-    let cache_dir = app
-        .path()
-        .app_cache_dir()
-        .map_err(|e| e.to_string())?
-        .join("album-art");
+    let cache_dir = app.path().art_dir();
     std::fs::create_dir_all(&cache_dir).map_err(|e| e.to_string())?;
 
     crate::scanner::art::cache_picture(&picture, &cache_dir)
 }
 
-pub fn search_cover_art(artist: String, album: String) -> Result<Vec<CoverSuggestion>, String> {
-    let query = format!("artist:{artist} release:{album}");
+/// What is known of the two, with Lucene's own characters taken out.
+fn cover_query(artist: &str, album: &str) -> String {
+    let words = |field: &str, text: &str| {
+        let text: String = text.chars().map(|c| if c.is_alphanumeric() || c == '\'' { c } else { ' ' }).collect();
+        // (In small letters: "AND", "OR" and "NOT" are commands.)
+        let text = text.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+        (!text.is_empty()).then(|| format!("{field}:({text})"))
+    };
+    [words("artist", artist), words("release", album)].into_iter().flatten().collect::<Vec<_>>().join(" AND ")
+}
 
-    let body: serde_json::Value = ureq::get("https://musicbrainz.org/ws/2/release")
-        .query("query", &query)
-        .query("limit", "8")
-        .query("fmt", "json")
-        .set("User-Agent", "HaloMusicPlayer/0.1 (https://github.com/halo)")
-        .timeout(Duration::from_secs(10))
-        .call()
+pub fn search_cover_art(artist: String, album: String) -> Result<Vec<CoverSuggestion>, String> {
+    let ask = || {
+        mb_rate_limit();
+        ureq::get("https://musicbrainz.org/ws/2/release")
+            .query("query", &cover_query(&artist, &album))
+            .query("limit", "8")
+            .query("fmt", "json")
+            .set("User-Agent", &user_agent())
+            .timeout(Duration::from_secs(10))
+            .call()
+            .map_err(Box::new)
+    };
+    // (503: busy, or asked too soon.)
+    let mut answer = ask();
+    for _ in 0..5 {
+        if !matches!(answer.as_ref().map_err(|e| &**e), Err(ureq::Error::Status(503, _))) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(1500));
+        answer = ask();
+    }
+    let body: serde_json::Value = answer
         .map_err(|e| format!("MusicBrainz error: {e}"))?
         .into_json()
         .map_err(|e| e.to_string())?;
@@ -154,6 +170,23 @@ pub fn search_cover_art(artist: String, album: String) -> Result<Vec<CoverSugges
 }
 
 // ── Image processing ─────────────────────────────────────────────────────────
+
+/// [`process_art`] with the part to keep as [left, top, width, height], each
+/// from 0 to 1. `None`: the full picture.
+pub fn cut_art(source_path: String, part: Option<[f32; 4]>, app: Backend) -> Result<String, String> {
+    let [x, y, w, h] = match part {
+        None => [0; 4],
+        Some(part) => cut_pixels(part, image::image_dimensions(&source_path).map_err(|e| format!("Cannot open image: {e}"))?),
+    };
+    process_art(source_path, x, y, w, h, app)
+}
+
+fn cut_pixels([left, top, width, height]: [f32; 4], (w, h): (u32, u32)) -> [u32; 4] {
+    let at = |from: f32, all: u32| ((from.clamp(0.0, 1.0) * all as f32).round() as u32).min(all.saturating_sub(1));
+    let (x, y) = (at(left, w), at(top, h));
+    let long = |part: f32, all: u32, from: u32| ((part.clamp(0.0, 1.0) * all as f32).round() as u32).clamp(1, (all - from).max(1));
+    [x, y, long(width, w, x), long(height, h, y)]
+}
 
 /// Crop, resize to fit within 750×750 (aspect ratio preserved), and compress to a JPEG under 500 KB.
 /// Pass crop_w = 0 / crop_h = 0 to skip cropping (only resize + compress).
@@ -213,12 +246,26 @@ pub fn process_art(
         final_bytes,
     );
 
-    let cache_dir = app
-        .path()
-        .app_cache_dir()
-        .map_err(|e| e.to_string())?
-        .join("album-art");
+    let cache_dir = app.path().art_dir();
     std::fs::create_dir_all(&cache_dir).map_err(|e| e.to_string())?;
 
     crate::scanner::art::cache_picture(&picture, &cache_dir)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{cover_query, cut_pixels};
+
+    #[test]
+    fn a_cover_query_keeps_words_together() {
+        assert_eq!(cover_query("A. R. Rahman", "Roja (OST): AND more"), "artist:(a r rahman) AND release:(roja ost and more)");
+        assert_eq!(cover_query("", "Roja"), "release:(roja)");
+        assert_eq!(cover_query("?", ""), "");
+    }
+
+    #[test]
+    fn a_cut_stays_inside_the_picture() {
+        assert_eq!(cut_pixels([0.25, 0.0, 0.5, 1.0], (2000, 1000)), [500, 0, 1000, 1000]);
+        assert_eq!(cut_pixels([0.9, 1.2, 0.5, -1.0], (100, 100)), [90, 99, 10, 1]);
+    }
 }

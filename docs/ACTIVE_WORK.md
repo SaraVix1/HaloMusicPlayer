@@ -17,7 +17,9 @@ Every desktop feature on the phone, Android 12 and newer. Two looks, switchable 
    1. **Playlists, smart playlists, lyrics** (branch `feat/android-playlists-lyrics`): Playlists tab, rule editor, synced lyrics with search and editing, Settings → Lyrics. All of the app's texts now come from Rust (`halo-ffi/src/words.rs`), checked in CI. Also: seeking no longer clicks (desktop too). Tried on Android 12 and 37 emulators; left: a real phone.
    2. **Equalizer, crossfade, sleep timer, Last.fm, stats** (branch `feat/android-sound`): Sound page with a profile per output, sleep timer, Settings → Last.fm and the heart, Details, Reset statistics. Crossfade now works on the desktop too (HAZARDS). Tried on Android 12 and 37 emulators; left: signing in to Last.fm, and headphones, on a real phone.
    3. **Halo Books** (branch `feat/android-books`): audiobooks as an app of their own. Settings → Audiobooks (off at first on a phone) shows a second icon; one install, library and player underneath. Book list, book page with speed, chapters, bookmarks, the jump question, its own settings; each app's bar shows its own. The rules are the desktop's (`commands/book_page.rs`), the views in `halo-ffi/src/books.rs`. Tried on Android 12 and 37 emulators; left: a real phone and a real voice at other speeds.
-5. Tag editor, cover optimiser, composer photos, folders, "Open with".
+5. In two parts:
+   1. **Tag editor, covers** (branch `feat/android-tags`): Edit tags for a song, an album, a book; cover from the phone, online, a web address or the song, with crop; undo; Settings → Covers (shrink, restore). Android asks before each change (HAZARDS). The editor's rules are shared with the desktop (`commands/tag_form.rs`). Tried on Android 12 and 37 emulators; left: a real phone, files on an SD card.
+   2. Composer photos, folders, "Open with".
 6. Widget, tablets, updater, accessibility, signed APKs on GitHub.
 Later: Android Auto, moving the library over from the desktop.
 

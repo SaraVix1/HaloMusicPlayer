@@ -133,7 +133,7 @@ fun <T> asked(vararg keys: Any?, ask: (Halo) -> T): T? {
         val h = halo ?: return@produceState
         withContext(Dispatchers.IO) { runCatching { ask(h) } }
             .onSuccess { value = it }
-            .onFailure { app.notes.trySend(it.message.orEmpty()) }
+            .onFailure { app.tell(it.message.orEmpty()) }
     }
     return answer
 }
@@ -169,7 +169,9 @@ private object Covers {
 fun Cover(path: String?, size: Dp, shape: Shape, modifier: Modifier = Modifier.size(size), empty: Ic = Ic.Note) {
     val px = with(androidx.compose.ui.platform.LocalDensity.current) { size.roundToPx() }
     val key = "$px $path"
-    val image by produceState(path?.let { Covers.kept.get(key) }, key) {
+    // A cover that wasn't there may be there now.
+    val changes by app.changes.collectAsStateWithLifecycle()
+    val image by produceState(path?.let { Covers.kept.get(key) }, key, changes) {
         value = path?.let { p ->
             Covers.kept.get(key) ?: withContext(Dispatchers.IO) { Covers.read(p, px)?.also { Covers.kept.put(key, it) } }
         }
@@ -522,7 +524,7 @@ fun Gap(size: Dp) = Spacer(Modifier.size(size))
 @Composable
 fun Field(
     label: String?, text: String, modifier: Modifier = Modifier, hint: String = "", name: String = label.orEmpty(), on: Boolean = true,
-    digits: Boolean = false, focus: FocusRequester? = null, onDone: (() -> Unit)? = null, onChange: (String) -> Unit,
+    digits: Boolean = false, lines: Int = 1, web: Boolean = false, focus: FocusRequester? = null, onDone: (() -> Unit)? = null, onChange: (String) -> Unit,
 ) {
     val material = look.material
     val keys = LocalFocusManager.current
@@ -534,8 +536,12 @@ fun Field(
             if (typed.text == text) typed else TextFieldValue(text, TextRange(text.length)),
             { typed = it; if (it.text != text) onChange(it.text) },
             Modifier.fillMaxWidth().then(if (focus != null) Modifier.focusRequester(focus) else Modifier).semantics { contentDescription = name },
-            enabled = on, singleLine = true, textStyle = TextStyle(paint.onBack, 16.sp, FontWeight.Medium, fontFamily = face), cursorBrush = SolidColor(paint.main),
-            keyboardOptions = KeyboardOptions(KeyboardCapitalization.Sentences, keyboardType = if (digits) KeyboardType.Number else KeyboardType.Text, imeAction = ImeAction.Done),
+            enabled = on, singleLine = lines == 1, maxLines = lines, textStyle = TextStyle(paint.onBack, 16.sp, FontWeight.Medium, fontFamily = face), cursorBrush = SolidColor(paint.main),
+            keyboardOptions = KeyboardOptions(
+                // (Names are no words to correct.)
+                if (web) KeyboardCapitalization.None else KeyboardCapitalization.Sentences, autoCorrectEnabled = false, keyboardType = if (digits) KeyboardType.Number else if (web) KeyboardType.Uri else KeyboardType.Text,
+                imeAction = if (lines > 1) ImeAction.Default else ImeAction.Done,
+            ),
             keyboardActions = KeyboardActions { if (onDone != null) onDone() else keys.clearFocus() },
             decorationBox = { field ->
                 Column(

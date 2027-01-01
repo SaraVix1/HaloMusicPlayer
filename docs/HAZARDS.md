@@ -150,6 +150,26 @@ The per-user **session** (`lastfm.session_key` / `lastfm.username` in `app_state
 
 ---
 
+## A file with only a simple tag (WAV INFO, AIFF text, ID3v1) has no room for a cover
+
+**Symptom.** Saving says "Saved", but the cover, album artist or composer isn't in the file.
+
+**Cause.** lofty writes into the tag the file has, and silently drops what that kind of tag can't hold.
+
+**Fix.** `halo_tags::write` gives such a file (`SIMPLE`) its format's full tag, copied from the simple one, writes there, and keeps the simple one in step (`set_simple`).
+
+---
+
+## Saving tags of the song that plays: step aside first
+
+**Symptom.** The playing song jumps or clicks when its tags or cover are saved (MP3, FLAC, OGG).
+
+**Cause.** The file is rewritten in place; a cover of another size moves the sound under the open decoder.
+
+**Fix.** Before writing, `tag_editor::step_aside` has the player go on from a copy of the file in the cache (`PlayerHandle::step_aside`). Everything new that writes music files must do so too, or skip the playing song. To measure: the ignored test `audio::tests::tags_about`, recorded as under "Clicks when seeking".
+
+---
+
 ## Composer photos: busy MusicBrainz, and Deezer's other artists
 
 **Symptom.** A composer gets no photo although MusicBrainz has one, or gets someone else's photo.
@@ -166,7 +186,7 @@ The per-user **session** (`lastfm.session_key` / `lastfm.username` in `app_state
 
 **Cause.** `cover_optimizer` (Settings → Library → "Shrink oversized covers", on by default) shrinks covers over 500 KB (`LIMIT`) inside the music files to ≤ 750 px JPEGs, one song at a time, starting a minute after launch.
 
-**Fix / rules.** It only touches covers over 500 KB; keeps each picture's type and position (`halo_tags` cover writer); backs the originals up in `<cache>/cover-backups` + `cover_backups` for 30 days ("Restore original covers" puts them back byte for byte and marks the songs `cover_state = 3`, never shrunk again); waits while `busy::is_busy()` (scans and tag-editor saves hold a `busy::Guard` — new writers to music files should too); skips the playing song; registers its writes with `watcher::ignore_own_write` so they don't trigger rescans. Halo-only copies (folder images) are shrunk in the cache only. Unreferenced album-art cache files (not in tracks, tag-editor undo history or backups) older than a day are swept at start. `tracks.cover_state`: NULL unchecked, 1 done, 2 failed (retried after a week), 3 restored. The scanner records the biggest picture's size in `tracks.cover_bytes` (migration 023); the job only opens songs whose `cover_bytes` is over 500 KB or NULL (not known: scanned before 023, or no picture in the file but a cover from elsewhere), so new code that writes covers should keep it right (the optimiser sets it after shrinking; a rescan that finds a cover grown past the limit resets `cover_state`, unless it is 3). It starts 5 minutes after launch and pauses 5 s between songs.
+**Fix / rules.** It only touches covers over 500 KB; keeps each picture's type and position (`halo_tags` cover writer); backs the originals up in `<cache>/cover-backups` + `cover_backups` for 30 days ("Restore original covers" puts them back byte for byte and marks the songs `cover_state = 3`, never shrunk again); waits while `busy::is_busy()` (scans and tag-editor saves hold a `busy::Guard` — new writers to music files should too); skips the playing song; registers its writes with `watcher::ignore_own_write` so they don't trigger rescans. Halo-only copies (folder images) are shrunk in the cache only. Unreferenced album-art cache files (not in tracks, tag-editor undo history or backups) older than a day are swept at start. `tracks.cover_state`: NULL unchecked, 1 done, 2 failed (retried after a week), 3 restored. The scanner records the biggest picture's size in `tracks.cover_bytes` (migration 023); the job only opens songs whose `cover_bytes` is over 500 KB or NULL (not known: scanned before 023, or no picture in the file but a cover from elsewhere), so new code that writes covers should keep it right (the optimiser sets it after shrinking; a rescan that finds a cover grown past the limit resets `cover_state`, unless it is 3). It starts 5 minutes after launch and pauses 5 s between songs. `tag_editor::update_db` records the size of a cover the user saves. "Restore" skips a song whose pictures are no longer those Halo wrote (`still_ours`): the user chose another since. On a phone nothing runs by itself: see "Android: changing music files".
 
 ---
 
@@ -619,7 +639,18 @@ A book is a folder: `reclassify` also sets `tracks.book_key` (the folder; folder
 - **Texts.** Anything people read comes from Rust (`halo-ffi/src/words.rs`, or the screen's own view); `scripts/check-kotlin-texts.py` fails CI otherwise.
 - **A fade after a background.** `.background(..).alpha(if (on) 1f else 0.5f)` with `on` switched off and on again left the background undrawn; put `alpha` first.
 - **Icons.** Not `material-icons-extended`: without shrinking it adds 60 MB for the few icons used. `ui/Icons.kt` holds the shapes.
+- **A page opened twice.** `SaveableStateHolder` keeps a page's state after Back, so the tag editor opened again showed the old form or closed at once. Back calls `kept.removeState(page)`.
 - **Testing.** With the screen off, `adb shell input keyevent KEYCODE_MEDIA_NEXT` waits up to 12 s for a window; `cmd media_session dispatch next` goes the way a headset does (broken on the Android 12 image: "packageName may not be empty").
+
+---
+
+## Android: changing music files
+
+- **Ask first, then write by path.** Halo doesn't own the songs, so a write fails with "Permission denied" until the user says yes to `MediaStore.createWriteRequest`. After that Rust writes to the plain path (tried on Android 12 and 37). One question covers all files of one save.
+- **The way.** An `Action` that writes goes through `files::ask` (`halo-ffi/src/files.rs`): work out which files change, hold the job, `Listener.may_write(paths)`; `HaloActivity.askToWrite` asks; `Action::MayWrite` runs the job or drops it. Nothing may write to music files outside it. At most 2000 files in one question.
+- **Nothing in the background.** Because of the question the cover optimiser only runs from Settings → Covers.
+- **Undo is not in the cache.** Android empties an app's cache when it likes, so old covers and the optimiser's originals are in `files/` (`AppPaths::keep_dir`); on the desktop `keep_dir` is the cache, as before.
+- **Nor are covers.** `AppPaths::art_dir()` is `files/album-art` on a phone, composer photos likewise; never build that path by hand from `app_cache_dir()`. `scanner/lost_covers.rs` moves those of an older Halo there at start (with every path in the database), and on phone and desktop reads covers that are gone from the disk out of the music files again. To test: `adb shell pm trim-caches 999G` empties the cache as Android does.
 
 ---
 

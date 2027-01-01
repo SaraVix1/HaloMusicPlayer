@@ -263,7 +263,7 @@ fn find_image(name: &str) -> Result<Option<(String, Source)>, String> {
 }
 
 fn images_dir(app: &Backend) -> Result<PathBuf, String> {
-    let dir = app.path().app_cache_dir()?.join("composer-images");
+    let dir = app.path().keep_dir("composer-images");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     Ok(dir)
 }

@@ -7,7 +7,7 @@ use halo_backend::commands::metadata_editor::{self as me, CoverSuggestion};
 use iced::widget::{button, center, column, container, image, row, stack, text, text_input, tooltip::Position};
 use iced::{Alignment, ContentFit, Element, Length, Padding, Task};
 
-use super::{cover_label, cover_scope, crop, selection, tm, Msg as TMsg, Stage, State};
+use super::{cover_scope, crop, Form, selection, tm, Msg as TMsg, Stage, State};
 use crate::app::{bg, Halo, Message};
 use crate::icons::Icon;
 use crate::theme::{self, a, t};
@@ -173,13 +173,7 @@ pub fn update(app: &mut Halo, m: Msg) -> Task<Message> {
             st.cover.suggestions = None;
             st.cover.suggestions_error = None;
             st.cover.suggestions_loading = true;
-            // Prefer the album artist, fall back to the artist.
-            let first = selection(st).first().map(|t| {
-                let artist = t.tags.album_artists.first().or(t.tags.artists.first()).cloned().unwrap_or_default();
-                let artist = artist.split([',', ';', '&']).next().unwrap_or("").trim().to_string();
-                (artist, t.tags.album.clone().unwrap_or_default())
-            });
-            let (artist, album) = first.unwrap_or_default();
+            let (artist, album) = st.form.as_ref().map(Form::search_words).unwrap_or_default();
             bg(&backend, move |_| me::search_cover_art(artist, album), |r| cm(Msg::Suggestions(r)))
         }
         Msg::Suggestions(r) => {
@@ -281,7 +275,7 @@ fn tool<'a>(i: Icon, label: &'static str, msg: Option<Message>) -> Element<'a, M
 pub fn section(st: &State) -> Element<'_, Message> {
     let k = t();
     let head = text("Cover").size(theme::SMALL).font(theme::MEDIUM).color(if pending(st).is_some() { k.primary } else { k.muted_fg });
-    let Some(scope) = cover_label(st) else {
+    let Some(scope) = st.form.as_ref().and_then(|f| f.cover_label()) else {
         return column![head, ui::muted("Select one song, or songs from one album, to change the cover.", theme::SMALL)]
             .spacing(4)
             .into();

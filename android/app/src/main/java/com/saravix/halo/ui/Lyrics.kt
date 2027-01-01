@@ -101,7 +101,7 @@ private fun ColumnScope.Reading(song: Long, onSettings: () -> Unit) {
         val h = halo
         if (local.looking == null || h == null) return@LaunchedEffect
         online = null
-        withContext(Dispatchers.IO) { runCatching { h.findLyrics(song) } }.onSuccess { online = it }.onFailure { app.notes.trySend(it.message.orEmpty()) }
+        withContext(Dispatchers.IO) { runCatching { h.findLyrics(song) } }.onSuccess { online = it }.onFailure { app.tell(it.message.orEmpty()) }
     }
     val view = online ?: local
     val v = player
@@ -178,7 +178,7 @@ private fun SearchLyrics(song: Long, onClose: () -> Unit) {
         busy = true
         scope.launch {
             withContext(Dispatchers.IO) { runCatching { h.searchLyrics(song, LyricsQuery(title, artist, album)) } }
-                .onSuccess { found = it }.onFailure { app.notes.trySend(it.message.orEmpty()) }
+                .onSuccess { found = it }.onFailure { app.tell(it.message.orEmpty()) }
             busy = false
         }
     }

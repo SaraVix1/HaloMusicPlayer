@@ -71,6 +71,7 @@ import uniffi.halo_ffi.BookNow
 import uniffi.halo_ffi.BookTile
 import uniffi.halo_ffi.BookTime
 import uniffi.halo_ffi.BookView
+import uniffi.halo_ffi.TagTarget
 import uniffi.halo_ffi.ChapterRow
 import uniffi.halo_ffi.JumpView
 import uniffi.halo_ffi.clock
@@ -87,6 +88,7 @@ private const val SETTINGS = "settings"
 private const val APPEARANCE = "appearance"
 private const val SOUND = "sound"
 private const val BOOK = "book:"
+private const val TAGS = "tags:"
 
 private val BookNow.at get() = if (lengthMs > 0uL) (ms.toFloat() / lengthMs.toFloat()).coerceIn(0f, 1f) else 0f
 
@@ -99,14 +101,18 @@ fun Books(app: App) {
     var below by remember { mutableStateOf(false) }
     val kept = rememberSaveableStateHolder()
     fun to(page: String) { if (open.last() != page) open = open + page }
-    fun back() { if (open.size > 1) open = open.dropLast(1) }
+    fun back() {
+        if (open.size == 1) return
+        kept.removeState("${open.size}${open.last()}")
+        open = open.dropLast(1)
+    }
     fun book(key: String) = to("$BOOK$key")
     BackHandler(open.size > 1) { back() }
 
     var bar by remember { mutableIntStateOf(0) }
     val edge = WindowInsets.systemBars.asPaddingValues()
     val page = open.last()
-    val barred = !page.startsWith(BOOK) && (page != SHELF || below)
+    val barred = !page.startsWith(BOOK) && !page.startsWith(TAGS) && (page != SHELF || below)
     val end = if (barred && bar > 0) with(LocalDensity.current) { bar.toDp() } else edge.calculateBottomPadding()
     val room = PaddingValues(top = edge.calculateTopPadding(), bottom = end + 12.dp)
 
@@ -118,7 +124,8 @@ fun Books(app: App) {
                 SETTINGS -> BookSettingsPage(room, ::back, { to(APPEARANCE) }) { to(SOUND) }
                 APPEARANCE -> AppearancePage(::back, room)
                 SOUND -> SoundPage(::back, room)
-                else -> BookPage(page.removePrefix(BOOK), room, ::back) { sleep = true }
+                else -> if (page.startsWith(TAGS)) TagsPage(TagTarget.Book(page.removePrefix(TAGS)), ::back, room)
+                else BookPage(page.removePrefix(BOOK), room, ::back, { to("$TAGS${page.removePrefix(BOOK)}") }) { sleep = true }
             }
         }
         if (barred) BookBar(::book, Modifier.align(Alignment.BottomCenter).onSizeChanged { bar = it.height })
@@ -274,7 +281,7 @@ private fun BookSearch(room: PaddingValues, onBack: () -> Unit, onBook: (String)
 // ── A book ───────────────────────────────────────────────────────────────────
 
 @Composable
-private fun BookPage(key: String, room: PaddingValues, onBack: () -> Unit, onSleep: () -> Unit) {
+private fun BookPage(key: String, room: PaddingValues, onBack: () -> Unit, onTags: () -> Unit, onSleep: () -> Unit) {
     val app = app
     val shelf by app.shelf.collectAsStateWithLifecycle()
     val playing by app.book.collectAsStateWithLifecycle()
@@ -286,7 +293,7 @@ private fun BookPage(key: String, room: PaddingValues, onBack: () -> Unit, onSle
         BackBar(say.audiobook, onBack) {
             if (view != null) {
                 IconBtn(Ic.Bookmark, say.addBookmark) { app.send(BookAction.Mark(key)) }
-                BookMenu(view)
+                BookMenu(view, onTags)
             }
         }
         if (view == null || now == null) return@Column
@@ -321,14 +328,15 @@ private fun BookPage(key: String, room: PaddingValues, onBack: () -> Unit, onSle
 }
 
 @Composable
-private fun BookMenu(view: BookView) {
+private fun BookMenu(view: BookView, onTags: () -> Unit) {
     val app = app
     var open by remember { mutableStateOf(false) }
     var asking by rememberSaveable { mutableStateOf(false) }
     // (Nothing heard: nothing to forget.)
-    if (view.started) Box {
+    val names = listOfNotNull(say.editTags, say.markUnplayed.takeIf { view.started })
+    Box {
         IconBtn(Ic.More, say.more) { open = true }
-        Menu(open, { open = false }, listOf(say.markUnplayed)) { asking = true }
+        Menu(open, { open = false }, names) { if (it == 0) onTags() else asking = true }
     }
     if (asking) AskDialog(say.unplayedQuestion, say.unplayedWarning, say.markUnplayed, say.cancel, { asking = false }) { app.send(BookAction.Unplayed(view.key)) }
 }

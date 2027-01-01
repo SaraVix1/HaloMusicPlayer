@@ -18,6 +18,12 @@ A section describes the version as it ships, compared with the previous regular 
 - **Crossfade really fades.** Unless it was set very long, the next song simply started after the last one. Songs that fade into the next now also count as played and go to Last.fm.
 - *Sleep timer:* "End of song" stops there with a crossfade set too. When the time is up the song waits at its place, and Halo no longer starts playing by itself the next time you open it.
 - Volume changes, crossfades and the sleep timer's fade are smooth, without tiny steps.
+- *Edit tags:* the Save button of an album with five or more songs is no longer cut off in a window of the usual size.
+- *Edit tags:* saving the song that plays no longer makes it jump or click.
+- *Edit tags:* WAV files (and some others with only a simple tag) keep the cover, album artist and composer you give them. They were dropped without a word.
+- *Edit tags:* the online cover search finds more, and tries again when MusicBrainz is busy.
+- *Restore original covers* leaves a cover alone that you chose after the shrinking.
+- Album covers come back by themselves after something emptied Halo's cache folder.
 - An equalizer profile saved for one output (your headphones, say) no longer stays on when you change to an output without one.
 
 ## 0.1.10

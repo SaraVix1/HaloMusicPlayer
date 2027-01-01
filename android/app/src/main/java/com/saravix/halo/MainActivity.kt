@@ -5,6 +5,7 @@ import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.provider.MediaStore
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
@@ -13,6 +14,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.slideInVertically
@@ -29,7 +31,9 @@ import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -56,6 +60,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.saravix.halo.ui.AppearancePage
 import com.saravix.halo.ui.Books
 import com.saravix.halo.ui.DetailsSheet
+import com.saravix.halo.ui.CoversPage
 import com.saravix.halo.ui.Dock
 import com.saravix.halo.ui.Go
 import com.saravix.halo.ui.HomePage
@@ -73,6 +78,7 @@ import com.saravix.halo.ui.SettingsPage
 import com.saravix.halo.ui.SleepSheet
 import com.saravix.halo.ui.SongSheet
 import com.saravix.halo.ui.SoundPage
+import com.saravix.halo.ui.TagsPage
 import com.saravix.halo.ui.Themed
 import com.saravix.halo.ui.UpNextPage
 import com.saravix.halo.ui.Welcome
@@ -84,10 +90,13 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import uniffi.halo_ffi.Action
 import uniffi.halo_ffi.Group
 import uniffi.halo_ffi.MainPage
 import uniffi.halo_ffi.Phone
+import uniffi.halo_ffi.TagTarget
 
 /** Halo: the music. */
 class MainActivity : HaloActivity(books = false)
@@ -107,9 +116,31 @@ abstract class HaloActivity(private val books: Boolean) : ComponentActivity() {
         }
     }
 
+    private val writes = registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) {
+        (application as App).send(Action.MayWrite(it.resultCode == RESULT_OK))
+    }
+
+    /** Android's own question, once for all of them. */
+    private suspend fun askToWrite(paths: List<String>) {
+        val files = withContext(Dispatchers.IO) { paths.mapNotNull(::known) }
+        try {
+            writes.launch(IntentSenderRequest.Builder(MediaStore.createWriteRequest(contentResolver, files)).build())
+        } catch (_: IllegalArgumentException) {
+            // Not files Android asks about: Halo says which it can't change.
+            (application as App).send(Action.MayWrite(true))
+        }
+    }
+
+    private fun known(path: String): Uri? {
+        val all = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+        return contentResolver.query(all, arrayOf(MediaStore.MediaColumns._ID), "${MediaStore.MediaColumns.DATA}=?", arrayOf(path), null)
+            ?.use { if (it.moveToFirst()) android.content.ContentUris.withAppendedId(all, it.getLong(0)) else null }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        lifecycleScope.launch { repeatOnLifecycle(Lifecycle.State.RESUMED) { for (paths in (application as App).asks) askToWrite(paths) } }
         // Turned off in Halo: its card goes too.
         if (books) lifecycleScope.launch { (application as App).books.first { it == false }; finishAndRemoveTask() }
         setContent { Root(application as App, books, allowed) { ask.launch(permission) } }
@@ -158,7 +189,9 @@ private const val APPEARANCE = "appearance"
 private const val LYRICS = "lyrics"
 private const val SOUND = "sound"
 private const val LASTFM = "lastfm"
+private const val COVERS = "covers"
 private const val RULES = "rules:"
+private const val TAGS = "tags:"
 
 private fun Group.key() = when (this) {
     is Group.Album -> "album:$name"
@@ -187,6 +220,9 @@ private fun group(key: String): Group {
     }
 }
 
+private fun edited(key: String) =
+    if (key.startsWith("song:")) TagTarget.Song(key.substringAfter(':').toLong()) else TagTarget.Album(key.substringAfter(':'))
+
 @Composable
 private fun Pages(app: App) {
     var tab by rememberSaveable { mutableStateOf(MainPage.HOME) }
@@ -208,13 +244,21 @@ private fun Pages(app: App) {
             override fun list(group: Group) = to(group.key())
             override fun settings() = to(SETTINGS)
             override fun appearance() = to(APPEARANCE)
-            override fun back() { if (open.size > 1) open = open.dropLast(1) }
+            override fun back() {
+                if (open.size == 1) return
+                // Opened again, it starts anew.
+                kept.removeState("${open.size}${open.last()}")
+                open = open.dropLast(1)
+            }
             override fun menu(song: Long, row: Long?) { menu = song to row }
             override fun rules(id: Long) = to("$RULES$id")
             override fun lyricSettings() = to(LYRICS)
             override fun sound() = to(SOUND)
             override fun sleep() { sleep = true }
             override fun lastfm() = to(LASTFM)
+            override fun covers() = to(COVERS)
+            override fun tags(song: Long) = to("${TAGS}song:$song")
+            override fun albumTags(name: String) = to("${TAGS}album:$name")
             override fun books() = context.startActivity(Intent(context, BooksActivity::class.java))
             override fun details(song: Long) { details = song }
             override fun lyrics(song: Long) { sung = song.takeIf { it != app.player.value?.now?.song }; lyrics = true }
@@ -229,12 +273,14 @@ private fun Pages(app: App) {
         }
     }
 
+    LaunchedEffect(Unit) { for (m in app.moves) open = open.map { if (it == Group.Album(m.from).key()) Group.Album(m.to).key() else it } }
+
     val noBrowser = say.noBrowser
     LaunchedEffect(Unit) {
         for (link in app.links) try {
             context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(link)))
         } catch (_: ActivityNotFoundException) {
-            app.notes.trySend(noBrowser)
+            app.tell(noBrowser)
         }
     }
 
@@ -244,7 +290,9 @@ private fun Pages(app: App) {
     val density = LocalDensity.current
     var dock by remember { mutableIntStateOf(0) }
     val bars = WindowInsets.systemBars.asPaddingValues()
-    val room = PaddingValues(top = bars.calculateTopPadding(), bottom = with(density) { dock.toDp() } + 12.dp)
+    // (In an editor, leaving asks first: nothing else leads away.)
+    val editor = open.last().run { startsWith(RULES) || startsWith(TAGS) }
+    val room = PaddingValues(top = bars.calculateTopPadding(), bottom = (if (editor) bars.calculateBottomPadding() else with(density) { dock.toDp() }) + 12.dp)
 
     Box(Modifier.fillMaxSize().background(paint.back)) {
         val page = open.last()
@@ -261,10 +309,15 @@ private fun Pages(app: App) {
                 LYRICS -> LyricSettingsPage(go, room)
                 SOUND -> SoundPage(go::back, room)
                 LASTFM -> LastfmPage(go, room)
-                else -> if (page.startsWith(RULES)) RulesPage(page.removePrefix(RULES).toLong(), go, room) else ListPage(group(page), go, room, song)
+                COVERS -> CoversPage(go, room)
+                else -> when {
+                    page.startsWith(RULES) -> RulesPage(page.removePrefix(RULES).toLong(), go, room)
+                    page.startsWith(TAGS) -> TagsPage(edited(page.removePrefix(TAGS)), go::back, room)
+                    else -> ListPage(group(page), go, room, song)
+                }
             }
         }
-        Dock(tab, { tab = it; open = listOf(MAIN) }, { player = true }, Modifier.align(Alignment.BottomCenter).onSizeChanged { dock = it.height })
+        if (!editor) Dock(tab, { tab = it; open = listOf(MAIN) }, { player = true }, Modifier.align(Alignment.BottomCenter).onSizeChanged { dock = it.height })
         AnimatedVisibility(player, enter = slideInVertically { it }, exit = slideOutVertically { it }) {
             BackHandler { player = false }
             PlayerPage({ player = false }, { menu = it to null }, { upNext = true }, { sleep = true }) { sung = null; lyrics = true }
@@ -289,7 +342,13 @@ private fun Pages(app: App) {
 fun Notes(modifier: Modifier) {
     val app = app
     val notes = remember { SnackbarHostState() }
+    val undoText = say.undo
     val life = LocalLifecycleOwner.current.lifecycle
-    LaunchedEffect(Unit) { life.repeatOnLifecycle(Lifecycle.State.RESUMED) { for (note in app.notes) notes.showSnackbar(note) } }
-    SnackbarHost(notes, modifier) { Snackbar(it, shape = RoundedCornerShape(16.dp), containerColor = paint.onBack, contentColor = paint.back) }
+    LaunchedEffect(Unit) { life.repeatOnLifecycle(Lifecycle.State.RESUMED) { for (note in app.notes) {
+        val undo = note.undo
+        // (With something to tap, it stays longer.)
+        val tapped = notes.showSnackbar(note.text, if (undo != null) undoText else null, duration = if (undo != null || note.text.length > 80) SnackbarDuration.Long else SnackbarDuration.Short)
+        if (undo != null && tapped == SnackbarResult.ActionPerformed) app.send(Action.UndoTags(undo))
+    } } }
+    SnackbarHost(notes, modifier) { Snackbar(it, shape = RoundedCornerShape(16.dp), containerColor = paint.onBack, contentColor = paint.back, actionColor = paint.back) }
 }

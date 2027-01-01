@@ -93,6 +93,12 @@ enum Command {
         position_ms: u64,
         reply: Sender<Result<(), String>>,
     },
+    /// Go on from `copy` of the loaded song, at the same place.
+    StepAside {
+        track_id: i64,
+        copy: PathBuf,
+        reply: Sender<Result<(), String>>,
+    },
     SetVolume(f32),
     SetSpeed(f32),
     /// Reopen the output stream on the current system-default device, resuming
@@ -414,6 +420,18 @@ impl PlayerHandle {
                                 };
                                 let _ = reply.send(result);
                             }
+                            Command::StepAside { track_id, copy, reply } => {
+                                // (With the output closed no file is open: the next play opens it.)
+                                let path = worker.current_path.clone().filter(|_| worker.track_id == Some(track_id) && stream.is_some());
+                                let result = match path {
+                                    Some(path) => {
+                                        let at = worker.current_position_ms();
+                                        load_from(&mut worker, &handle, track_id, &path, &copy, at)
+                                    }
+                                    None => Ok(()),
+                                };
+                                let _ = reply.send(result);
+                            }
                             Command::SetSpeed(v) => worker.speed.set(v),
                             Command::SetVolume(v) => {
                                 let clamped = v.clamp(0.0, 1.0);
@@ -543,6 +561,28 @@ impl PlayerHandle {
         let (tx, rx) = mpsc::channel();
         self.send(Command::Seek { position_ms, reply: tx })?;
         rx.recv().map_err(|e| e.to_string())?
+    }
+
+    /// Before something writes into the song's file: when it is the loaded one,
+    /// go on from a copy in `dir`. The decoder reads as it plays, and a tag that
+    /// grows moves the sound to another place in the file (HAZARDS).
+    pub fn step_aside(&self, track_id: i64, path: &Path, dir: &Path) {
+        if self.snapshot().track_id != Some(track_id) {
+            return;
+        }
+        let copy = dir.join(format!("playing-{}", path.file_name().unwrap_or_default().to_string_lossy()));
+        let gone = std::fs::create_dir_all(dir).and_then(|()| std::fs::copy(path, &copy)).map_err(|e| e.to_string());
+        let gone = gone.and_then(|_| {
+            let (tx, rx) = mpsc::channel();
+            self.send(Command::StepAside { track_id, copy: copy.clone(), reply: tx })?;
+            rx.recv().map_err(|e| e.to_string())?
+        });
+        if let Err(e) = gone {
+            eprintln!("the playing song can't step aside: {e}");
+        }
+        // Read on through the open file. (Windows keeps it until then: the next
+        // copy, or the next start, takes it away.)
+        let _ = std::fs::remove_file(&copy);
     }
 
     pub fn set_volume(&self, volume: f32) {
@@ -689,16 +729,28 @@ fn load_at(
     path: &Path,
     position_ms: u64,
 ) -> Result<(), String> {
+    load_from(worker, handle, track_id, path, path, position_ms)
+}
+
+/// The song at `path`, read from `file`: itself or a copy.
+fn load_from(
+    worker: &mut Worker,
+    handle: &rodio::OutputStreamHandle,
+    track_id: i64,
+    path: &Path,
+    file: &Path,
+    position_ms: u64,
+) -> Result<(), String> {
     let was_paused = worker.sink.is_paused();
     let length = if worker.current_path.as_deref() == Some(path) { worker.duration_ms } else { file_length(path) };
-    let mut decoder = open_decoder(LocalFsInput::open(path)?)?;
+    let mut decoder = open_decoder(LocalFsInput::open(file)?)?;
     let run_up = position_ms.min(RUN_UP_MS);
     if position_ms > 0 && decoder.try_seek(Duration::from_millis(position_ms - run_up)).is_ok() {
         load_decoder(worker, handle, track_id, decoder, position_ms, run_up, was_paused)?;
     } else {
         // Not seekable (e.g. FLAC without a SEEKTABLE): from a fresh decoder, as
         // the failed seek may have moved this one.
-        load_into_worker(worker, handle, track_id, LocalFsInput::open(path)?, position_ms, was_paused)?;
+        load_into_worker(worker, handle, track_id, LocalFsInput::open(file)?, position_ms, was_paused)?;
     }
     worker.duration_ms = length.or(worker.duration_ms);
     worker.current_path = Some(path.to_path_buf());
@@ -876,5 +928,33 @@ mod tests {
             player.set_speed(speed);
             std::thread::sleep(Duration::from_millis(1500));
         }
+    }
+
+    /// A cover written into the song that plays, bigger each time. HALO_CLICK_STAY=1:
+    /// without stepping aside, to hear why it must.
+    #[test]
+    #[ignore = "needs an output that records"]
+    fn tags_about() {
+        let from = PathBuf::from(std::env::var("HALO_CLICK_FILE").unwrap());
+        let dir = std::env::temp_dir().join(format!("halo-tags-about-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join(from.file_name().unwrap());
+        std::fs::copy(&from, &file).unwrap();
+        let player = PlayerHandle::new(Some(1.0), Arc::new(eq::EqState::new())).unwrap();
+        player.load_and_play(1, file.clone()).unwrap();
+        for (i, size) in [200_000usize, 900_000, 1_000].into_iter().enumerate() {
+            std::thread::sleep(Duration::from_millis(1200));
+            let mut picture = b"\x89PNG\r\n\x1a\n".to_vec();
+            picture.resize(size, 7);
+            let art = dir.join(format!("{i}.png"));
+            std::fs::write(&art, picture).unwrap();
+            if std::env::var("HALO_CLICK_STAY").is_err() {
+                player.step_aside(1, &file, &dir);
+            }
+            let cover = halo_tags::Value::Pictures(vec![(art.to_string_lossy().into_owned(), 3)]);
+            halo_tags::write(&file.to_string_lossy(), &[(halo_tags::Field::Cover, cover)]).unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(1200));
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

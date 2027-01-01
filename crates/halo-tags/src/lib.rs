@@ -377,8 +377,34 @@ fn set_one(tag: &mut Tag, key: ItemKey, v: &Option<String>) {
     set_items(tag, key, v.as_slice());
 }
 
+/// Tags that hold only a few short fields, and no cover. What doesn't fit is
+/// left out without an error.
+const SIMPLE: [TagType; 3] = [TagType::Id3v1, TagType::RiffInfo, TagType::AiffText];
+
+/// The fields a simple tag has too, so that it doesn't go on with old values.
+fn set_simple(tag: &mut Tag, f: Field, v: &Value) {
+    let number = |n: &Option<u32>| Some(n.map(|n| n.to_string()).unwrap_or_default());
+    match (f, v) {
+        (Field::Title, Value::Text(t)) => set_one(tag, ItemKey::TrackTitle, t),
+        (Field::Album, Value::Text(t)) => set_one(tag, ItemKey::AlbumTitle, t),
+        (Field::Artists, Value::List(l)) => set_items(tag, ItemKey::TrackArtist, l),
+        (Field::Genres, Value::List(l)) => set_items(tag, ItemKey::Genre, l),
+        (Field::Comment, Value::Text(t)) => set_one(tag, ItemKey::Comment, t),
+        (Field::Copyright, Value::Text(t)) => set_one(tag, ItemKey::CopyrightMessage, t),
+        (Field::Track, Value::Number(n)) => set_one(tag, ItemKey::TrackNumber, &number(n)),
+        (Field::Year, Value::Number(n)) => {
+            tag.remove_key(&ItemKey::Year);
+            set_one(tag, ItemKey::RecordingDate, &number(n));
+            if tag.get_string(&ItemKey::RecordingDate).is_none() {
+                set_one(tag, ItemKey::Year, &number(n));
+            }
+        }
+        _ => {}
+    }
+}
+
 /// Write `fields` (and nothing else) into the file at `path`. A file without
-/// any tag gets one of its format's primary type.
+/// any tag, or with only a simple one, gets one of its format's primary type.
 pub fn write(path: &str, fields: &[(Field, Value)]) -> Result<(), String> {
     guarded(|| write_inner(path, fields))
 }
@@ -387,9 +413,12 @@ fn write_inner(path: &str, fields: &[(Field, Value)]) -> Result<(), String> {
     let mut tagged = Probe::open(path)
         .and_then(|p| p.read())
         .map_err(|e| format!("Cannot read tags: {e}"))?;
-    if tagged.primary_tag().is_none() && tagged.first_tag().is_none() {
+    if tagged.primary_tag().is_none() && tagged.first_tag().is_none_or(|t| SIMPLE.contains(&t.tag_type())) {
         let kind = tagged.primary_tag_type();
-        tagged.insert_tag(Tag::new(kind));
+        let full = tagged.tags().iter().find(|t| !SIMPLE.contains(&t.tag_type())).or(tagged.first_tag());
+        let mut tag = full.cloned().unwrap_or_else(|| Tag::new(kind));
+        tag.re_map(kind);
+        tagged.insert_tag(tag);
     }
     let tag = match tagged.primary_tag().is_some() {
         true => tagged.primary_tag_mut(),
@@ -464,6 +493,11 @@ fn write_inner(path: &str, fields: &[(Field, Value)]) -> Result<(), String> {
             (Field::SortAlbum, Value::Text(t)) => set_one(tag, ItemKey::AlbumTitleSortOrder, t),
             (Field::Cover, Value::Pictures(p)) => set_cover(tag, p)?,
             _ => return Err(format!("{} got the wrong kind of value", f.label())),
+        }
+    }
+    for kind in SIMPLE {
+        if let Some(tag) = tagged.tag_mut(kind) {
+            fields.iter().for_each(|(f, v)| set_simple(tag, *f, v));
         }
     }
     tagged
@@ -585,6 +619,43 @@ mod tests {
         write(&p, &[(Field::Year, Value::Number(None)), (Field::Title, Value::Text(None))]).unwrap();
         let t2 = read(&p).unwrap();
         assert_eq!((t2.year, t2.title.as_deref(), t2.album.as_deref()), (None, None, Some("Album")));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A WAV with only an INFO tag: what INFO can't hold must not be lost.
+    #[test]
+    fn a_simple_tag_gets_a_full_one_beside_it() {
+        use lofty::tag::TagExt;
+        let (dir, p) = wav("info");
+        let mut info = Tag::new(TagType::RiffInfo);
+        info.set_title("Old".into());
+        info.set_artist("Singer".into());
+        info.set_year(1990);
+        info.set_track(4);
+        info.save_to_path(&p, WriteOptions::default()).unwrap();
+        let before = read(&p).unwrap();
+        assert_eq!((before.title.as_deref(), before.year, before.track), (Some("Old"), Some(1990), Some(4)));
+
+        let img = dir.join("c.png");
+        std::fs::write(&img, b"\x89PNG\r\n\x1a\nnew").unwrap();
+        let fields = [
+            (Field::Title, Value::Text(Some("New".into()))),
+            (Field::Year, Value::Number(Some(1992))),
+            (Field::AlbumArtists, Value::List(vec!["Various".into()])),
+            (Field::Cover, Value::Pictures(vec![(img.to_string_lossy().into_owned(), PictureType::CoverFront.as_u8())])),
+        ];
+        write(&p, &fields).unwrap();
+        let t = read(&p).unwrap();
+        assert_eq!((t.title.as_deref(), t.year, t.track), (Some("New"), Some(1992), Some(4)));
+        assert_eq!((t.artists, t.album_artists), (vec!["Singer".to_string()], vec!["Various".to_string()]));
+        assert_eq!(read_cover(&p).unwrap().len(), 1);
+        // The INFO tag goes along.
+        let tagged = Probe::open(&p).unwrap().read().unwrap();
+        let info = tagged.tag(TagType::RiffInfo).unwrap();
+        assert_eq!((info.title().as_deref(), info.year(), info.track()), (Some("New"), Some(1992), Some(4)));
+        write(&p, &[(Field::Year, Value::Number(None))]).unwrap();
+        let tagged = Probe::open(&p).unwrap().read().unwrap();
+        assert_eq!(tagged.tag(TagType::RiffInfo).unwrap().year(), None);
         let _ = std::fs::remove_dir_all(dir);
     }
 

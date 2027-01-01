@@ -430,6 +430,7 @@ fun SongSheet(song: Long, row: Long?, go: Go, onClose: () -> Unit) {
                 Line(Ic.Sound, say.sound, "") { close { go.sound() } }
                 Line(Ic.Moon, say.sleepTimer, "") { close { go.sleep() } }
             }
+            Line(Ic.Edit, say.editTags, "") { close { go.tags(menu.id) } }
             Line(Ic.Info, say.details, "") { close { go.details(menu.id) } }
             if (row != null) Line(Ic.Close, say.removeFromPlaylist, "") { close { app.send(Action.RemoveFromPlaylist(row)) } }
         }
@@ -449,7 +450,7 @@ private fun Quick(ic: Ic, text: String, modifier: Modifier, onClick: () -> Unit)
 }
 
 @Composable
-private fun Line(ic: Ic, text: String, about: String, onClick: () -> Unit) {
+fun Line(ic: Ic, text: String, about: String, onClick: () -> Unit) {
     Row(Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onClick).heightIn(min = 56.dp).padding(horizontal = 20.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
         Pic(ic, 22.dp, paint.quiet)
         Words(text, 16.sp, FontWeight.Medium)
