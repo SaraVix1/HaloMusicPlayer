@@ -187,7 +187,14 @@ texts! {
 
     // Sound
     sound: "Sound",
-    sound_about: "Equalizer, stereo width, crossfade",
+    sound_about: "Bass, treble, equalizer, crossfade",
+    book_sound_about: "Voice clarity, equalizer, stereo width",
+    bass: "Bass",
+    treble: "Treble",
+    clarity: "Voice clarity",
+    clarity_about: "Less rumble, clearer words",
+    compare: "Hold to hear the original",
+    comparing: "Original sound",
     equalizer: "Equalizer",
     save_preset: "Save as preset",
     delete_preset: "Delete preset",

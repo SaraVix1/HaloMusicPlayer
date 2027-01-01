@@ -519,7 +519,7 @@ private fun BookSettingsPage(room: PaddingValues, onBack: () -> Unit, onAppearan
         )
         Together(
             { SettingRow(Ic.Palette, say.appearance, say.appearanceAbout, onAppearance, end = more) },
-            { SettingRow(Ic.Sound, say.sound, say.soundAbout, onSound, end = more) },
+            { SettingRow(Ic.Sound, say.sound, say.bookSoundAbout, onSound, end = more) },
         )
     }
     if (adding) FolderSheet({ it.otherBookFolders() }, { adding = false }) { app.send(BookAction.AddFolder(it)) }

@@ -158,6 +158,13 @@ pub enum Action {
     /// Plays `song` from a line of its lyrics.
     PlayFrom { song: i64, ms: u64 },
     TurnLyrics { source: String, on: bool },
+    /// Of music, in dB.
+    SetBass { db: f32 },
+    SetTreble { db: f32 },
+    /// Of audiobooks. `choice`: from 0.
+    SetClarity { choice: u32 },
+    /// As recorded while this is on.
+    Compare { on: bool },
     /// `books`, here and below: the audiobooks' equalizer, not the music's.
     TurnEqualizer { books: bool, on: bool },
     /// `band`: from 0, the lowest.
@@ -767,6 +774,10 @@ fn act(app: &Backend, action: Action, listener: &Arc<dyn Listener>) -> Result<()
             player::seek_to(b(), ms)
         }
         Action::TurnLyrics { source, on } => words_of::set_source_enabled(app.db(), source, on).map(|()| listener.library()),
+        Action::SetBass { db } => sound::set_tone(Some(db), None, app).map(|()| listener.sound()),
+        Action::SetTreble { db } => sound::set_tone(None, Some(db), app).map(|()| listener.sound()),
+        Action::SetClarity { choice } => sound::set_clarity(choice, app).map(|()| listener.sound()),
+        Action::Compare { on } => { eq::compare(app.player(), on); Ok(()) }
         Action::TurnEqualizer { books, on } => sound::turn(sound::of(books), on, app).map(|()| listener.sound()),
         Action::SetBand { books, band, db } => sound::set_band(sound::of(books), band, db, app).map(|()| listener.sound()),
         Action::PickPreset { books, preset } => sound::choose(sound::of(books), preset, app).map(|()| listener.sound()),

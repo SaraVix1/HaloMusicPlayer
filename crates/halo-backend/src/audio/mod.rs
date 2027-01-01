@@ -985,6 +985,62 @@ mod tests {
         }
     }
 
+    #[test]
+    fn bass_treble_and_clarity_do_what_they_say() {
+        let state = Arc::new(eq::EqState::new());
+        // Also with the equalizer off.
+        state.set_bypass(true);
+        for db in [10.0, 5.0, -10.0] {
+            state.set_tone([db, 0.0]);
+            assert!((heard(30.0, &state) - db).abs() < 0.3, "bass {db}: {}", heard(30.0, &state));
+            assert!(heard(1000.0, &state).abs() < 0.3 && heard(8000.0, &state).abs() < 0.1, "only the bass");
+            state.set_tone([0.0, db]);
+            assert!((heard(18_000.0, &state) - db).abs() < 0.3, "treble {db}: {}", heard(18_000.0, &state));
+            assert!(heard(1000.0, &state).abs() < 0.3 && heard(60.0, &state).abs() < 0.1, "only the treble");
+        }
+        state.set_tone([0.0; 2]);
+        let mut before = 0.0;
+        for clarity in [eq::Clarity::Normal, eq::Clarity::Strong] {
+            state.set_clarity(clarity);
+            assert!(heard(40.0, &state) < before - 3.0, "less rumble");
+            assert!(heard(3000.0, &state) > -before / 2.0 + 2.0, "more consonants");
+            before = heard(40.0, &state);
+        }
+        state.set_compare(true);
+        assert!(heard(40.0, &state).abs() < 0.01, "as recorded");
+    }
+
+    /// Settings changed while a tone plays: no click, and as recorded is exactly that.
+    #[test]
+    fn a_changed_setting_glides() {
+        let wave = |i: usize| (i as f32 / 48_000.0 * 100.0 * std::f32::consts::TAU).sin() * 0.3;
+        let tone: Vec<i16> = (0..96_000).flat_map(|i| [(wave(i) * 32_768.0) as i16, (wave(i) * 9_000.0) as i16]).collect();
+        let recorded: Vec<f32> = tone.iter().map(|s| *s as f32 / 32_768.0).collect();
+        let state = Arc::new(eq::EqState::new());
+        let source = Box::new(rodio::buffer::SamplesBuffer::new(2, 48_000, tone));
+        let (mut out, _) = decode_resampled(source, 48_000, Arc::default(), Arc::clone(&state), Arc::default(), 0, SpeedControl::new()).unwrap();
+        let mut heard: Vec<f32> = vec![];
+        for part in 0..4 {
+            match part {
+                1 => {
+                    state.set_tone([10.0, -10.0]);
+                    state.set_stereo_enabled(true);
+                    state.set_stereo_width(2.0);
+                }
+                2 => state.set_compare(true),
+                3 => state.set_compare(false),
+                _ => {}
+            }
+            heard.extend(out.by_ref().take(48_000));
+        }
+        assert!(heard[..46_000] == recorded[..46_000], "nothing set");
+        assert!(heard[120_000..143_000] == recorded[120_000..143_000], "compared");
+        assert!(heard[150_000..].iter().fold(0f32, |a, s| a.max(s.abs())) > 0.6, "boosted again");
+        // A 100 Hz wave of this size is smooth: a click sticks out of it.
+        let bend = heard.chunks(2).map(|f| f[0]).collect::<Vec<_>>().windows(3).map(|w| (w[0] - 2.0 * w[1] + w[2]).abs()).fold(0f32, f32::max);
+        assert!(bend < 0.002, "{bend}");
+    }
+
     /// Plays HALO_CLICK_FILE and seeks about in it, for recording what comes out
     /// (HAZARDS, "Clicks when seeking"). HALO_CLICK_PHONE=1: the way a phone does it.
     #[test]

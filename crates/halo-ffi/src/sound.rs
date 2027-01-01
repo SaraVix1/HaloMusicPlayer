@@ -1,7 +1,8 @@
-//! The Sound page: equalizer, stereo width, crossfade, one sound per output.
-//! Halo Music's sets the music, Halo Books' the audiobooks.
+//! The Sound page: bass and treble (music) or voice clarity (audiobooks) first,
+//! then the equalizer, stereo width, crossfade, one sound per output. Halo
+//! Music's sets the music, Halo Books' the audiobooks.
 
-use halo_backend::audio::eq::{Sound, MAX_GAIN_DB, STEREO_WIDTH_DEFAULT, STEREO_WIDTH_MAX};
+use halo_backend::audio::eq::{Clarity, Sound, MAX_GAIN_DB, MAX_TONE_DB, STEREO_WIDTH_DEFAULT, STEREO_WIDTH_MAX};
 use halo_backend::commands::eq::{self, EqConfig, UserPreset};
 use halo_backend::commands::player;
 use halo_backend::Backend;
@@ -40,8 +41,28 @@ pub struct Dial {
     pub step: f32,
 }
 
+#[derive(Debug, PartialEq, uniffi::Record)]
+pub struct Tone {
+    pub bass: Dial,
+    pub treble: Dial,
+}
+
+/// One of a few.
+#[derive(Debug, PartialEq, uniffi::Record)]
+pub struct OneOf {
+    pub names: Vec<String>,
+    pub chosen: u32,
+}
+
 #[derive(Debug, uniffi::Record)]
 pub struct SoundView {
+    /// In dB. `None` for books.
+    pub tone: Option<Tone>,
+    /// `None` for music.
+    pub clarity: Option<OneOf>,
+    /// Something is set: the original sounds different.
+    pub changed: bool,
+    /// The equalizer.
     pub on: bool,
     pub presets: Vec<PresetView>,
     pub chosen: Option<u32>,
@@ -103,7 +124,11 @@ pub fn view(of: Sound, app: &Backend) -> Result<SoundView, String> {
     let device = eq::get_current_device_name().unwrap_or_else(|| "This phone".into());
     let profile = eq::has_profile(app.db(), of);
     let sound = if cfg.bypass { "equalizer off".into() } else { now.as_ref().map(|(_, n)| n.clone()).unwrap_or_default() };
+    let tone = |at| Dial { min: -MAX_TONE_DB, at, max: MAX_TONE_DB, step: 1.0 };
     Ok(SoundView {
+        tone: (of == Sound::Music).then(|| Tone { bass: tone(cfg.tone[0]), treble: tone(cfg.tone[1]) }),
+        clarity: (of == Sound::Book).then(|| OneOf { names: Clarity::ALL.map(|c| c.name().into()).into(), chosen: cfg.clarity as u32 }),
+        changed: cfg.changes(),
         on: !cfg.bypass,
         bands: eq::BAND_LABELS.iter().zip(cfg.bands).map(|(l, db)| Band { label: (*l).into(), name: format!("{l} Hz"), db }).collect(),
         max_db: MAX_GAIN_DB,
@@ -121,7 +146,7 @@ pub fn view(of: Sound, app: &Backend) -> Result<SoundView, String> {
             Sound::Book => None,
         },
         profile,
-        output: if profile { format!("{device}: {sound}") } else { format!("{device}: shares the general equalizer") },
+        output: if profile { format!("{device}: {sound}") } else { format!("{device}: shares the general sound") },
     })
 }
 
@@ -144,6 +169,18 @@ pub fn set_band(of: Sound, band: u32, db: f32, app: &Backend) -> Result<(), Stri
     keep(of, app)
 }
 
+/// `None` leaves it as it is.
+pub fn set_tone(bass: Option<f32>, treble: Option<f32>, app: &Backend) -> Result<(), String> {
+    let now = eq::get_eq(app.db(), Sound::Music)?.tone;
+    eq::set_eq_tone(app.db(), app.player(), Sound::Music, [bass.unwrap_or(now[0]), treble.unwrap_or(now[1])])?;
+    keep(Sound::Music, app)
+}
+
+pub fn set_clarity(choice: u32, app: &Backend) -> Result<(), String> {
+    let clarity = Clarity::ALL.get(choice as usize).copied().unwrap_or_default();
+    eq::set_eq_clarity(app.db(), app.player(), Sound::Book, clarity)
+}
+
 /// 1 is as recorded: nothing to do then.
 pub fn set_width(of: Sound, times: f32, app: &Backend) -> Result<(), String> {
     eq::set_eq_stereo(app.db(), app.player(), of, (times - STEREO_WIDTH_DEFAULT).abs() > 0.01, times)
@@ -161,12 +198,8 @@ pub fn own_output(of: Sound, on: bool, app: &Backend) -> Result<(), String> {
     eq::delete_device_eq_profile(app.db(), app.player(), of, name).map(|_| ())
 }
 
-/// An output with a sound of its own remembers each change.
 fn keep(of: Sound, app: &Backend) -> Result<(), String> {
-    if eq::has_profile(app.db(), of) {
-        eq::save_device_eq_profile(app.db(), app.player(), of)?;
-    }
-    Ok(())
+    eq::keep_profile(app.db(), app.player(), of)
 }
 
 /// "+4", "−1.5", "0"
@@ -202,7 +235,7 @@ mod tests {
     use super::*;
 
     fn cfg(bands: [f32; 10]) -> EqConfig {
-        EqConfig { bypass: false, bands, stereo: false, stereo_width: 1.0, dynamic: false }
+        EqConfig { bypass: false, bands, stereo: false, stereo_width: 1.0, dynamic: false, tone: [0.0; 2], clarity: Clarity::Off }
     }
 
     fn chosen(bands: [f32; 10], own: &[UserPreset], custom: Option<[f32; 10]>) -> (String, usize) {
@@ -214,15 +247,15 @@ mod tests {
     fn the_chosen_preset() {
         let mut mine = [0.0; 10];
         mine[2] = 5.0;
-        assert_eq!(chosen([0.0; 10], &[], None), ("Flat".into(), 10));
-        assert_eq!(chosen(eq::PRESETS[6].1, &[], None), ("Bass boost".into(), 10));
-        assert_eq!(chosen(mine, &[], Some(mine)), ("Custom".into(), 11));
+        assert_eq!(chosen([0.0; 10], &[], None), ("Flat".into(), 11));
+        assert_eq!(chosen(eq::PRESETS[6].1, &[], None), ("Bass boost".into(), 11));
+        assert_eq!(chosen(mine, &[], Some(mine)), ("Custom".into(), 12));
         // Another one is chosen: the own curve can be had back.
-        assert_eq!(chosen([0.0; 10], &[], Some(mine)), ("Flat".into(), 11));
+        assert_eq!(chosen([0.0; 10], &[], Some(mine)), ("Flat".into(), 12));
         // Saved: "Custom" would be the same again.
         let car = [UserPreset { id: 7, name: "Car".into(), bands: mine }];
-        assert_eq!(chosen(mine, &car, Some(mine)), ("Car".into(), 11));
-        assert_eq!(chosen([0.0; 10], &car, Some(mine)), ("Flat".into(), 11));
+        assert_eq!(chosen(mine, &car, Some(mine)), ("Car".into(), 12));
+        assert_eq!(chosen([0.0; 10], &car, Some(mine)), ("Flat".into(), 12));
     }
 
     #[test]
