@@ -73,5 +73,30 @@
                 <action android:name="androidx.media3.session.MediaSessionService" />
             </intent-filter>
         </service>
+        <!-- Home-screen widgets. -->
+        <receiver
+            android:name=".MusicWidget"
+            android:exported="false"
+            android:label="Halo Music">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_music" />
+        </receiver>
+        <!-- There while Halo Books is. -->
+        <receiver
+            android:name=".BooksWidget"
+            android:enabled="false"
+            android:exported="false"
+            android:label="Halo Books">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_books" />
+        </receiver>
     </application>
 </manifest>

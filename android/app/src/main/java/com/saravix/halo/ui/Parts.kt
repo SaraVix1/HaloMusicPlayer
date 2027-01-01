@@ -44,6 +44,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -123,7 +124,25 @@ import uniffi.halo_ffi.Tab
 val app: App @Composable get() = LocalContext.current.applicationContext as App
 
 /** A phone held sideways. */
-val lowScreen: Boolean @Composable get() = LocalConfiguration.current.screenHeightDp < 500
+val lowScreen: Boolean @Composable get() = LocalConfiguration.current.run { screenHeightDp < 500 && screenWidthDp >= 560 }
+
+/** How much room the window has: a phone (also sideways), a tablet upright or an unfolded phone, a tablet sideways. */
+enum class Space { Phone, Middle, Wide }
+
+val space: Space @Composable get() = LocalConfiguration.current.run {
+    if (screenHeightDp < 500 || screenWidthDp < 600) Space.Phone else if (screenWidthDp < 1000) Space.Middle else Space.Wide
+}
+
+/** What the page has of it, in dp. */
+val LocalPageWidth = compositionLocalOf<Int?> { null }
+val pageWidth: Int @Composable get() = LocalPageWidth.current ?: LocalConfiguration.current.screenWidthDp
+
+/** Wider, lines of text and rows with a switch at the end are hard to follow. */
+val READABLE = 720.dp
+
+/** Grows with the phone's text size, but only to [most] times: where there is no room for more. */
+@Composable
+fun capped(size: TextUnit, most: Float): TextUnit = LocalDensity.current.fontScale.let { if (it > most) size * (most / it) else size }
 
 /** What Rust answers, asked again when one of [keys] changes; the old answer stays until then. */
 @Composable
@@ -150,7 +169,7 @@ fun Words(
 
 // ── Covers ───────────────────────────────────────────────────────────────────
 
-private object Covers {
+object Covers {
     val kept = object : LruCache<String, Bitmap>((Runtime.getRuntime().maxMemory() / 6).toInt()) {
         override fun sizeOf(key: String, value: Bitmap) = value.byteCount
     }
@@ -236,24 +255,24 @@ fun PlayButton(playing: Boolean, size: Dp, back: Color, color: Color, modifier: 
 
 /** The large title of the main pages. */
 @Composable
-fun BigTitle(text: String, actions: @Composable RowScope.() -> Unit) {
+fun BigTitle(text: String, size: TextUnit = if (look.material) 34.sp else 28.sp, actions: @Composable RowScope.() -> Unit) {
     if (look.material) {
         Column(Modifier.padding(horizontal = 4.dp)) {
             Row(Modifier.fillMaxWidth().height(56.dp), Arrangement.End, Alignment.CenterVertically, actions)
-            Words(text, 34.sp, FontWeight.SemiBold, modifier = Modifier.padding(12.dp, 4.dp, 12.dp, 14.dp).semantics { heading() })
+            Words(text, size, FontWeight.SemiBold, modifier = Modifier.padding(12.dp, 4.dp, 12.dp, 14.dp).semantics { heading() })
         }
     } else {
         Row(Modifier.heightIn(min = 72.dp).padding(start = 20.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Words(text, 28.sp, FontWeight.SemiBold, lines = 2, modifier = Modifier.weight(1f).semantics { heading() })
+            Words(text, size, FontWeight.SemiBold, lines = 2, modifier = Modifier.weight(1f).semantics { heading() })
             actions()
         }
     }
 }
 
 @Composable
-fun BackBar(title: String, onBack: () -> Unit, actions: @Composable RowScope.() -> Unit = {}) {
+fun BackBar(title: String, onBack: (() -> Unit)?, actions: @Composable RowScope.() -> Unit = {}) {
     Row(Modifier.heightIn(min = 64.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        IconBtn(Ic.Back, say.back, onClick = onBack)
+        if (onBack != null) IconBtn(Ic.Back, say.back, onClick = onBack) else Gap(12.dp)
         Words(title, if (look.material) 22.sp else 20.sp, if (look.material) FontWeight.Medium else FontWeight.SemiBold, modifier = Modifier.weight(1f).padding(start = 4.dp).semantics { heading() })
         actions()
     }

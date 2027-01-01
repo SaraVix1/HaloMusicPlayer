@@ -1,5 +1,7 @@
 package com.saravix.halo.ui
 
+import android.graphics.Bitmap
+import android.graphics.Paint
 import android.provider.Settings
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.size
@@ -10,12 +12,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asAndroidPath
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.core.graphics.applyCanvas
+import androidx.core.graphics.createBitmap
 import uniffi.halo_ffi.Repeat
 
 /** Lucide's outlines (ISC license, lucide.dev) in Modern; Google's Material icons, rounded (Apache 2.0), in Material 3. */
@@ -239,6 +244,21 @@ enum class Ic(private val material: String, private vararg val lucide: String) {
     private val solid by lazy { lines(true) }
 
     fun image(material: Boolean, filled: Boolean) = if (material) rounded else if (filled) solid else outline
+
+    /** Only its shape, for what isn't drawn by Compose: that gives it the colour. */
+    fun bitmap(px: Int, material: Boolean, filled: Boolean): Bitmap {
+        val pen = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.WHITE
+            style = if (material) Paint.Style.FILL else if (filled) Paint.Style.FILL_AND_STROKE else Paint.Style.STROKE
+            strokeWidth = 1.8f
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+        }
+        return createBitmap(px, px, Bitmap.Config.ALPHA_8).applyCanvas {
+            scale(px / 24f, px / 24f)
+            (if (material) listOf(this@Ic.material) else lucide.asList()).forEach { drawPath(PathParser().parsePathString(it).toPath().asAndroidPath(), pen) }
+        }
+    }
 
     private fun lines(filled: Boolean) = image {
         lucide.forEach {

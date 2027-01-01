@@ -55,7 +55,11 @@ fun LastfmPage(go: Go, room: PaddingValues) {
 
 /** In now playing, while signed in; its place is kept either way. */
 @Composable
-fun HeartBtn(song: Long) = Box(Modifier.width(SIDE)) { key(song) { Heart(song) } }
+fun HeartBtn(song: Long) = Box(Modifier.width(SIDE)) { HeartOnly(song) }
+
+/** Takes no room without Last.fm. */
+@Composable
+fun HeartOnly(song: Long) = key(song) { Heart(song) }
 
 @Composable
 private fun Heart(song: Long) {

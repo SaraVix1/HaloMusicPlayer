@@ -78,10 +78,52 @@ fn status(app: &Backend) -> LastFmStatus {
     lastfm::lastfm_get_status(app.state::<LastFmState>())
 }
 
+/// The song whose heart is known, for the widgets: they ask often.
+static HEART: Mutex<Option<(i64, bool)>> = Mutex::new(None);
+
+fn known(song: i64) -> Option<bool> {
+    HEART.lock().unwrap().filter(|(id, _)| *id == song).map(|(_, on)| on)
+}
+
 /// `None`: there is no heart to show.
 pub fn loved(song: i64, app: &Backend) -> Option<bool> {
     // (Last.fm can't be reached: as if it weren't loved.)
-    status(app).connected.then(|| lastfm::lastfm_is_loved(app.clone(), app.state::<LastFmState>(), song).unwrap_or(false))
+    let on = status(app).connected.then(|| lastfm::lastfm_is_loved(app.clone(), app.state::<LastFmState>(), song).unwrap_or(false))?;
+    *HEART.lock().unwrap() = Some((song, on));
+    Some(on)
+}
+
+/// As [`loved`], without waiting: not loved until Last.fm has answered
+/// ([`Listener::widgets`]).
+pub fn loved_later(song: i64, app: &Backend, listener: &Arc<dyn Listener>) -> Option<bool> {
+    if !status(app).connected {
+        return None;
+    }
+    if let Some(on) = known(song) {
+        return Some(on);
+    }
+    *HEART.lock().unwrap() = Some((song, false));
+    let (app, listener) = (app.clone(), Arc::clone(listener));
+    let _ = std::thread::Builder::new().name("halo-heart".into()).spawn(move || {
+        if loved(song, &app) == Some(true) {
+            listener.widgets(false);
+        }
+    });
+    Some(false)
+}
+
+/// The other way round than it is.
+pub fn love_or_not(song: i64, app: &Backend, listener: &Arc<dyn Listener>) -> Result<(), String> {
+    aside(app, listener, move |app, _| {
+        let on = !known(song).or_else(|| loved(song, app)).unwrap_or(false);
+        set_love(song, on, app)
+    })
+}
+
+fn set_love(song: i64, on: bool, app: &Backend) -> Result<(), String> {
+    lastfm::lastfm_love(app.clone(), app.state::<LastFmState>(), song, on)?;
+    *HEART.lock().unwrap() = Some((song, on));
+    Ok(())
 }
 
 /// Everything here asks Last.fm: on a thread of its own.
@@ -94,13 +136,14 @@ fn aside(app: &Backend, listener: &Arc<dyn Listener>, what: impl FnOnce(&Backend
                 listener.problem(e);
             }
             listener.lastfm();
+            listener.widgets(false);
         })
         .map(|_| ())
         .map_err(|e| e.to_string())
 }
 
 pub fn love(song: i64, on: bool, app: &Backend, listener: &Arc<dyn Listener>) -> Result<(), String> {
-    aside(app, listener, move |app, _| lastfm::lastfm_love(app.clone(), app.state::<LastFmState>(), song, on))
+    aside(app, listener, move |app, _| set_love(song, on, app))
 }
 
 /// A step of sign-in `n`; false: that one is over.
@@ -170,6 +213,7 @@ pub fn log_out(app: &Backend, listener: &Arc<dyn Listener>) -> Result<(), String
     new_sign_in(SignIn::No);
     let done = lastfm::lastfm_logout(app.clone(), app.state::<LastFmState>());
     listener.lastfm();
+    listener.widgets(false);
     done
 }
 

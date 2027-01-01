@@ -105,7 +105,7 @@ fun PlaylistsPage(go: Go, room: PaddingValues) {
                 IconBtn(Ic.Plus, say.newList) { open = true }
                 Menu(open, { open = false }, listOf(say.newPlaylist, say.newSmartPlaylist)) { new = it + 1 }
             }
-            if (look.material) IconBtn(Ic.Settings, say.settings, onClick = go::settings)
+            if (look.material && space == Space.Phone) IconBtn(Ic.Settings, say.settings, onClick = go::settings)
         }
         Chips(pick.playlists.map { it.name }, at) { at = it }
         Gap(8.dp)

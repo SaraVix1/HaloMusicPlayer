@@ -1,7 +1,11 @@
 package com.saravix.halo
 
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
@@ -22,10 +26,13 @@ import com.google.common.util.concurrent.SettableFuture
 import java.io.File
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import uniffi.halo_ffi.Action
 import uniffi.halo_ffi.BookKeys
 import uniffi.halo_ffi.PlayerView
@@ -56,6 +63,31 @@ class PlaybackService : MediaSessionService() {
         }
     }
 
+    /** A widget's button. Android wants a notification at once; Halo's own takes its place when the music plays. */
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val press = pressOf(intent) ?: return super.onStartCommand(intent, flags, startId)
+        val channel = DefaultMediaNotificationProvider.DEFAULT_CHANNEL_ID
+        getSystemService(NotificationManager::class.java).createNotificationChannel(
+            NotificationChannel(channel, getString(DefaultMediaNotificationProvider.DEFAULT_CHANNEL_NAME_RESOURCE_ID), NotificationManager.IMPORTANCE_LOW),
+        )
+        startForeground(
+            DefaultMediaNotificationProvider.DEFAULT_NOTIFICATION_ID,
+            Notification.Builder(this, channel).setSmallIcon(R.drawable.ic_playing).build(), ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
+        )
+        val app = application as App
+        scope.launch {
+            withTimeoutOrNull(START) {
+                app.halo.filterNotNull().first()
+                app.send(Action.Widget(press))
+                // (Also when it played before: this notification has replaced the good one.)
+                delay(300)
+                app.controls.first { it?.isPlaying == true }
+            }
+            if (app.controls.value?.isPlaying == true) triggerNotificationUpdate() else stopForeground(STOP_FOREGROUND_REMOVE)
+        }
+        return super.onStartCommand(intent, flags, startId)
+    }
+
     private fun seconds(book: BookKeys) = listOf(
         CommandButton.Builder(
             when (book.backS) { 5u -> CommandButton.ICON_SKIP_BACK_5; 10u -> CommandButton.ICON_SKIP_BACK_10; 15u -> CommandButton.ICON_SKIP_BACK_15; 30u -> CommandButton.ICON_SKIP_BACK_30; else -> CommandButton.ICON_SKIP_BACK },
@@ -74,6 +106,9 @@ class PlaybackService : MediaSessionService() {
         super.onDestroy()
     }
 }
+
+/** So long the music may take to start. */
+private const val START = 8000L
 
 /** The player in Rust, in the form Android's controls know. */
 @OptIn(UnstableApi::class)

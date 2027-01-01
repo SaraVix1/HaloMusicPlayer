@@ -64,18 +64,19 @@ import uniffi.halo_ffi.LyricsView
 import uniffi.halo_ffi.SourceView
 import uniffi.halo_ffi.lyricLine
 
-/** [chosen]: whose lyrics; null: of the song that plays, whichever it is. */
+/** [chosen]: whose lyrics; null: of the song that plays, whichever it is. [start]: only to search others (1) or to edit them (2). */
 @Composable
-fun LyricsPage(chosen: Long?, onSettings: () -> Unit, onClose: () -> Unit) {
+fun LyricsPage(chosen: Long?, onSettings: () -> Unit, start: Int = 0, onClose: () -> Unit) {
     val app = app
     val player by app.player.collectAsStateWithLifecycle()
     val song = chosen ?: player?.now?.song ?: return LaunchedEffect(Unit) { onClose() }
-    var part by rememberSaveable(song) { mutableIntStateOf(0) }
-    BackHandler { if (part > 0) part = 0 else onClose() }
+    var part by rememberSaveable(song) { mutableIntStateOf(start) }
+    fun back() { if (part != start) part = start else onClose() }
+    BackHandler { back() }
     Column(Modifier.fillMaxSize().background(paint.back).pointerInput(Unit) {}.systemBarsPadding().imePadding()) {
         when (part) {
-            1 -> SearchLyrics(song) { part = 0 }
-            2 -> EditLyrics(song) { part = 0 }
+            1 -> SearchLyrics(song, ::back)
+            2 -> EditLyrics(song, ::back)
             else -> {
                 BackBar(say.lyrics, onClose) {
                     IconBtn(Ic.Search, say.searchLyrics) { part = 1 }
@@ -87,8 +88,9 @@ fun LyricsPage(chosen: Long?, onSettings: () -> Unit, onClose: () -> Unit) {
     }
 }
 
+/** [beside]: in the player on a tablet's right, which shows the song itself. */
 @Composable
-private fun ColumnScope.Reading(song: Long, onSettings: () -> Unit) {
+fun ColumnScope.Reading(song: Long, onSettings: () -> Unit, beside: Boolean = false) {
     val app = app
     val halo by app.halo.collectAsStateWithLifecycle()
     val changes by app.changes.collectAsStateWithLifecycle()
@@ -106,10 +108,10 @@ private fun ColumnScope.Reading(song: Long, onSettings: () -> Unit) {
     val view = online ?: local
     val v = player
     val now = v?.now?.takeIf { it.song == song }
-    if (v != null && now != null) NowStrip(v, now) else Strip(view.cover, view.title, view.about, null) { color ->
+    if (beside) Unit else if (v != null && now != null) NowStrip(v, now) else Strip(view.cover, view.title, view.about, null) { color ->
         IconBtn(Ic.Play, say.play, color = color, filled = true) { app.send(Action.PlaySong(song)) }
     }
-    Gap(8.dp)
+    if (!beside) Gap(8.dp)
     val empty = view.empty
     when {
         empty != null -> {
@@ -120,12 +122,12 @@ private fun ColumnScope.Reading(song: Long, onSettings: () -> Unit) {
             }
         }
         view.looking != null -> Box(Modifier.weight(1f).fillMaxWidth(), Alignment.Center) { Words(view.looking.orEmpty(), 16.sp, color = paint.quiet) }
-        else -> Lines(view, if (now != null) v?.positionMs else null)
+        else -> Lines(view, if (now != null) v?.positionMs else null, if (beside) 0.75f else 1f)
     }
 }
 
 @Composable
-private fun ColumnScope.Lines(view: LyricsView, position: ULong?) {
+private fun ColumnScope.Lines(view: LyricsView, position: ULong?, times: Float) {
     val app = app
     val list = rememberLazyListState()
     val starts = remember(view) { view.lines.map { it.startMs } }
@@ -142,12 +144,12 @@ private fun ColumnScope.Lines(view: LyricsView, position: ULong?) {
             if (view.synced) {
                 val on = i == at
                 Words(
-                    l.text, if (on) 28.sp else 24.sp, if (on) FontWeight.Bold else FontWeight.SemiBold, if (on) paint.main else paint.quiet,
+                    l.text, (if (on) 28.sp else 24.sp) * times, if (on) FontWeight.Bold else FontWeight.SemiBold, if (on) paint.main else paint.quiet,
                     Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { follow = true; app.send(Action.PlayFrom(view.song, l.startMs)) }
                         .semantics { selected = on }.padding(12.dp, 10.dp),
                     lines = 12,
                 )
-            } else Words(l.text, 18.sp, modifier = Modifier.padding(12.dp, 5.dp), lines = 40)
+            } else Words(l.text, if (times < 1f) 15.sp else 18.sp, modifier = Modifier.padding(12.dp, 5.dp), lines = 40)
         }
     }
     Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(24.dp, 6.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {

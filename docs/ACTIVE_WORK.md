@@ -20,7 +20,9 @@ Every desktop feature on the phone, Android 12 and newer. Two looks, switchable 
 5. In two parts:
    1. **Tag editor, covers** (branch `feat/android-tags`): Edit tags for a song, an album, a book; cover from the phone, online, a web address or the song, with crop; undo; Settings → Covers (shrink, restore). Android asks before each change (HAZARDS). The editor's rules are shared with the desktop (`commands/tag_form.rs`). Tried on Android 12 and 37 emulators; left: a real phone, files on an SD card.
    2. **Composers, folders, "Open with"** (branch `feat/android-folders`): Library tabs Composers, Album artists, Years, Folders; composer photos and credits; Settings → Library (folders, missing songs, tags again, separators); songs from other apps play without being added (HAZARDS), Home asks about their folder. Left out: watching folders (battery), the extension list. Tried on Android 12 and 37 emulators; left: WhatsApp, a phone's own Files app, an SD card.
-6. Widget, tablets, updater, accessibility, signed APKs on GitHub.
+6. **First public version**, in two parts:
+   1. **Widgets, tablets** (branch `feat/android-widgets-tablets`): one Halo Music widget that changes its form with its size, one for Halo Books (`halo-ffi/src/widget.rs`, `Widgets.kt`, HAZARDS). Tablets: pages on the left, now playing with Up next and Lyrics on the right (from 1000 dp), or the bar below (600 to 1000 dp); Halo Books in two halves. The release APK is 10 MB. Tried on Android 12 and 37 emulators at phone, foldable and tablet sizes; left: a phone's own home screen, a real tablet.
+   2. Next: updater, signed APKs on GitHub, accessibility check of the whole app.
 Later: Android Auto, moving the library over from the desktop.
 
 ### 15. Auto update (merged 31 Dec, PR #27; Windows .exe / .msi and .rpm still to be tried before the release)

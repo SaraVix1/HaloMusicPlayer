@@ -31,6 +31,8 @@ android {
         // JNA brings more, which the backend isn't built for.
         ndk.abiFilters += wanted
     }
+    // Packed in the APK: a third less to download from GitHub.
+    packaging { jniLibs { useLegacyPackaging = true } }
     buildTypes {
         release {
             isMinifyEnabled = true

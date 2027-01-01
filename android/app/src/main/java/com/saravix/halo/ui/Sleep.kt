@@ -64,6 +64,10 @@ fun SleepBtn(onOpen: () -> Unit) {
     }
 }
 
+/** Only what is left, while the timer runs. */
+@Composable
+fun SleepLeft() { if (sleeping() != null) SleepBtn {} }
+
 @Composable
 private fun sleeping(): Sleeping? {
     val sleeps by app.sleeps.collectAsStateWithLifecycle()
