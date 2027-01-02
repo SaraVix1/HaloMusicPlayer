@@ -19,15 +19,17 @@ by [SignPath Foundation](https://signpath.org).
   `main` branch or a `v*` release tag.
 - Built on GitHub-hosted runners, from the source in this public repository,
   with no manual steps. Branch test builds are never signed.
-- Nothing else is signed: not the Linux or macOS packages, and not any file
-  that did not come out of that workflow.
+- Nothing else is signed with this certificate: not the Linux or macOS
+  packages, and not any file that did not come out of that workflow. (The
+  Android APKs are signed by the same workflow with Halo's own key, as Android
+  asks.)
 
 ## Roles
 
 | Role | Who |
 |---|---|
 | Committers and reviewers | [SaraVix1](https://github.com/SaraVix1) |
-| Release approver | [SaraVix1](https://github.com/SaraVix1) — a release is started by hand (**Actions → Release → Run workflow** on `main`) or by pushing a `v*` tag |
+| Release approver | [SaraVix1](https://github.com/SaraVix1) — a release is started by hand (**Actions → Release stable → Run workflow** on `dev`, which moves `main` up to it) or by pushing a `v*` tag |
 
 All accounts involved (GitHub, SignPath) use multi-factor authentication.
 
@@ -38,15 +40,23 @@ SignPath. It contacts other services only for features you use:
 
 - **Last.fm** — scrobbling, now playing and loving tracks, after you sign in
   to your own account in the browser.
-- **Lyrics** — LRCLIB, lyrics.ovh and JioSaavn, when you search for lyrics:
-  the song's title, artist and album are sent.
-- **Cover art search** — MusicBrainz and the Cover Art Archive, when you
-  search for a cover: artist and album names are sent.
+- **Lyrics** — LRCLIB and lrc.red, while the lyrics are on screen and the song
+  has none, and when you search for lyrics: the song's title, artist, album and
+  length are sent, or the words you search for. Turn each off in
+  **Settings → Lyrics**.
+- **Cover art search** — Apple's iTunes catalogue, MusicBrainz and the Cover Art
+  Archive, when you search for a cover: artist and album names are sent. If you
+  paste a picture's address, Halo fetches it from there.
 - **Composer photos** — MusicBrainz, Wikidata / Wikimedia Commons and Deezer,
   when a composer is shown: the composer's name is sent. This is on by default;
-  turn it off in **Settings → Library → Download composer images**.
+  turn it off in **Settings → Library → Download composer images** (on Android
+  **Composer photos**).
+- **Updates** — GitHub, once a day, to see whether there is a newer version, and
+  to download it when you say so: nothing about you or your music is sent. This
+  is on by default; turn it off in **Settings → General → Updates** (on Android
+  **Settings → Updates**).
 
-No other data leaves your computer.
+No other data leaves your computer or phone.
 
 ## Third-party code
 

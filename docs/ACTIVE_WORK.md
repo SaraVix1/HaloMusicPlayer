@@ -2,7 +2,7 @@
 
 The one place for what's planned, in flight and next. Keep entries short; when an item ships, move it to **Done** as a single line (details live in the commits and in [HAZARDS.md](HAZARDS.md) where they matter).
 
-**Status (17 Dec 2026):** Halo is fully migrated to iced; roadmap items 1–7 and 10–12 are done. Waiting: Windows signing (8), small UI tweaks (9). Latest release: **v0.1.8** (17 Dec).
+**Status (17 Dec 2026):** Halo is fully migrated to iced; roadmap items 1–7 and 10–12 are done. Waiting: Windows signing (8), small UI tweaks (9). Latest release: **v0.1.10** (31 Dec).
 
 ---
 
@@ -22,7 +22,7 @@ Every desktop feature on the phone, Android 12 and newer. Two looks, switchable 
    2. **Composers, folders, "Open with"** (branch `feat/android-folders`): Library tabs Composers, Album artists, Years, Folders; composer photos and credits; Settings → Library (folders, missing songs, tags again, separators); songs from other apps play without being added (HAZARDS), Home asks about their folder. Left out: watching folders (battery), the extension list. Tried on Android 12 and 37 emulators; left: WhatsApp, a phone's own Files app, an SD card.
 6. **First public version**, in parts:
    1. **Widgets, tablets** (branch `feat/android-widgets-tablets`): one Halo Music widget that changes its form with its size, one for Halo Books (`halo-ffi/src/widget.rs`, `Widgets.kt`, HAZARDS). Tablets: pages on the left, now playing with Up next and Lyrics on the right (from 1000 dp), or the bar below (600 to 1000 dp); Halo Books in two halves. The release APK is 10 MB. Tried on Android 12 and 37 emulators at phone, foldable and tablet sizes; left: a phone's own home screen, a real tablet.
-   2. **Updates, signed APKs, accessibility** (branch `feat/android-updates`): a card on Home and Settings → Updates (`halo-ffi/src/updates.rs`, `Updates.kt`; looking, downloading and checking are the desktop's); two signed APKs per release once `scripts/android-key.sh` has been run; every page checked for names, 48 dp, contrast and text at 200%. Tried on Android 12 and 37 emulators with a throw-away key: updating, and carrying a test build over to the release key. Left: the real key, a first release run, an update on a real phone, TalkBack itself.
+   2. **Updates, signed APKs, accessibility** (branch `feat/android-updates`): a card on Home and Settings → Updates (`halo-ffi/src/updates.rs`, `Updates.kt`; looking, downloading and checking are the desktop's); two signed APKs per release once `scripts/android-key.sh` has been run; every page checked for names, 48 dp, contrast and text at 200%. Tried on Android 12 and 37 emulators with a throw-away key: updating, and carrying a test build over to the release key. The real key exists since 2 Jan. Left: a first release run, an update on a real phone, TalkBack itself.
    3. **Separate equalizer for music and audiobooks** (branch `feat/book-sound`, desktop too): each app's Sound page sets its own, Settings → Equalizer on the desktop has a switch (HAZARDS). Left: listening on a real phone with headphones.
    4. **OnePlus' island opens the book** (branch `fix/island-opens-book`, HAZARDS). Works on a OnePlus 13R.
    5. **Finer waveform, bit rate and kHz in the player** (branch `feat/finer-wave`): as many thin bars as fit (`waveBars` in `Parts.kt`), `quality` in `screens.rs`.
