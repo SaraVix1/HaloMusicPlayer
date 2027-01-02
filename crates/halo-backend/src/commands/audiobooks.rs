@@ -487,17 +487,18 @@ fn books(conn: &Connection, only: Option<&str>) -> Result<Vec<Book>, String> {
                 (SELECT t2.album_art_path FROM tracks t2
                  WHERE t2.kind = 'audiobook' AND t2.book_key = {BOOK_KEY}
                    AND t2.album_art_path IS NOT NULL LIMIT 1),
-                -- The author: the album artist or artist on the most files.
+                -- The author: the album artist or artist on the most files
+                -- (of several, the first in the tags).
                 (SELECT COUNT(*) || char(31) || aa.name FROM tracks t3
                    JOIN track_album_artists taa ON taa.track_id = t3.id
                    JOIN album_artists aa ON aa.id = taa.album_artist_id
                    WHERE t3.kind = 'audiobook' AND t3.book_key = {BOOK_KEY}
-                   GROUP BY aa.id ORDER BY COUNT(*) DESC, aa.name COLLATE NOCASE LIMIT 1),
+                   GROUP BY aa.id ORDER BY COUNT(*) DESC, MIN(taa.rowid) LIMIT 1),
                 (SELECT COUNT(*) || char(31) || a.name FROM tracks t4
                    JOIN track_artists ta ON ta.track_id = t4.id
                    JOIN artists a ON a.id = ta.artist_id
                    WHERE t4.kind = 'audiobook' AND t4.book_key = {BOOK_KEY}
-                   GROUP BY a.id ORDER BY COUNT(*) DESC, a.name COLLATE NOCASE LIMIT 1),
+                   GROUP BY a.id ORDER BY COUNT(*) DESC, MIN(ta.rowid) LIMIT 1),
                 (SELECT s.last_track_id FROM audiobook_state s WHERE s.book_key = {BOOK_KEY}),
                 {narrator}, {series}, {series_part}, {description}
          FROM tracks t

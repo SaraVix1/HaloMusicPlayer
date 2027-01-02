@@ -138,6 +138,10 @@ The per-user **session** (`lastfm.session_key` / `lastfm.username` in `app_state
 - After a change here run `cargo test -p halo-tags --test damaged -- --ignored --nocapture` (ffmpeg, a minute): every kind of file with its tags damaged in about 90 ways (`HALO_RANDOM` for more, `HALO_KINDS=mp3,flac`, `HALO_KEEP=<folder>` keeps what fails). Each must read, take a new title and keep its sound.
 - Songs an older Halo knew by file name only are read once more at the first start (`scanner/damaged.rs`): a scan skips them, as their files haven't changed.
 
+## Names of a song or album are never sorted
+
+The order of several artists, album artists, composers or genres means something (who leads), so it is kept as the tags have it: the junction tables' `rowid` is that order (`ORDER BY ta.rowid`). For an album use `library::album_names_sql`: by its songs, then each song's order, each name once. Only lists of *all* artists, genres … (the Library's tabs) are sorted. Join with "||", never ",": names can have commas.
+
 ## lofty can panic on unusual files — guard tag reads / writes
 
 **Symptom.** Halo quits while saving tags (or reading them in the tag editor) for one odd file.
