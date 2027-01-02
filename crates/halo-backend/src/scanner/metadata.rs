@@ -60,8 +60,8 @@ pub fn extract(path: &Path) -> Result<TrackMetadata, String> {
     if let Some(tag) = tag {
         meta.title = tag.title().map(|s| s.to_string());
         meta.album_name = tag.album().map(|s| s.to_string());
-        meta.track_number = tag.track().map(|n| n as i64);
-        meta.disc_number = tag.disk().map(|n| n as i64);
+        meta.track_number = halo_tags::track(tag).0.map(i64::from);
+        meta.disc_number = halo_tags::disc(tag).0.map(i64::from);
         meta.year = tag.year().map(|y| y as i64);
 
         let collect_strings = |key: &ItemKey| -> Vec<String> {

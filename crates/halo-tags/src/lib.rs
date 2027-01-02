@@ -332,10 +332,8 @@ fn read_inner(path: &str) -> Result<Tags, String> {
         t.genres.extend(tag.genre().map(|s| s.to_string()));
     }
     t.year = tag.year();
-    t.track = tag.track();
-    t.track_total = tag.track_total();
-    t.disc = tag.disk();
-    t.disc_total = tag.disk_total();
+    (t.track, t.track_total) = track(tag);
+    (t.disc, t.disc_total) = disc(tag);
     let one = |k: ItemKey| tag.get_string(&k).map(String::from);
     t.comment = one(ItemKey::Comment);
     t.publisher = one(ItemKey::Label);
@@ -361,6 +359,36 @@ fn read_inner(path: &str) -> Result<Tags, String> {
     t.series_part = b.series_part;
     t.description = b.description;
     Ok(t)
+}
+
+/// The track number and how many there are. Vorbis comments (FLAC, OGG, Opus)
+/// are plain text, and many programs write "1/7" there as in an MP3: lofty's
+/// own `track()` finds no number in that.
+pub fn track(tag: &Tag) -> (Option<u32>, Option<u32>) {
+    pair(tag, &ItemKey::TrackNumber, &ItemKey::TrackTotal)
+}
+
+/// The disc number and how many there are, like [`track`].
+pub fn disc(tag: &Tag) -> (Option<u32>, Option<u32>) {
+    pair(tag, &ItemKey::DiscNumber, &ItemKey::DiscTotal)
+}
+
+/// (A total of its own counts before the one in "1/7".)
+fn pair(tag: &Tag, number: &ItemKey, total: &ItemKey) -> (Option<u32>, Option<u32>) {
+    let whole = |s: &str| s.trim().parse::<u32>().ok();
+    let text = tag.get_string(number).unwrap_or_default();
+    let (n, of) = text.split_once('/').unwrap_or((text, ""));
+    (whole(n), tag.get_string(total).and_then(whole).or_else(|| whole(of)))
+}
+
+/// "1/7" as two fields, so that changing one of them keeps the other.
+fn split_pair(tag: &mut Tag, number: ItemKey, total: ItemKey) {
+    if !tag.get_string(&number).is_some_and(|s| s.contains('/')) {
+        return;
+    }
+    let (n, of) = pair(tag, &number, &total);
+    set_one(tag, number, &n.map(|n| n.to_string()));
+    set_one(tag, total, &of.map(|n| n.to_string()));
 }
 
 /// Replace `key` with `items`, in the multi-value form the tag format keeps:
@@ -448,6 +476,11 @@ fn change(tagged: &mut TaggedFile, fields: &[(Field, Value)]) -> Result<Vec<book
 
     let mut id3_pending = Vec::new();
     for (f, v) in fields {
+        match f {
+            Field::Track | Field::TrackTotal => split_pair(tag, ItemKey::TrackNumber, ItemKey::TrackTotal),
+            Field::Disc | Field::DiscTotal => split_pair(tag, ItemKey::DiscNumber, ItemKey::DiscTotal),
+            _ => {}
+        }
         match (f, v) {
             (Field::Narrator, Value::List(l)) => id3_pending.extend(book::set(tag, BookField::Narrator, l)?),
             (Field::Series, Value::Text(t)) => id3_pending.extend(book::set(tag, BookField::Series, t.as_slice())?),
@@ -730,6 +763,41 @@ mod tests {
         b.extend([0u8; 1024]);
         std::fs::write(&path, b).unwrap();
         (dir, path.to_string_lossy().into_owned())
+    }
+
+    #[test]
+    fn a_track_number_with_its_total() {
+        use lofty::tag::TagExt;
+        let (dir, p) = flac("pairs");
+        let numbers = || {
+            let t = read(&p).unwrap();
+            [t.track, t.track_total, t.disc, t.disc_total]
+        };
+        let put = |items: &[(ItemKey, &str)]| {
+            let mut tag = Tag::new(TagType::VorbisComments);
+            for (k, v) in items {
+                tag.insert_text(k.clone(), v.to_string());
+            }
+            tag.save_to_path(&p, WriteOptions::default()).unwrap();
+        };
+        put(&[(ItemKey::TrackNumber, "01/07"), (ItemKey::DiscNumber, " 2 / 3 ")]);
+        assert_eq!(numbers(), [Some(1), Some(7), Some(2), Some(3)]);
+        // Another field leaves them as they are; a new number keeps the total,
+        // and a new total the number.
+        write(&p, &[(Field::Title, Value::Text(Some("Song".into())))]).unwrap();
+        assert_eq!(numbers(), [Some(1), Some(7), Some(2), Some(3)]);
+        write(&p, &[(Field::Track, Value::Number(Some(4))), (Field::DiscTotal, Value::Number(Some(5)))]).unwrap();
+        assert_eq!(numbers(), [Some(4), Some(7), Some(2), Some(5)]);
+        // Cleared means gone, also out of the pair.
+        put(&[(ItemKey::TrackNumber, "1/7"), (ItemKey::DiscNumber, "1/2")]);
+        write(&p, &[(Field::TrackTotal, Value::Number(None)), (Field::Disc, Value::Number(None))]).unwrap();
+        assert_eq!(numbers(), [Some(1), None, None, Some(2)]);
+        // A total of its own counts; what is no number is none.
+        put(&[(ItemKey::TrackNumber, "3/9"), (ItemKey::TrackTotal, "12"), (ItemKey::DiscNumber, "A/")]);
+        assert_eq!(numbers(), [Some(3), Some(12), None, None]);
+        put(&[(ItemKey::TrackNumber, "5")]);
+        assert_eq!(numbers(), [Some(5), None, None, None]);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

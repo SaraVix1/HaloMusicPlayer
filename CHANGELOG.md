@@ -23,6 +23,7 @@ A section describes the version as it ships, compared with the previous regular 
 ### Fixed
 - **Equalizer boosts stay clean.** With a boost or a wider stereo image, loud songs could distort; Halo now turns such peaks down in time.
 - **Songs with damaged tags** can be read and edited: one bad date or a wrong size no longer hides everything else. Songs that showed only their file name get their title, artist and cover.
+- **Track and disc numbers written as "1/7"** in FLAC, OGG and Opus files show up, so such albums play in the right order. Songs already in your library get theirs by themselves.
 - Saving tags compares the sound before it writes. In rare cases an OGG, Opus, FLAC or MP3 file could be damaged by a save. The producer, engineer, arranger and mixer named in an MP3 also stay; saving used to remove them.
 - **Several artists, album artists, composers or genres stay in the order of the song's tags** everywhere. Genres were sorted by name, and so were the names of albums. An album lists them in the order of its songs.
 - The Albums page no longer splits a name that has a comma in it.

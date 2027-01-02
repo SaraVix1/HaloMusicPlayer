@@ -1,6 +1,7 @@
 pub mod copies;
 pub mod art;
 pub mod damaged;
+pub mod numbers;
 pub mod lost_covers;
 pub mod metadata;
 pub mod reconcile;
