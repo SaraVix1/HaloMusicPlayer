@@ -137,6 +137,7 @@ The per-user **session** (`lastfm.session_key` / `lastfm.username` in `app_state
 - M4A: nothing may move (`stco` has places in the file), so bad items become `free` boxes where they are, behind the good ones.
 - After a change here run `cargo test -p halo-tags --test damaged -- --ignored --nocapture` (ffmpeg, a minute): every kind of file with its tags damaged in about 90 ways (`HALO_RANDOM` for more, `HALO_KINDS=mp3,flac`, `HALO_KEEP=<folder>` keeps what fails). Each must read, take a new title and keep its sound.
 - Songs an older Halo knew by file name only are read once more at the first start (`scanner/damaged.rs`): a scan skips them, as their files haven't changed.
+- Read track and disc numbers with `halo_tags::track` / `disc`, never lofty's `tag.track()`: in Vorbis comments (FLAC, OGG, Opus) it finds nothing in "1/7". Saving splits such a pair first, or a new number would drop the total. Songs scanned before that are read once more (`scanner/numbers.rs`).
 
 ## Names of a song or album are never sorted
 

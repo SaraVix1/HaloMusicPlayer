@@ -240,6 +240,7 @@ impl Backend {
         backend.spawn_ticker();
         crate::scanner::lost_covers::start(&backend);
         crate::scanner::damaged::start(&backend);
+        crate::scanner::numbers::start(&backend);
         crate::profile::mark("backend started");
         Ok(backend)
     }
