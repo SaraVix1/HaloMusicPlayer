@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project overview
 
-**Halo** is a desktop music player (with an Android app in the making, see below) written in Rust: a native UI built with [iced](https://iced.rs) 0.14, SQLite for the library, and rodio/symphonia for audio. See [docs/ACTIVE_WORK.md](docs/ACTIVE_WORK.md) for the roadmap and what's in flight. Non-obvious traps are collected in [docs/HAZARDS.md](docs/HAZARDS.md).
+**Halo** is a desktop music player (with an Android app in the making, see below) written in Rust: a native UI built with [iced](https://iced.rs) 0.14, SQLite for the library, and rodio/symphonia for audio. See [docs/ACTIVE_WORK.md](docs/ACTIVE_WORK.md) for the roadmap and what's in flight. Non-obvious traps are collected in [docs/HAZARDS.md](docs/HAZARDS.md). For people: [README.md](README.md) (short, highlights only), [docs/GUIDE.md](docs/GUIDE.md) (every feature), [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) (building, releases), [docs/CREDITS.md](docs/CREDITS.md); keep details out of the README.
 
 (Halo was a Tauri v2 + React app until v0.1.4, when the `iced-port` branch was merged ([PR #9](https://github.com/SaraVix1/HaloMusicPlayer/pull/9)); the UI was ported 1:1 — same shadcn "neutral" look, Geist font, Lucide icons, layout and behaviour.)
 

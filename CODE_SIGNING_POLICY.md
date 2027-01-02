@@ -62,7 +62,7 @@ No other data leaves your computer or phone.
 
 Halo is free software (GPL-3.0-or-later). Its third-party libraries, fonts and
 icons are open source and listed with their licenses in the
-[README](README.md#credits).
+[credits](docs/CREDITS.md).
 
 ## Liability
 

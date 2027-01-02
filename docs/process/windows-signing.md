@@ -56,8 +56,8 @@ build whose installer has no *Valid* Authenticode signature **fails** the job
    status and signer. On a Windows PC: right-click the installer → Properties →
    *Digital Signatures*, or `Get-AuthenticodeSignature .\halo-…-setup.exe`.
 5. **Update the status line** in [CODE_SIGNING_POLICY.md](../../CODE_SIGNING_POLICY.md)
-   (it says Windows installers are unsigned until approval) and the README's
-   "Code signing" paragraph.
+   (it says Windows installers are unsigned until approval) the README's last
+   lines, and "Installing" in [GUIDE.md](../GUIDE.md).
 
 ## Notes
 
