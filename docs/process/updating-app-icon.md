@@ -27,6 +27,7 @@ It needs librsvg's Python bindings, pycairo and Pillow (Debian/Ubuntu: `python3-
 |---|---|---|
 | Windows | `icon.ico` (16, 20, 24, 32, 40, 48, 64, 256) | exe resource (build.rs), installers, taskbar / Alt+Tab (`platform::set_window_icon_from_exe`), tray (`Icon::from_resource`) |
 | macOS   | `icon.icns` | `.app` / `.dmg` |
+| Android | `android/app/src/main/res/drawable-xxxhdpi/icon_front.png`, `books_front.png` | the drawings of the adaptive icons `mipmap-anydpi/icon.xml` and `books.xml` (Halo Music, Halo Books) |
 | Linux   | `16x16.png` … `512x512.png` | hicolor icons in the `.deb` / `.rpm` / AppImage; `128x128.png` window icon; `64x64.png` tray icon |
 
 Commit the generated files: the build doesn't run the script. Installer icons are listed under `icons` in `[package.metadata.packager]` of [crates/halo-app/Cargo.toml](../../crates/halo-app/Cargo.toml); the `.rpm` lists the same files under `[package.metadata.generate-rpm]` `assets`.

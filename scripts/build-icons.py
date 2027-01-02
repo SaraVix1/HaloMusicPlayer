@@ -12,7 +12,8 @@ Outputs (crates/halo-app/assets/icons/):
   16x16.png … 512x512.png   Linux hicolor, window and tray icons
   icon.ico                  Windows exe / installer / taskbar / tray (16–256)
   icon.icns                 macOS (16–1024)
-and android/app/src/main/res/mipmap-xxxhdpi/books.png
+and android/app/src/main/res/drawable-xxxhdpi/
+  icon_front.png, books_front.png   the drawings of the two Android icons
 
 Usage:  python3 scripts/build-icons.py
 Needs:  python3-gi + gir1.2-rsvg-2.0 (librsvg), python3-cairo, python3-pil
@@ -63,12 +64,27 @@ def render(size: int, source: Path | None = None) -> Image.Image:
     return Image.open(buf).convert("RGBA")
 
 
-BOOKS = ROOT / "android/app/src/main/res/mipmap-xxxhdpi/books.png"
+# Android's adaptive icons: the drawing alone, 108 dp with 4 px each, of which
+# a launcher shows the middle 72 dp. A plain picture would be shrunk onto a
+# plate. The drawings are 60 dp wide with their margins, so that Halo Music,
+# Halo Books and Halo Tagsmith look the same size side by side.
+ANDROID = ROOT / "android/app/src/main/res/drawable-xxxhdpi"
+DP = 4
+
+
+def android_front(source: Path, down: int) -> Image.Image:
+    """`down`: dp below the middle, for a drawing that is heavier at the top."""
+    front = Image.new("RGBA", (108 * DP, 108 * DP))
+    front.paste(render(60 * DP, source), (24 * DP, (24 + down) * DP))
+    return front
 
 
 def main() -> int:
-    render(256, SRC / "halo-books.svg").save(BOOKS, optimize=True)
-    print(f"wrote {BOOKS.relative_to(ROOT)}")
+    ANDROID.mkdir(exist_ok=True)
+    for name, source, down in [("icon", "halo.svg", 0), ("books", "halo-books.svg", 1)]:
+        out = ANDROID / f"{name}_front.png"
+        android_front(SRC / source, down).save(out, optimize=True)
+        print(f"wrote {out.relative_to(ROOT)}")
     renders = {s: render(s) for s in sorted(set(PNG_SIZES + ICO_SIZES + ICNS_SIZES))}
 
     for s in PNG_SIZES:
