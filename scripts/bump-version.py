@@ -14,8 +14,8 @@
         # `## 0.1.8` becomes the released text
 
 The version lives once in the root Cargo.toml (`[workspace.package]`); the
-workspace crates (`halo`, `halo-backend`, `halo-tags`) inherit it, and their entries in
-Cargo.lock are updated to match. CHANGELOG.md gets an empty `## <version>`
+workspace crates with `version.workspace = true` inherit it, and their entries
+in Cargo.lock are updated to match. CHANGELOG.md gets an empty `## <version>`
 heading on top for the new version's notes, unless it has one. Edits are plain
 text replacements so each file keeps its formatting. Prints the new version on
 stdout.
@@ -48,6 +48,17 @@ def parse(v: str) -> tuple[int, ...]:
     if not VERSION_RE.match(v):
         sys.exit(f'"{v}" is not major.minor.patch')
     return tuple(int(x) for x in v.split("."))
+
+
+def workspace_crates() -> list[str]:
+    """The crates that inherit the version, read from their Cargo.toml."""
+    names = []
+    for manifest in sorted((ROOT / "crates").glob("*/Cargo.toml")):
+        text = manifest.read_text(encoding="utf-8")
+        name = re.search(r'^name\s*=\s*"([^"]+)"', text, re.M)
+        if name and re.search(r"^version\.workspace\s*=\s*true", text, re.M):
+            names.append(name.group(1))
+    return names
 
 
 def add_changelog_heading(version: str) -> None:
@@ -150,7 +161,7 @@ def main() -> None:
 
     lock = ROOT / "Cargo.lock"
     text = lock.read_text(encoding="utf-8")
-    for name in ("halo", "halo-backend", "halo-tags"):
+    for name in workspace_crates():
         pat = re.compile(r'(\[\[package\]\]\r?\nname = "' + re.escape(name) + r'"\r?\nversion = ")[^"]+(")')
         if not pat.search(text):
             sys.exit(f"{name} not found in Cargo.lock")
